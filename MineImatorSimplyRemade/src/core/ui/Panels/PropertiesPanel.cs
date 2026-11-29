@@ -1740,20 +1740,24 @@ public partial class PropertiesPanel : UiPanel
         {
             foreach (var type in Enum.GetValues<CopyConstraintType>())
             {
-                if (type is CopyConstraintType.RotationToBend or CopyConstraintType.Bend && owner is not MiBoneSceneObject { BendParameters: not null })
+                if ((type is CopyConstraintType.RotationToBend or CopyConstraintType.Bend or CopyConstraintType.BendIk) &&
+                    owner is not MiBoneSceneObject { BendParameters: not null })
                     continue;
                 if (ImGui.MenuItem(Localization.DisplayLabel(TimelinePanel.GetCopyConstraintLabel(type))))
                 {
                     int bendAxis = owner is MiBoneSceneObject { BendParameters: { } bp }
                         ? bp.AxisX ? 0 : bp.AxisY ? 1 : 2 : 0;
+                    bool bendX = owner is MiBoneSceneObject { BendParameters: { } bendXParams } && bendXParams.AxisX;
+                    bool bendY = owner is MiBoneSceneObject { BendParameters: { } bendYParams } && bendYParams.AxisY;
+                    bool bendZ = owner is MiBoneSceneObject { BendParameters: { } bendZParams } && bendZParams.AxisZ;
                     owner.CopyConstraints.Add(new CopyConstraint
                     {
                         Type = type, Offset = type == CopyConstraintType.Scale ? vec3.Ones : vec3.Zero,
                         BendAxis = bendAxis,
-                        UseBendAxisMask = type == CopyConstraintType.RotationToBend,
-                        AxisX = type != CopyConstraintType.RotationToBend || bendAxis == 0,
-                        AxisY = type != CopyConstraintType.RotationToBend || bendAxis == 1,
-                        AxisZ = type != CopyConstraintType.RotationToBend || bendAxis == 2,
+                        UseBendAxisMask = type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk,
+                        AxisX = type == CopyConstraintType.BendIk ? bendX : type != CopyConstraintType.RotationToBend || bendAxis == 0,
+                        AxisY = type == CopyConstraintType.BendIk ? bendY : type != CopyConstraintType.RotationToBend || bendAxis == 1,
+                        AxisZ = type == CopyConstraintType.BendIk ? bendZ : type != CopyConstraintType.RotationToBend || bendAxis == 2,
                         SourceRotationAxisX = type == CopyConstraintType.RotationToBend ? 0 : null,
                         SourceRotationAxisY = type == CopyConstraintType.RotationToBend ? 1 : null,
                         SourceRotationAxisZ = type == CopyConstraintType.RotationToBend ? 2 : null
@@ -1802,7 +1806,8 @@ public partial class PropertiesPanel : UiPanel
                     void Changed(string channel, bool recapture = false)
                     {
                         // Settings are assigned first; the evaluated owner pose is unchanged until the next solver pass.
-                        if (recapture) CaptureCopyConstraintOffset(owner, constraint, prefix);
+                        if (recapture && constraint.Type != CopyConstraintType.BendIk)
+                            CaptureCopyConstraintOffset(owner, constraint, prefix);
                         Timeline?.RecordAutoKeyframe(owner, $"{prefix}.{channel}");
                         ProjectManager.Instance.SetDirty(true);
                     }
@@ -1837,7 +1842,8 @@ public partial class PropertiesPanel : UiPanel
                     }
                     RegisterPropertyContext($"{prefix}.target");
                     target = objects.FirstOrDefault(obj => obj.ObjectId == constraint.TargetObjectId);
-                    if (constraint.Type is not (CopyConstraintType.Scale or CopyConstraintType.Bend or CopyConstraintType.LookAt) && target is MiBoneSceneObject)
+                    if (constraint.Type is not (CopyConstraintType.Scale or CopyConstraintType.Bend or CopyConstraintType.BendIk or CopyConstraintType.LookAt) &&
+                        target is MiBoneSceneObject)
                     {
                         bool bentHalf = constraint.BentHalf;
                         if (ImGui.Checkbox(Localization.DisplayLabel("Bent Half"), ref bentHalf))
@@ -1857,7 +1863,7 @@ public partial class PropertiesPanel : UiPanel
                         }
                         RegisterPropertyContext($"{prefix}.rotate");
                     }
-                    if (constraint.Type == CopyConstraintType.RotationToBend)
+                    if (constraint.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk)
                     {
                         string[] axes = ["X", "Y", "Z"];
                         for (int axis = 0; axis < 3; axis++)
@@ -1875,7 +1881,7 @@ public partial class PropertiesPanel : UiPanel
                             }
                             RegisterPropertyContext($"{prefix}.axis.{component}");
                             ImGui.EndDisabled();
-                            if (active && supported)
+                            if (active && supported && constraint.Type == CopyConstraintType.RotationToBend)
                             {
                                 ImGui.Indent();
                                 int sourceAxis = constraint.GetSourceRotationAxis(axis);
@@ -1900,14 +1906,17 @@ public partial class PropertiesPanel : UiPanel
                             }
                             ImGui.PopID();
                         }
-                        float multiplier = constraint.RotationMultiplier;
-                        if (ImGui.DragFloat(Localization.DisplayLabel("Rotation Multiplier"), ref multiplier, 0.01f))
+                        if (constraint.Type == CopyConstraintType.RotationToBend)
                         {
-                            constraint.RotationMultiplier = multiplier;
-                            Changed("rotation_multiplier");
+                            float multiplier = constraint.RotationMultiplier;
+                            if (ImGui.DragFloat(Localization.DisplayLabel("Rotation Multiplier"), ref multiplier, 0.01f))
+                            {
+                                constraint.RotationMultiplier = multiplier;
+                                Changed("rotation_multiplier");
+                            }
+                            RegisterPropertyContext($"{prefix}.rotation_multiplier");
+                            UiText.Wrapped(Localization.DisplayText("Uses target world rotation. A negative multiplier reverses the bend."));
                         }
-                        RegisterPropertyContext($"{prefix}.rotation_multiplier");
-                        UiText.Wrapped(Localization.DisplayText("Uses target world rotation. A negative multiplier reverses the bend."));
                     }
                     else
                     {
@@ -1955,11 +1964,15 @@ public partial class PropertiesPanel : UiPanel
                             ImGui.PopID();
                         }
                     }
-                    float blendFactor = constraint.Type == CopyConstraintType.LookAt ? 100f : 1f;
+                    float blendFactor = constraint.Type is CopyConstraintType.LookAt or CopyConstraintType.BendIk ? 100f : 1f;
                     float blend = constraint.Blend * blendFactor;
-                    if (ImGui.SliderFloat(Localization.DisplayLabel("Blend"), ref blend, 0f, blendFactor))
+                    string blendLabel = constraint.Type == CopyConstraintType.BendIk
+                        ? Localization.Label("text.panel.properties.ik_influence", "Influence")
+                        : Localization.DisplayLabel("Blend");
+                    if (ImGui.SliderFloat(blendLabel,
+                            ref blend, 0f, blendFactor))
                     {
-                        constraint.Blend = constraint.Type == CopyConstraintType.LookAt
+                        constraint.Blend = constraint.Type is CopyConstraintType.LookAt or CopyConstraintType.BendIk
                             ? Math.Clamp(blend / blendFactor, 0f, 1f) : blend;
                         Changed("blend");
                     }
@@ -8179,7 +8192,10 @@ public partial class PropertiesPanel : UiPanel
                 return copyChannel switch
                 {
                     "target" => "",
-                    "blend" when copy.Type == CopyConstraintType.LookAt => 100f,
+                    "blend" when copy.Type is CopyConstraintType.LookAt or CopyConstraintType.BendIk => 100f,
+                    _ when copy.Type == CopyConstraintType.BendIk && copyChannel.StartsWith("axis.", StringComparison.Ordinal) =>
+                        obj is MiBoneSceneObject { BendParameters: { } bendIk } &&
+                        (axis == 0 ? bendIk.AxisX : axis == 1 ? bendIk.AxisY : bendIk.AxisZ) ? 1f : 0f,
                     _ when copy.Type == CopyConstraintType.RotationToBend && copyChannel.StartsWith("axis.", StringComparison.Ordinal)
                         => axis == defaultBendAxis ? 1f : 0f,
                     "source_rotation_axis.y" or "source_axis.y" => 1f,
@@ -8190,7 +8206,7 @@ public partial class PropertiesPanel : UiPanel
                 };
             }
             object current = Timeline!.GetPropertyValue(obj, path);
-            if (copy.Type == CopyConstraintType.LookAt && copyChannel == "blend")
+            if ((copy.Type is CopyConstraintType.LookAt or CopyConstraintType.BendIk) && copyChannel == "blend")
                 return Convert.ToSingle(current, CultureInfo.InvariantCulture) * 100f;
             return copyChannel.StartsWith("offset.", StringComparison.Ordinal)
                 ? Convert.ToSingle(current, CultureInfo.InvariantCulture) * factor : current;
@@ -8280,7 +8296,7 @@ public partial class PropertiesPanel : UiPanel
             {
                 object stored = value;
                 bool isCopyConstraint = TimelinePanel.TryGetCopyConstraint(obj, path, out var copy, out string copyChannel);
-                if (isCopyConstraint && copy.Type == CopyConstraintType.LookAt && copyChannel == "blend")
+                if (isCopyConstraint && (copy.Type is CopyConstraintType.LookAt or CopyConstraintType.BendIk) && copyChannel == "blend")
                     stored = Convert.ToSingle(value, CultureInfo.InvariantCulture) / 100f;
                 else if (isCopyConstraint && copyChannel.StartsWith("offset.", StringComparison.Ordinal))
                 {

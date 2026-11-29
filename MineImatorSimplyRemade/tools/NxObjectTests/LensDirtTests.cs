@@ -88,7 +88,7 @@ internal static partial class Program
             };
             foreach (int frame in new[] { 0, 5, 10, 5, 0 })
             {
-                float value = Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, frame, false]));
+                float value = Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, frame]));
                 set.Invoke(timeline, [camera, path, value]);
                 float expected = discrete && frame < 10 ? control.Min : control.Min + (control.Max - control.Min) * frame / 10f;
                 Near(expected, Convert.ToSingle(get.Invoke(timeline, [camera, path])), "Interpolation/reverse seeking " + path);

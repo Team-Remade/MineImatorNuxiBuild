@@ -703,7 +703,7 @@ public class MiBoneSceneObject : BoneSceneObject
         }
     }
 
-    private static vec3 StoredToEditable(vec3 stored, BendParams bp)
+    internal static vec3 StoredToEditable(vec3 stored, BendParams bp)
     {
         if (bp.InvertX) stored.x *= -1f;
         if (bp.InvertY) stored.y *= -1f;
@@ -711,7 +711,7 @@ public class MiBoneSceneObject : BoneSceneObject
         return stored;
     }
 
-    private static vec3 EditableToStored(vec3 editable, BendParams bp)
+    internal static vec3 EditableToStored(vec3 editable, BendParams bp)
     {
         if (bp.InvertX) editable.x *= -1f;
         if (bp.InvertY) editable.y *= -1f;

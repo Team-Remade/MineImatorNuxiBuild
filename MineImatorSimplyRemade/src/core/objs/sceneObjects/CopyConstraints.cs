@@ -5,7 +5,7 @@ using NumericsQuaternion = System.Numerics.Quaternion;
 
 namespace MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
-public enum CopyConstraintType { Position, Rotation, Scale, RotationToBend, Bend, LookAt }
+public enum CopyConstraintType { Position, Rotation, Scale, RotationToBend, Bend, LookAt, BendIk }
 
 public sealed class CopyConstraint
 {
@@ -42,7 +42,7 @@ public sealed class CopyConstraint
     internal vec3 Remap(vec3 value) => new(value[Math.Clamp(SourceAxisX, 0, 2)],
         value[Math.Clamp(SourceAxisY, 0, 2)], value[Math.Clamp(SourceAxisZ, 0, 2)]);
 
-    public bool IsBendAxisEnabled(int axis) => UseBendAxisMask
+    public bool IsBendAxisEnabled(int axis) => Type == CopyConstraintType.BendIk || UseBendAxisMask
         ? axis == 0 ? AxisX : axis == 1 ? AxisY : AxisZ
         : axis == BendAxis;
 
@@ -51,9 +51,12 @@ public sealed class CopyConstraint
         // Projects saved with a single bend axis retain their original mapping until edited.
         if (!UseBendAxisMask)
         {
-            AxisX = BendAxis == 0;
-            AxisY = BendAxis == 1;
-            AxisZ = BendAxis == 2;
+            if (Type != CopyConstraintType.BendIk)
+            {
+                AxisX = BendAxis == 0;
+                AxisY = BendAxis == 1;
+                AxisZ = BendAxis == 2;
+            }
             UseBendAxisMask = true;
         }
         if (axis == 0) AxisX = enabled;
@@ -90,6 +93,7 @@ public static class CopyConstraintSolver
         {
             var constraints = owner.CopyConstraints.Where(c => c.Enabled && float.IsFinite(c.Blend) && c.Blend > 0f &&
                 (c.Type != CopyConstraintType.RotationToBend || owner is MiBoneSceneObject { BendParameters: not null }) &&
+                (c.Type != CopyConstraintType.BendIk || owner is MiBoneSceneObject { BendParameters: not null }) &&
                 (c.Type != CopyConstraintType.Bend || owner is MiBoneSceneObject { BendParameters: not null } &&
                     ids.TryGetValue(c.TargetObjectId, out var bendTarget) && bendTarget is MiBoneSceneObject { BendParameters: not null }) &&
                 ids.TryGetValue(c.TargetObjectId, out var target) && SafeHierarchy(target) &&
@@ -97,7 +101,7 @@ public static class CopyConstraintSolver
             if (constraints.Length == 0) continue;
             var sources = constraints.Where(c => c.Type != CopyConstraintType.LookAt).Select(c => ids[c.TargetObjectId]).ToList();
             var positionSources = constraints.Where(c => c.Type == CopyConstraintType.LookAt).Select(c => ids[c.TargetObjectId]).ToArray();
-            if (owner is MiBoneSceneObject bendOwner && constraints.Any(c => c.Type is CopyConstraintType.RotationToBend or CopyConstraintType.Bend))
+            if (owner is MiBoneSceneObject bendOwner && constraints.Any(c => c.Type is CopyConstraintType.RotationToBend or CopyConstraintType.Bend or CopyConstraintType.BendIk))
                 sources.AddRange(bendOwner.GetBendEvaluationSources());
             foreach (var constraint in constraints.Where(c => c.Type == CopyConstraintType.Bend))
                 sources.AddRange(((MiBoneSceneObject)ids[constraint.TargetObjectId]).GetBendEvaluationSources());
@@ -144,6 +148,23 @@ public static class CopyConstraintSolver
                                 if (Finite(bend)) bone.SetEvaluatedBend(bend);
                             }
                             constraint.EvaluatedOutputBend = bone.GetEvaluatedEditableBendAngle();
+                        }
+                        else if (constraint.Type == CopyConstraintType.BendIk && owner is MiBoneSceneObject bendBone)
+                        {
+                            vec3 bend = bendBone.GetEvaluatedEditableBendAngle();
+                            constraint.EvaluatedInputBend = bend;
+                            vec3 solved = BendIkSolver.Solve(bendBone, constraint, world, frame);
+                            float blend = Math.Clamp(constraint.Blend, 0f, 1f);
+                            var parameters = bendBone.BendParameters!.Value;
+                            for (int axis = 0; axis < 3; axis++)
+                            {
+                                bool supported = axis == 0 ? parameters.AxisX : axis == 1 ? parameters.AxisY : parameters.AxisZ;
+                                bool enabled = constraint.IsBendAxisEnabled(axis);
+                                if (supported && enabled)
+                                    bend[axis] += (solved[axis] - bend[axis]) * blend;
+                            }
+                            if (Finite(bend)) bendBone.SetEvaluatedBend(bend);
+                            constraint.EvaluatedOutputBend = bendBone.GetEvaluatedEditableBendAngle();
                         }
                         else
                             world = Apply(owner, world, constraint, frame, ref scale, target.GetCopyConstraintScale());
@@ -232,7 +253,8 @@ public static class CopyConstraintSolver
     private static mat4 TargetFrame(SceneObject target, CopyConstraint constraint)
     {
         mat4 frame = target.GetWorldMatrixNoPivot();
-        if (constraint.Type is not (CopyConstraintType.Scale or CopyConstraintType.Bend) && constraint.BentHalf && target is MiBoneSceneObject bone)
+        if (constraint.Type is not (CopyConstraintType.Scale or CopyConstraintType.Bend or CopyConstraintType.BendIk) &&
+            constraint.BentHalf && target is MiBoneSceneObject bone)
             frame *= bone.GetBentHalfTransform(vec3.Zero);
         return frame;
     }

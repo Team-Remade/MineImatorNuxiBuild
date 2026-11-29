@@ -95,6 +95,7 @@ public static partial class MiObjectFeatureMapper
             "SUBSURFACE_RADIUS_GREEN", "SUBSURFACE_RADIUS_BLUE", "SUBSURFACE_COLOR", "VISIBLE", "HIDE",
             "TRANSITION", "EASE_IN_X", "EASE_IN_Y", "EASE_OUT_X", "EASE_OUT_Y", "TEXTURE_OBJ",
             "CUSTOM_ITEM_SLOT", "ITEM_SLOT", "ITEM_NAME", "IK_TARGET", "IK_TARGET_ANGLE", "IK_ANGLE_OFFSET", "IK_BLEND",
+            "BEND_IK_TARGET", "BEND_IK_INFLUENCE",
             "PATH_OBJ", "PATH_OFFSET", "PATH_POINT_ANGLE", "PATH_POINT_SCALE",
             "SPAWN", "FREEZE", "FORCE", "ATTRACTOR", "CUSTOM_SEED", "SEED", "CLEAR", "FORCE_DIRECTIONAL", "FORCE_VORTEX"
         };
@@ -267,6 +268,7 @@ public static partial class MiObjectFeatureMapper
         Copy("ROT_TARGET", "COPY_ROT", CopyConstraintType.Rotation);
         Copy("LOOK_AT_TARGET", "LOOK_AT", CopyConstraintType.LookAt);
         Copy("SCALE_TARGET", "COPY_SCALE", CopyConstraintType.Scale);
+        BendIk();
         Modifier("MODIFIER_SHAKE", SceneModifierType.Shake,
         [
             ("MODIFIER_SHAKE_POSITION", "shake.position.enabled", 0, true),
@@ -486,6 +488,36 @@ public static partial class MiObjectFeatureMapper
             }
             if (type == CopyConstraintType.Position)
                 Report($"MIObject '{source.Name}': Copy Position uses native world-space constraint semantics; authored position is not added to its offset.", warning);
+        }
+
+        void BendIk()
+        {
+            const string targetChannel = "BEND_IK_TARGET";
+            const string influenceChannel = "BEND_IK_INFLUENCE";
+            if (!Has(source, frames, targetChannel) && !Has(source, frames, influenceChannel)) return;
+            if (obj is not MiBoneSceneObject { BendParameters: { } bend })
+            {
+                Report($"MIObject '{source.Name}': Bend IK is only supported on bendable body parts; its channels were not applied.", warning);
+                return;
+            }
+
+            int index = obj.CopyConstraints.Count;
+            obj.CopyConstraints.Add(new CopyConstraint
+            {
+                Type = CopyConstraintType.BendIk, UseBendAxisMask = true,
+                AxisX = bend.AxisX, AxisY = bend.AxisY, AxisZ = bend.AxisZ
+            });
+            string path = $"copy_constraint.{index}.";
+            Map([targetChannel], path + "target", key =>
+            {
+                string id = Text(Value(source, key, targetChannel), "");
+                if (id is "" or "null" or "-1") return "";
+                if (ids.TryGetValue(id, out var target)) return target.ObjectId;
+                Report($"MIObject '{source.Name}': unresolved {targetChannel} '{id}'.", warning);
+                return "";
+            }, true);
+            Add(influenceChannel, path + "blend", 1f);
+            Report($"MIObject '{source.Name}': Bend IK influence blends the solved rotation into the authored bend rather than replacing it as in Mine-imator.", warning);
         }
 
         void Modifier(string toggle, SceneModifierType type,

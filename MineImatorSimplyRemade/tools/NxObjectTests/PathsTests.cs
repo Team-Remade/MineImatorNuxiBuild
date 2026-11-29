@@ -252,9 +252,9 @@ internal static partial class Program
             Equal(value, get.Invoke(timeline, [obj, channel]), "Read/write path channel");
         }
         var keys = new List<TimelineKeyframe> { new() { Frame = 0, Value = 0f }, new() { Frame = 10, Value = 10f } };
-        Near(5f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, "path_follow.offset", 5, false])), "Offset interpolation");
+        Near(5f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, "path_follow.offset", 5])), "Offset interpolation");
         var targets = new List<TimelineKeyframe> { new() { Frame = 0, Value = path.ObjectId }, new() { Frame = 10, Value = "other" } };
-        Equal(path.ObjectId, interpolate.Invoke(timeline, [targets, "path_follow.target", 5, false]), "Target is stepped");
+        Equal(path.ObjectId, interpolate.Invoke(timeline, [targets, "path_follow.target", 5]), "Target is stepped");
         var roots = new List<SceneObject> { follower, path };
         set.Invoke(timeline, [follower, "path_follow.offset", 3f]); InverseKinematicsSolver.Evaluate(roots);
         mat4 original = follower.GetWorldMatrixNoPivot();

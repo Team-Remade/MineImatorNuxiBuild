@@ -641,6 +641,12 @@ internal static partial class Program
             ("Missing animated texture preserves atomic destination", MissingAnimatedTexture),
             ("Animated texture manifest path validation", AnimatedTextureTraversal),
             ("Animated font dependency closure and built-in sentinel", AnimatedFont),
+            ("Bend IK all-axis target rotations beyond 90 degrees with scaled parenting", BendIkRotations),
+            ("Bend IK single/two-axis subsets match brute-force rotation fits", BendIkAxisSubsets),
+            ("Bend IK limits, inversion, influence, immutable channels and no drift", BendIkBlendLimits),
+            ("Bend IK reset, dependency ordering and cycles", BendIkLifecycleDependencies),
+            ("Bend IK archive, clone, fingerprint and timeline channels", BendIkPersistenceTimeline),
+            ("MI import Bend IK channels, null target keys and unsupported owners", MiImportBendIk),
             ("Rotation-to-bend world axes, multiplier, degree offset, blend and no drift", RotationBendMapping),
             ("Rotation-to-bend disabled and missing target reset evaluated pose", RotationBendReset),
             ("Rotation-to-bend limits, inversion and unsupported axes", RotationBendLimits),
@@ -883,6 +889,9 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Frames ", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--copy-constraints", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Copy constraint ", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--bend-ik", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Bend IK ", StringComparison.Ordinal) ||
+                test.Name.StartsWith("MI import Bend IK ", StringComparison.Ordinal) || test.Run == CopyAxisControls).ToArray();
         if (args.Contains("--look-at-graphics", StringComparer.Ordinal))
             tests = [("Look At actual head front pixels and reciprocal camera aiming", LookAtGraphics)];
         if (args.Contains("--cloth", StringComparer.Ordinal))
@@ -1240,7 +1249,7 @@ internal static partial class Program
                 new() { Frame = 0, Value = control.Min }, new() { Frame = 10, Value = control.Max }
             };
             float expected = control.Discrete ? control.Min : (control.Min + control.Max) * 0.5f;
-            Near(expected, Convert.ToSingle(interpolate.Invoke(timeline, [keys, control.Path, 5, false])),
+            Near(expected, Convert.ToSingle(interpolate.Invoke(timeline, [keys, control.Path, 5])),
                 $"Interpolation {control.Path}");
         }
     }
@@ -2029,6 +2038,30 @@ internal static partial class Program
             Near(35f, Convert.ToSingle(readContext.Invoke(panel, ["copy_constraint.0.blend", false])), "Context copies percentage units");
             writeContext.Invoke(panel, ["copy_constraint.0.offset.y", 90f, false, false]);
             Near(MathF.PI / 2f, look.Offset.y, "Context offsets convert degrees to radians");
+
+            var bendIk = new CopyConstraint
+            {
+                Type = CopyConstraintType.BendIk, TargetObjectId = source.ObjectId,
+                UseBendAxisMask = true
+            };
+            owner.CopyConstraints = [bendIk];
+            Frame();
+            Frame();
+            float bendAxisY = Find("copy_constraint.0.axis.x", 75f);
+            Frame(75f, bendAxisY, left: true);
+            Frame(75f, bendAxisY);
+            Check(!bendIk.AxisX, "Bend IK UI disables a supported bend axis");
+            Frame(75f, bendAxisY, left: true);
+            Frame(75f, bendAxisY);
+            Check(bendIk.AxisX, "Bend IK UI re-enables a supported bend axis");
+            float influenceY = Find("copy_constraint.0.blend", 200f);
+            Frame(200f, influenceY, left: true);
+            Frame(200f, influenceY);
+            Check(bendIk.Blend < 1f, "Bend IK Influence slider stores a fractional blend");
+            Near(100f, Convert.ToSingle(readContext.Invoke(panel, ["copy_constraint.0.blend", true])),
+                "Bend IK Influence reset uses percentage units");
+            Near(1f, Convert.ToSingle(readContext.Invoke(panel, ["copy_constraint.0.axis.x", true])),
+                "Bend IK axis reset enables supported axes");
         }
         finally
         {
@@ -2602,14 +2635,15 @@ internal static partial class Program
             float end = channel.StartsWith("axis.", StringComparison.Ordinal) ? 1f : 2f;
             var keys = new List<TimelineKeyframe> { new() { Frame = 0, Value = 0f }, new() { Frame = 10, Value = end } };
             string path = "copy_constraint.0." + channel;
-            Near(0f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, 9, false])), "Checkbox/source selector animation must hold previous keyframe");
-            Near(end, Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, 10, false])), "Discrete channel must switch at exact keyframe");
-            Check(interpolate.Invoke(timeline, [keys, path, -1, false]) == null, "Before first keyframe must not change current mode/mapping");
+            Near(0f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, 9])), "Checkbox/source selector animation must hold previous keyframe");
+            Near(end, Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, 10])), "Discrete channel must switch at exact keyframe");
+            Near(0f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, -1])),
+                "Before the first keyframe, hold the first mode/mapping value");
         }
         foreach (string channel in new[] { "offset.x", "offset.y", "offset.z", "blend", "rotation_multiplier" })
         {
             var keys = new List<TimelineKeyframe> { new() { Frame = 0, Value = 0f }, new() { Frame = 10, Value = 1f } };
-            Near(0.5f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, "copy_constraint.0." + channel, 5, false])),
+            Near(0.5f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, "copy_constraint.0." + channel, 5])),
                 "Shared numeric bend controls and per-axis offsets must remain continuously animated");
         }
     }

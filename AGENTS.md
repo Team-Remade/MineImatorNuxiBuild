@@ -541,6 +541,28 @@ Run `--copy-constraints` for CPU/ImGui checks, or `--look-at-graphics` with the
 NxObjectTests harness for OpenGL 3.3 front-face pixel checks using the bundled
 adult armor, baby armor and Steve models.
 
+### Bend IK constraints
+
+`CopyConstraintType.BendIk` is appended at persisted enum value 6. Its desired local
+rotation is `Rotation(ownerWorld)^T * Rotation(targetWorld)` using the scale-safe
+copy-constraint rotation extraction. The bend matrix is `RotY * RotX * RotZ` of the
+editable angles, so the solver seeds both YXZ Euler branches (including the X-over-90
+branch) and the current bend, then uses coordinate ascent to maximize rotation trace
+inside each enabled axis's limits. Unsupported or constraint-disabled axes stay fixed;
+equal-quality solutions prefer the current pose. Inverted storage is converted by
+`MiBoneSceneObject`, while solving and limits remain in editable-angle space.
+
+Bend IK has no captured offset. Its Influence blends each solved editable angle with
+the bend already produced by the owner's constraint stack; it does not edit authored
+channels. The target's evaluated rotation and the owner's inherited bend sources are
+job dependencies. MI import maps `BEND_IK_TARGET` as a discrete object reference and
+`BEND_IK_INFLUENCE` to the blend channel, and warns that its authored-bend blending
+differs from Community Build replacement semantics.
+
+Run `--bend-ik` for CPU solver, limits/axis subsets, influence/reset, dependency,
+timeline, ImGui, persistence and import checks; `--copy-constraints` also includes
+the Bend IK controls.
+
 ### Biome colors
 
 Preset climate and color values are based on the

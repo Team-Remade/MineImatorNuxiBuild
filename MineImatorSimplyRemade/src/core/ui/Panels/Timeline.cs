@@ -2745,6 +2745,13 @@ public partial class Timeline : UiPanel
                     SourceRotationAxisZ = 2,
                     RotationMultiplier = 1f
                 };
+                if (constraint.Type == CopyConstraintType.BendIk && obj is MiBoneSceneObject { BendParameters: { } ikBend })
+                {
+                    defaultConstraint.UseBendAxisMask = true;
+                    defaultConstraint.AxisX = ikBend.AxisX;
+                    defaultConstraint.AxisY = ikBend.AxisY;
+                    defaultConstraint.AxisZ = ikBend.AxisZ;
+                }
                 if (constraint.Type == CopyConstraintType.RotationToBend && constraint.UseBendAxisMask)
                 {
                     int defaultBendAxis = obj is MiBoneSceneObject { BendParameters: { } bend }
@@ -3383,12 +3390,15 @@ public partial class Timeline : UiPanel
         CopyConstraintType.Rotation => "Copy Rotation",
         CopyConstraintType.RotationToBend => "Rotation to Bend",
         CopyConstraintType.Bend => "Copy Bend",
+        CopyConstraintType.BendIk => "Bend IK",
         CopyConstraintType.LookAt => "Look At",
         _ => "Copy Scale"
     };
 
     private static IEnumerable<(string Channel, string Label)> GetCopyConstraintChannels(CopyConstraintType type) =>
-        CopyConstraintChannels.Where(channel => type == CopyConstraintType.LookAt
+        CopyConstraintChannels.Where(channel => type == CopyConstraintType.BendIk
+            ? channel.Channel is "enabled" or "target" or "axis.x" or "axis.y" or "axis.z" or "blend"
+            : type == CopyConstraintType.LookAt
             ? channel.Channel is "enabled" or "target" or "offset.x" or "offset.y" or "offset.z" or "blend"
             : type == CopyConstraintType.RotationToBend
             ? channel.Channel is not ("rotate" or "source_axis.x" or "source_axis.y" or "source_axis.z")
@@ -3509,9 +3519,12 @@ public partial class Timeline : UiPanel
                 "enabled" => copy.Enabled ? 1f : 0f,
                 "target" => copy.TargetObjectId,
                 "offset.x" => copy.Offset.x, "offset.y" => copy.Offset.y, "offset.z" => copy.Offset.z,
-                "axis.x" => (copy.Type == CopyConstraintType.RotationToBend ? copy.IsBendAxisEnabled(0) : copy.AxisX) ? 1f : 0f,
-                "axis.y" => (copy.Type == CopyConstraintType.RotationToBend ? copy.IsBendAxisEnabled(1) : copy.AxisY) ? 1f : 0f,
-                "axis.z" => (copy.Type == CopyConstraintType.RotationToBend ? copy.IsBendAxisEnabled(2) : copy.AxisZ) ? 1f : 0f,
+                "axis.x" => (copy.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk
+                    ? copy.IsBendAxisEnabled(0) : copy.AxisX) ? 1f : 0f,
+                "axis.y" => (copy.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk
+                    ? copy.IsBendAxisEnabled(1) : copy.AxisY) ? 1f : 0f,
+                "axis.z" => (copy.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk
+                    ? copy.IsBendAxisEnabled(2) : copy.AxisZ) ? 1f : 0f,
                 "blend" => copy.Blend, "bent_half" => copy.BentHalf ? 1f : 0f, "rotate" => copy.Rotate ? 1f : 0f,
                 "source_rotation_axis" => Math.Clamp(copy.SourceRotationAxis, 0, 2),
                 "source_axis.x" => copy.SourceAxisX,
@@ -3986,15 +3999,15 @@ public partial class Timeline : UiPanel
                 {
                     case "enabled": copy.Enabled = copyValue >= 0.5f; break;
                     case "axis.x":
-                        if (copy.Type == CopyConstraintType.RotationToBend) copy.SetBendAxisEnabled(0, copyValue >= 0.5f);
+                        if (copy.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk) copy.SetBendAxisEnabled(0, copyValue >= 0.5f);
                         else copy.AxisX = copyValue >= 0.5f;
                         break;
                     case "axis.y":
-                        if (copy.Type == CopyConstraintType.RotationToBend) copy.SetBendAxisEnabled(1, copyValue >= 0.5f);
+                        if (copy.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk) copy.SetBendAxisEnabled(1, copyValue >= 0.5f);
                         else copy.AxisY = copyValue >= 0.5f;
                         break;
                     case "axis.z":
-                        if (copy.Type == CopyConstraintType.RotationToBend) copy.SetBendAxisEnabled(2, copyValue >= 0.5f);
+                        if (copy.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk) copy.SetBendAxisEnabled(2, copyValue >= 0.5f);
                         else copy.AxisZ = copyValue >= 0.5f;
                         break;
                     case "blend": copy.Blend = Math.Clamp(copyValue, 0f, 1f); break;
