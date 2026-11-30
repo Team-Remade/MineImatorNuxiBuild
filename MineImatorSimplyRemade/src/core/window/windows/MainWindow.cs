@@ -394,22 +394,7 @@ public class MainWindow : Window
             ReportStep(7, Localization.T("text.window.main.preparing_runtime"),
                 Localization.T("text.window.main.compiling_shaders"), (float)current / total, shader));
 
-        ReportStep(8, Localization.T("text.window.main.preparing_runtime"), Localization.T("text.window.main.compiling_shaders"), 0f);
-        if (NuxTComputeRenderer.IsSupported(gl))
-        {
-            try
-            {
-                BuiltInShaderCatalog.PrepareComputeProgram(gl);
-            }
-            catch (Exception exception)
-            {
-                Console.WriteLine($"NuxT compute warmup failed; GPU path tracing may prepare on first use: {exception}");
-            }
-        }
-        else
-        {
-            Console.WriteLine("NuxT compute warmup skipped: the active OpenGL context does not support compute shaders.");
-        }
+        Console.WriteLine("NuxT compute preparation deferred until GPU path tracing is first requested.");
         ReportStep(8, Localization.T("text.window.main.preparing_runtime"), Localization.T("text.window.main.compiling_shaders"), 1f);
 
         ReportStep(9, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0f);

@@ -35,7 +35,9 @@ public sealed class NuxTComputeRenderer : IDisposable
     private readonly int[] _textureWidths = new int[16];
     private readonly int _maxTextureSize;
     private readonly GL _gl;
+    private readonly string? _packagedCachePath;
     private uint _program;
+    private NuxTShaderVariant _programVariant;
     private uint _accumulationTexture;
     private uint _outputTexture;
     private int _width;
@@ -78,7 +80,7 @@ public sealed class NuxTComputeRenderer : IDisposable
             throw new NotSupportedException("NuxT GPU tracing requires an OpenGL 4.3 compute-capable context.");
 
         _maxTextureSize = gl.GetInteger(GLEnum.MaxTextureSize);
-        CompileProgram(packagedCachePath);
+        _packagedCachePath = packagedCachePath;
     }
 
     public bool Render(NuxTScene scene, NuxTCamera camera, int width, int height, NuxTSettings settings,
@@ -108,6 +110,12 @@ public sealed class NuxTComputeRenderer : IDisposable
                     UploadScene(scene);
                 else
                     UploadLighting(scene);
+                if (_program == 0 || _programVariant != scene.ComputeVariant)
+                {
+                    _program = BuiltInShaderCatalog.PrepareComputeProgram(_gl, scene.ComputeVariant, out _,
+                        packagedCachePath: _packagedCachePath);
+                    _programVariant = scene.ComputeVariant;
+                }
                 _scene = scene;
             }
             catch (Exception exception) when (exception is InvalidOperationException or OverflowException or OutOfMemoryException)
@@ -355,11 +363,6 @@ public sealed class NuxTComputeRenderer : IDisposable
 
     private readonly record struct DenoiseResult(float[]? LinearRgb, float[] Alpha, string? Error);
 
-    private void CompileProgram(string? packagedCachePath)
-    {
-        _program = ShaderProgramCompiler.CreateBuiltInComputeProgram(_gl, packagedCachePath: packagedCachePath);
-    }
-
     private void UploadScene(NuxTScene scene)
     {
         int previousActiveTexture = _gl.GetInteger(GLEnum.ActiveTexture);
@@ -437,7 +440,7 @@ public sealed class NuxTComputeRenderer : IDisposable
         var graphTexels = new Vector4[materials.Count * 4];
         for (int i = 0; i < materials.Count; i++)
             GetGraphMaterialTexels(materials[i], graphRows, pathRows, graphPrograms.Count).CopyTo(graphTexels, i * 4);
-        _hasVolumes = materials.Exists(material => material.IsFogVolume);
+        _hasVolumes = scene.ComputeVariant == NuxTShaderVariant.Volumes;
 
         int[] materialTextureReferences = new int[materials.Count * 12];
         Array.Fill(materialTextureReferences, -1);

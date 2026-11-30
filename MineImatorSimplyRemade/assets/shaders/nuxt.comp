@@ -1,5 +1,12 @@
 #version 430 core
 
+#ifndef NUXT_SURFACE_GRAPHS
+#define NUXT_SURFACE_GRAPHS 1
+#endif
+#ifndef NUXT_VOLUMES
+#define NUXT_VOLUMES 1
+#endif
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(rgba32f, binding = 0) uniform image2D AccumulationImage;
 layout(rgba8, binding = 1) writeonly uniform image2D OutputImage;
@@ -98,11 +105,13 @@ uniform vec3 uCameraRight;
 uniform vec3 uCameraUp;
 uniform vec3 uEnvironment;
 uniform vec3 uAmbient;
+#if NUXT_VOLUMES
 uniform int uHasVolumes;
 uniform int uVolumeMaxSteps;
 uniform int uVolumeLightSamples;
 uniform int uVolumeShadows;
 uniform float uVolumeStepSize;
+#endif
 
 const float Pi = 3.14159265358979323846;
 const float RayEpsilon = 0.0005;
@@ -384,8 +393,10 @@ float SrgbToLinear(float value)
     return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4);
 }
 
+#if NUXT_SURFACE_GRAPHS || NUXT_VOLUMES
 #define GRAPH_COMPUTE
 #include "shader_graph.glsl"
+#endif
 
 vec3 RgbToHsv(vec3 color)
 {
@@ -445,10 +456,13 @@ vec3 SampleEmission(Triangle triangle, vec2 uv)
 
 // ── Custom shader graphs ─────────────────────────────────────────────────────
 
+#if NUXT_SURFACE_GRAPHS || NUXT_VOLUMES
 struct GraphMaterial
 {
     int row;
+#if NUXT_VOLUMES
     bool volume;
+#endif
     bool translucent;
     float time;
     float frame;
@@ -464,7 +478,9 @@ GraphMaterial LoadGraphMaterial(int materialIndex)
     int offset = materialIndex * MaterialStride;
     vec4 info = texelFetch(uMaterials, TexelCoordinate(offset + 11, uMaterialsWidth), 0);
     graph.row = int(info.x + 0.5) - 1;
+#if NUXT_VOLUMES
     graph.volume = info.y > 0.5;
+#endif
     graph.translucent = info.z > 0.5;
     graph.time = info.w;
     graph.frame = 0.0;
@@ -521,6 +537,7 @@ vec3 GraphEmissionToLinear(vec3 emission)
 {
     return SrgbToLinear3(min(emission, vec3(1.0))) + max(emission - vec3(1.0), vec3(0.0));
 }
+#endif
 
 vec3 InterpolatedNormal(Triangle triangle, vec3 barycentric)
 {
@@ -530,6 +547,7 @@ vec3 InterpolatedNormal(Triangle triangle, vec3 barycentric)
         triangle.C.xyz - triangle.A.xyz), vec3(0.0, 1.0, 0.0)));
 }
 
+#if NUXT_SURFACE_GRAPHS
 // Runs a surface graph at a hit. A graph with a linked Bump Height also returns a perturbed shading normal,
 // from the height at two points a small step along the surface.
 NodeSurface EvaluateGraphHit(GraphMaterial graph, int materialIndex, int instanceIndex, vec2 uv, vec3 localPosition,
@@ -562,15 +580,22 @@ NodeSurface EvaluateGraphHit(GraphMaterial graph, int materialIndex, int instanc
     }
     return result;
 }
+#endif
 
 // Whether a surface hit stops a shadow ray. Fog volumes never block light; their medium is integrated instead.
+#if NUXT_SURFACE_GRAPHS || NUXT_VOLUMES
+bool SurfaceBlocksLight(Triangle triangle, int instanceIndex, vec3 barycentric, GraphMaterial graph)
+#else
 bool SurfaceBlocksLight(Triangle triangle, int instanceIndex, vec3 barycentric)
+#endif
 {
-    GraphMaterial graph = LoadGraphMaterial(triangle.MaterialIndex);
+#if NUXT_VOLUMES
     if (graph.volume)
         return false;
+#endif
     vec2 uv = triangle.UvAB.xy * barycentric.x + triangle.UvAB.zw * barycentric.y + triangle.UvC.xy * barycentric.z;
     vec4 surface = SampleAlbedo(triangle, uv);
+#if NUXT_SURFACE_GRAPHS
     if (graph.row >= 0 && graph.translucent)
     {
         vec3 localPosition = triangle.A.xyz * barycentric.x + triangle.B.xyz * barycentric.y + triangle.C.xyz * barycentric.z;
@@ -581,33 +606,14 @@ bool SurfaceBlocksLight(Triangle triangle, int instanceIndex, vec3 barycentric)
         // Glass lets most light through.
         surface.a *= evaluated.alpha * (1.0 - evaluated.transmission * (1.0 - evaluated.metallic));
     }
+#endif
     bool clipped = triangle.Flags.x > 0.5 && surface.a < triangle.Material.z;
     bool transparent = triangle.Flags.x > 0.5 ? clipped : surface.a <= 0.0 ||
         surface.a < 1.0 && RandomFloat() > surface.a;
     return !transparent;
 }
 
-bool IsOccluded(vec3 origin, vec3 direction, float maximumDistance)
-{
-    for (int layer = 0; layer < 32; layer++)
-    {
-        int triangleIndex;
-        int instanceIndex;
-        float distance;
-        vec3 barycentric;
-        if (!IntersectScene(origin, direction, maximumDistance, triangleIndex, instanceIndex, distance, barycentric))
-            return false;
-        Triangle triangle = LoadTriangle(triangleIndex, instanceIndex);
-        if (SurfaceBlocksLight(triangle, instanceIndex, barycentric))
-            return true;
-        origin += direction * (distance + RayEpsilon);
-        maximumDistance -= distance + RayEpsilon;
-        if (maximumDistance <= RayEpsilon)
-            return false;
-    }
-    return true;
-}
-
+#if NUXT_VOLUMES
 // ── Fog volumes ──────────────────────────────────────────────────────────────
 //
 // A fog volume is a closed mesh whose material graph ends in a Fog Volume Output. A ray enters it through a
@@ -729,19 +735,24 @@ vec3 VolumeTransmittance(vec3 origin, vec3 direction, float segmentLength, int i
     }
     return exp(-opticalDepth);
 }
+#endif
 
 // Light remaining along a shadow ray: zero when an opaque surface blocks it, reduced by fog it crosses.
 vec3 ShadowTransmittance(vec3 origin, vec3 direction, float maximumDistance)
 {
-    if (uHasVolumes == 0)
-        return IsOccluded(origin, direction, maximumDistance) ? vec3(0.0) : vec3(1.0);
-
     vec3 transmittance = vec3(1.0);
+#if NUXT_VOLUMES
     int insideInstance = -1;
     int insideMaterial = -1;
     bool entryBoundary = false;
+#endif
     float remaining = maximumDistance;
-    for (int layer = 0; layer < 48; layer++)
+#if NUXT_VOLUMES
+    int layerLimit = uHasVolumes == 0 ? 32 : 48;
+#else
+    int layerLimit = 32;
+#endif
+    for (int layer = 0; layer < layerLimit; layer++)
     {
         int triangleIndex;
         int instanceIndex;
@@ -749,17 +760,22 @@ vec3 ShadowTransmittance(vec3 origin, vec3 direction, float maximumDistance)
         vec3 barycentric;
         if (!IntersectScene(origin, direction, remaining, triangleIndex, instanceIndex, hitDistance, barycentric))
         {
+#if NUXT_VOLUMES
             // A light inside the medium: the segment ends at the light, not at a surface.
             if (insideInstance >= 0 && uVolumeShadows != 0 && remaining < 1e30)
                 transmittance *= VolumeTransmittance(origin, direction, remaining, insideInstance, insideMaterial,
                     entryBoundary, false);
+#endif
             return transmittance;
         }
         Triangle triangle = LoadTriangle(triangleIndex, instanceIndex);
+#if NUXT_SURFACE_GRAPHS || NUXT_VOLUMES
         GraphMaterial graph = LoadGraphMaterial(triangle.MaterialIndex);
+#endif
+#if NUXT_VOLUMES
         if (graph.volume)
         {
-            if (uVolumeShadows != 0)
+            if (uHasVolumes != 0 && uVolumeShadows != 0)
             {
                 bool entering = dot(TransformInstanceNormal(instanceIndex, InterpolatedNormal(triangle, barycentric)),
                     direction) < 0.0;
@@ -783,7 +799,12 @@ vec3 ShadowTransmittance(vec3 origin, vec3 direction, float maximumDistance)
                         triangle.MaterialIndex, false, true);
             }
         }
-        else if (SurfaceBlocksLight(triangle, instanceIndex, barycentric))
+        else if (SurfaceBlocksLight(triangle, instanceIndex, barycentric, graph))
+#elif NUXT_SURFACE_GRAPHS
+        if (SurfaceBlocksLight(triangle, instanceIndex, barycentric, graph))
+#else
+        if (SurfaceBlocksLight(triangle, instanceIndex, barycentric))
+#endif
             return vec3(0.0);
         origin += direction * (hitDistance + RayEpsilon);
         remaining -= hitDistance + RayEpsilon;
@@ -793,6 +814,7 @@ vec3 ShadowTransmittance(vec3 origin, vec3 direction, float maximumDistance)
     return vec3(0.0);
 }
 
+#if NUXT_VOLUMES
 // In-scattered light from one randomly chosen light, scaled by the light count so the estimate is unbiased.
 vec3 SampleVolumeLight(vec3 position, vec3 rayDirection, float anisotropy)
 {
@@ -904,6 +926,7 @@ void AccumulateVolume(vec3 origin, vec3 direction, float segmentLength, int inst
         }
     }
 }
+#endif
 
 vec3 EvaluateDirectLighting(vec3 position, vec3 normal)
 {
@@ -1005,9 +1028,11 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
     vec3 radiance = vec3(0.0);
     vec3 throughput = vec3(1.0);
     int transparentLayers = 0;
+#if NUXT_VOLUMES
     int insideInstance = -1;
     int insideMaterial = -1;
     bool entryBoundary = false;
+#endif
     primaryHit = false;
     coverage = 0.0;
     for (int bounce = 0; bounce <= uMaxBounces;)
@@ -1027,9 +1052,12 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
         }
 
         Triangle triangle = LoadTriangle(triangleIndex, instanceIndex);
+#if NUXT_SURFACE_GRAPHS || NUXT_VOLUMES
         GraphMaterial graph = LoadGraphMaterial(triangle.MaterialIndex);
+#endif
         vec3 normal = TransformInstanceNormal(instanceIndex, InterpolatedNormal(triangle, barycentric));
 
+#if NUXT_VOLUMES
         // Inside a fog volume: integrate the medium up to this hit first.
         if (insideInstance >= 0)
         {
@@ -1066,13 +1094,17 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
             origin += direction * (distance + RayEpsilon);
             continue;
         }
+#endif
 
         vec2 uv = triangle.UvAB.xy * barycentric.x + triangle.UvAB.zw * barycentric.y + triangle.UvC.xy * barycentric.z;
         vec4 surface = SampleAlbedo(triangle, uv);
+#if NUXT_SURFACE_GRAPHS
         bool hasGraph = graph.row >= 0;
+#endif
         bool backfacing = dot(normal, direction) > 0.0;
         vec3 facingNormal = backfacing ? -normal : normal;
         vec3 shadingNormal = facingNormal;
+#if NUXT_SURFACE_GRAPHS
         NodeSurface graphSurface;
         if (hasGraph)
         {
@@ -1082,6 +1114,7 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
                 localPosition, facingNormal, -direction, backfacing, true, shadingNormal);
             surface.a *= graphSurface.alpha;
         }
+#endif
         bool clipped = triangle.Flags.x > 0.5 && surface.a < triangle.Material.z;
         bool transparent = triangle.Flags.x > 0.5 ? clipped :
             surface.a < 1.0 && RandomFloat() > surface.a;
@@ -1104,9 +1137,12 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
         float metallic = clamp(triangle.Material.x, 0.0, 1.0);
         float roughness = clamp(triangle.Material.y, 0.0, 1.0);
         float transmission = 0.0;
+#if NUXT_SURFACE_GRAPHS
         float ior = 1.45;
+#endif
         vec3 albedo = surface.rgb;
         vec3 emission = triangle.Flags.z > 0.5 && bounce == 0 ? vec3(0.0) : SampleEmission(triangle, uv);
+#if NUXT_SURFACE_GRAPHS
         if (hasGraph)
         {
             // A graph replaces the surface shading, like the viewport's custom shader.
@@ -1117,6 +1153,7 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
             ior = graphSurface.ior;
             emission = triangle.Flags.z > 0.5 && bounce == 0 ? vec3(0.0) : GraphEmissionToLinear(graphSurface.emission);
         }
+#endif
         if (triangle.Flags.y > 0.5)
             return radiance + throughput * (emission + albedo);
         radiance += throughput * (emission + albedo * (1.0 - metallic) * (1.0 - transmission) *
@@ -1126,6 +1163,7 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
 
         vec3 nextDirection;
         bool refracted = false;
+#if NUXT_SURFACE_GRAPHS
         if (transmission > 0.0 && RandomFloat() < transmission)
         {
             // Glass: reflect with the Fresnel probability, otherwise refract through the surface.
@@ -1144,6 +1182,9 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
             throughput *= albedo;
         }
         else if (metallic > 0.0 && RandomFloat() < metallic)
+#else
+        if (metallic > 0.0 && RandomFloat() < metallic)
+#endif
         {
             nextDirection = reflect(direction, normal);
             if (roughness > 0.001)

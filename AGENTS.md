@@ -32,12 +32,47 @@ Publishing runs the hidden-context `ShaderPrecompiler` and writes
 `shader-program-cache.bin` into the publish output. The publishing machine needs a
 desktop session and OpenGL 3.3+; OpenGL 4.3+ also validates the NuxT compute shader.
 The precompiler performs a safe 1x1 NuxT dispatch before extracting its compute
-binary, and the app repeats that warmup during startup while retaining the shared
-program for later tracer instances. Startup logs identify packaged/local cache
-hits, source fallbacks and preparation duration; a driver/source mismatch still
-uses the logged GLSL fallback.
+binary. At runtime, raster shaders are prepared during startup, while NuxT compute
+preparation is deferred until GPU path tracing is first requested. A compatible
+compute binary is reused without a synthetic warmup or recapture; GLSL fallback
+still performs the safe dispatch before capturing a replacement. Startup logs
+identify packaged/local cache hits, source fallbacks and preparation duration; a
+driver/source mismatch still uses the logged GLSL fallback.
 Program binaries are specific to the publishing GPU/driver and expanded shader
-sources, so other systems safely fall back to GLSL compilation and startup warmup.
+sources, so other systems safely fall back to GLSL compilation and prepare NuxT
+compute on the first GPU-tracing request.
+NuxT is compiled into three feature variants: Basic (no custom graphs),
+SurfaceGraphs (surface graphs without fog), and Volumes (all features).
+Publishing packages all three; each has a distinct cache key and source fingerprint.
+The renderer chooses the smallest compatible variant from the effective scene
+materials, including instance overrides, on its first sample and when the scene
+changes. Removing graphs or fog switches back to a smaller shared program.
+Old published executables and caches must be republished together to use variants.
+OpenGL binary loading is driver-defined and may still perform expensive compiler
+work; in particular, the full fog variant can still take minutes on some AMD
+drivers. More aggressive offline SPIR-V optimization did not remove that delay.
+Measured on the RX 7800 XT / AMD 26.11.2 driver, a fresh-process Basic binary
+reload takes 0.6-0.7 seconds and its next 1x1 sample takes about 16 ms. A surface
+graph's first real render takes about 26 seconds (13 seconds loading its binary).
+The first fog render still takes about 14 minutes, including 4.6 minutes loading
+the binary; subsequent fog renders take milliseconds. A cache hit or an empty
+1x1 warmup therefore does not prove that the driver's first real graph dispatch
+will be fast. The full `--nuxt-graphics` check needs a 20-minute deadline on this
+driver; a 10-minute run times out during that first fog render.
+
+For focused cache generation, `ShaderPrecompiler` accepts `--compute-only` and
+`--compute-variant Basic|SurfaceGraphs|Volumes` alongside `--output`. Normal
+publishing omits those filters so the cache contains all raster programs and all
+three compute variants.
+
+At runtime, the app keeps its own aggregate cache at
+`%LOCALAPPDATA%\SimplyRemadeNuxi\shader-cache\<driver fingerprint>\shader-program-cache.bin`.
+It checks compatible aggregate entries first, then legacy per-program and packaged entries;
+programs compiled from GLSL are added atomically, and stale/corrupt caches are
+regenerated as needed. A GLSL-built NuxT compute binary is added only after its
+safe warmup dispatch. Drivers without OpenGL program-binary support continue to
+compile from GLSL and do not create a binary cache; cache write failures are logged
+and are non-fatal.
 Use `-p:SkipShaderPrecompile=true` only when publishing without a usable desktop
 OpenGL context; that publish will not contain precompiled program binaries.
 
@@ -103,6 +138,8 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache-graphics "C:\path\to\publish\shader-program-cache.bin"
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache-graphics --shader-cache-output ".\MineImatorSimplyRemade\tools\NxObjectTests\bin\Debug\net11.0\shader-cache-regression.bin"
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache-graphics ".\MineImatorSimplyRemade\tools\NxObjectTests\bin\Debug\net11.0\shader-cache-regression.bin"
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --block-rotation-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --rigid-body
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt
@@ -237,13 +274,20 @@ Coverage and prerequisites:
   write a contact sheet.
 - `--shader-cache`: built-in shader catalog and include coverage, expanded-source
   fingerprints, driver/source mismatch rejection, malformed/truncated cache
-  rejection, and non-fatal cache I/O failures.
+  rejection, non-fatal cache I/O failures, separate variant cache entries, and
+  effective scene capabilities through material overrides, discarded geometry,
+  shared instances and lighting clones.
 - `--shader-cache-graphics`: hidden OpenGL 3.3 context; compiles every built-in
   raster program, checks failed-compile retry and startup warmup reuse, and when
   supported verifies driver-specific binary reload pixel parity and NuxT compute
   binary reload, real dispatch warmup, stale-GL-error isolation and shared-program
-  reuse after renderer disposal. Passing a published cache path checks its active
-  driver identity and expanded compute-source fingerprint before dispatch.
+  reuse after renderer disposal. It reports compute binary-load and first-sample
+  timings. Basic is the default compute variant; pass
+  `--shader-cache-variant SurfaceGraphs` or `--shader-cache-variant Volumes`
+  to measure a larger variant separately. Add `--shader-cache-output "path\inside\the\repository.bin"` to
+  retain a newly generated cache for validation in a second process; the output
+  must not already exist. Passing a published cache path checks its active driver
+  identity and expanded compute-source fingerprint for the selected variant before dispatch.
   Program-binary checks are skipped on drivers without that OpenGL capability.
 
 NuxT shader graphs and fog volumes:

@@ -1014,6 +1014,7 @@ internal static partial class Program
                 "GPU denoising must preserve primary-ray coverage and leave OpenGL error-free.");
 
             NuxTShaderGraphGraphics(gl);
+            NuxTShaderVariantGraphics(gl);
 
             byte[] ReadGpuOutput(uint outputTexture, int renderWidth, int renderHeight)
             {

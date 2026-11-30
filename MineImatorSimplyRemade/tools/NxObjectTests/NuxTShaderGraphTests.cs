@@ -229,6 +229,7 @@ internal static partial class Program
     private static unsafe void NuxTShaderGraphGraphics(GL gl)
     {
         const int width = 16, height = 16;
+        int renderedScenes = 0;
         var camera = new NuxTCamera(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, Vector3.UnitY, 0.2f);
         var settings = new NuxTSettings(8, 0, 1f, 1f, 5);
         var cubeMin = new Vector3(-1f, -1f, -1.5f);
@@ -246,6 +247,9 @@ internal static partial class Program
 
         byte[] RenderScene(NuxTScene scene, NuxTSettings? overrideSettings = null)
         {
+            int sceneNumber = ++renderedScenes;
+            Console.WriteLine($"INFO NuxT graph render {sceneNumber}: {scene.ComputeVariant}, {scene.TriangleCount} triangles.");
+            var timer = System.Diagnostics.Stopwatch.StartNew();
             using var renderer = new NuxTComputeRenderer(gl);
             NuxTAssert(renderer.Render(scene, camera, width, height, overrideSettings ?? settings, completeImmediately: true),
                 $"GPU tracing must render the shader graph scene: {renderer.Status}.");
@@ -256,6 +260,7 @@ internal static partial class Program
                 gl.GetTexImage(GLEnum.Texture2D, 0, GLEnum.Rgba, GLEnum.UnsignedByte, pointer);
             gl.BindTexture(GLEnum.Texture2D, 0);
             NuxTAssert(gl.GetError() == GLEnum.NoError, "Shader graph tracing must leave OpenGL error-free.");
+            Console.WriteLine($"INFO NuxT graph render {sceneNumber} completed in {timer.Elapsed.TotalMilliseconds:F1} ms.");
             return pixels;
         }
 

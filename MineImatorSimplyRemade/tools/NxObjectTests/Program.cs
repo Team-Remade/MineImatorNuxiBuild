@@ -35,7 +35,21 @@ internal static partial class Program
                                             !args[selectorIndex + 1].StartsWith("--", StringComparison.Ordinal)
                     ? args[selectorIndex + 1]
                     : null;
-                ShaderProgramCacheGraphics(packagedCachePath);
+                string? outputCachePath = null;
+                int outputCacheIndex = Array.IndexOf(args, "--shader-cache-output");
+                if (outputCacheIndex >= 0)
+                {
+                    if (outputCacheIndex + 1 >= args.Length ||
+                        args[outputCacheIndex + 1].StartsWith("--", StringComparison.Ordinal))
+                        throw new ArgumentException("--shader-cache-output requires a file path.");
+                    outputCachePath = args[outputCacheIndex + 1];
+                }
+                NuxTShaderVariant variant = NuxTShaderVariant.Basic;
+                int variantIndex = Array.IndexOf(args, "--shader-cache-variant");
+                if (variantIndex >= 0 && (variantIndex + 1 >= args.Length ||
+                    !Enum.TryParse(args[variantIndex + 1], true, out variant) || !Enum.IsDefined(variant)))
+                    throw new ArgumentException("--shader-cache-variant requires Basic, SurfaceGraphs or Volumes.");
+                ShaderProgramCacheGraphics(packagedCachePath, outputCachePath, variant);
                 Console.WriteLine("PASS Built-in shader compilation, binary reload pixel parity and cache reuse");
                 return 0;
             }
@@ -50,6 +64,7 @@ internal static partial class Program
             try
             {
                 ShaderProgramCacheCpu();
+                NuxTShaderVariantCpuTests();
                 Console.WriteLine("PASS Shader cache catalog, source fingerprints, driver matching, malformed data and I/O fallback");
                 return 0;
             }

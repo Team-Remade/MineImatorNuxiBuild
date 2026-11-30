@@ -48,6 +48,20 @@ public sealed class ShaderProgramBinaryCache
         return true;
     }
 
+    public bool HasSameEntry(ShaderProgramBinary binary) =>
+        _entries.TryGetValue(binary.Key, out ShaderProgramBinary? existing) &&
+        string.Equals(existing.SourceFingerprint, binary.SourceFingerprint, StringComparison.Ordinal) &&
+        existing.Format == binary.Format && existing.Bytes.AsSpan().SequenceEqual(binary.Bytes);
+
+    public ShaderProgramBinaryCache WithEntry(ShaderProgramBinary binary)
+    {
+        var entries = new Dictionary<string, ShaderProgramBinary>(_entries, StringComparer.Ordinal)
+        {
+            [binary.Key] = binary
+        };
+        return new ShaderProgramBinaryCache(DriverFingerprint, entries.Values);
+    }
+
     public static string FingerprintSources(string key, IReadOnlyList<ShaderStageSource> sources)
     {
         using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -184,6 +198,8 @@ public static class ShaderProgramCompiler
 {
     private static readonly Dictionary<string, ShaderProgramBinaryCache?> PackagedCaches = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, (string Fingerprint, uint Program)> SharedPrograms = new(StringComparer.Ordinal);
+    private static readonly Dictionary<uint, ShaderProgramBinary> LoadedComputePrograms = new();
+    private static readonly Dictionary<uint, ShaderProgramBinary?> PreparedComputePrograms = new();
     private static readonly object CacheLock = new();
 
     public static string GetDriverFingerprint(GL gl)
@@ -206,7 +222,8 @@ public static class ShaderProgramCompiler
         return gl.GetInteger(GLEnum.NumProgramBinaryFormats) > 0;
     }
 
-    public static uint CreateBuiltInRasterProgram(GL gl, BuiltInRasterShader shader, bool useBinaryCache = true)
+    public static uint CreateBuiltInRasterProgram(GL gl, BuiltInRasterShader shader, bool useBinaryCache = true,
+        string? localCachePath = null)
     {
         IReadOnlyList<ShaderStageSource> sources = BuiltInShaderCatalog.GetRasterSources(shader);
         string fingerprint = ShaderProgramBinaryCache.FingerprintSources(shader.Key, sources);
@@ -215,31 +232,35 @@ public static class ShaderProgramCompiler
             if (SharedPrograms.TryGetValue(shader.Key, out (string Fingerprint, uint Program) cached) &&
                 cached.Fingerprint == fingerprint)
                 return cached.Program;
-            uint program = CreateProgram(gl, shader.Key, sources, useBinaryCache);
+            uint program = CreateProgram(gl, shader.Key, sources, useBinaryCache, localCachePath: localCachePath);
             SharedPrograms[shader.Key] = (fingerprint, program);
             return program;
         }
     }
 
     public static uint CreateBuiltInComputeProgram(GL gl, bool useBinaryCache = true,
-        string? packagedCachePath = null)
+        string? packagedCachePath = null, string? localCachePath = null)
+        => CreateBuiltInComputeProgram(gl, NuxTShaderVariant.Volumes, useBinaryCache, packagedCachePath, localCachePath);
+
+    public static uint CreateBuiltInComputeProgram(GL gl, NuxTShaderVariant variant, bool useBinaryCache = true,
+        string? packagedCachePath = null, string? localCachePath = null)
     {
-        ShaderStageSource source = BuiltInShaderCatalog.GetComputeSource();
-        string key = BuiltInShaderCatalog.ComputeProgramKey;
+        ShaderStageSource source = BuiltInShaderCatalog.GetComputeSource(variant);
+        string key = BuiltInShaderCatalog.GetComputeProgramKey(variant);
         string fingerprint = ShaderProgramBinaryCache.FingerprintSources(key, [source]);
         lock (CacheLock)
         {
             if (SharedPrograms.TryGetValue(key, out (string Fingerprint, uint Program) cached) &&
                 cached.Fingerprint == fingerprint)
                 return cached.Program;
-            uint program = CreateProgram(gl, key, [source], useBinaryCache, packagedCachePath);
+            uint program = CreateProgram(gl, key, [source], useBinaryCache, packagedCachePath, localCachePath);
             SharedPrograms[key] = (fingerprint, program);
             return program;
         }
     }
 
     public static uint CreateProgram(GL gl, string key, IReadOnlyList<ShaderStageSource> sources,
-        bool useBinaryCache = true, string? packagedCachePath = null)
+        bool useBinaryCache = true, string? packagedCachePath = null, string? localCachePath = null)
     {
         ArgumentNullException.ThrowIfNull(gl);
         string fingerprint = ShaderProgramBinaryCache.FingerprintSources(key, sources);
@@ -249,35 +270,19 @@ public static class ShaderProgramCompiler
         string missReason = !useBinaryCache
             ? "binary-cache use disabled for this compilation"
             : driverSupportsBinaries
-                ? "packaged cache unavailable"
+                ? "local and packaged caches unavailable"
                 : "OpenGL program binaries are unsupported";
         if (supportsBinaries)
         {
-            ShaderProgramBinaryCache? packaged = LoadPackagedCache(driver, packagedCachePath);
-            if (packaged is not null)
-            {
-                if (packaged.TryGet(key, driver, fingerprint, out ShaderProgramBinary? packagedBinary))
-                {
-                    Stopwatch loadTimer = Stopwatch.StartNew();
-                    if (TryLoadProgramBinary(gl, packagedBinary!, driver, fingerprint, out uint packagedProgram))
-                    {
-                        Console.WriteLine($"Shader program '{key}' loaded from packaged binary cache in {loadTimer.Elapsed.TotalMilliseconds:F1} ms.");
-                        return packagedProgram;
-                    }
-                    missReason = "packaged binary was rejected by the OpenGL driver";
-                }
-                else
-                    missReason = DescribeEntryMismatch(packaged, key, fingerprint, "packaged");
-            }
-
-            string localPath = GetLocalCachePath(driver, key);
-            if (ShaderProgramBinaryCache.TryRead(localPath, driver, out ShaderProgramBinaryCache? local) && local is not null)
+            string activeLocalPath = localCachePath ?? GetLocalCachePath(driver);
+            if (ShaderProgramBinaryCache.TryRead(activeLocalPath, driver, out ShaderProgramBinaryCache? local) && local is not null)
             {
                 if (local.TryGet(key, driver, fingerprint, out ShaderProgramBinary? localBinary))
                 {
                     Stopwatch loadTimer = Stopwatch.StartNew();
                     if (TryLoadProgramBinary(gl, localBinary!, driver, fingerprint, out uint localProgram))
                     {
+                        RememberLoadedComputeProgram(key, localProgram, localBinary!);
                         Console.WriteLine($"Shader program '{key}' loaded from local binary cache in {loadTimer.Elapsed.TotalMilliseconds:F1} ms.");
                         return localProgram;
                     }
@@ -286,12 +291,55 @@ public static class ShaderProgramCompiler
                 else
                     missReason = DescribeEntryMismatch(local, key, fingerprint, "local");
             }
+            else if (File.Exists(activeLocalPath))
+                missReason = "local cache is malformed or incompatible with the active driver";
+
+            // Read the older per-program cache layout so upgrades retain existing local binaries.
+            string? legacyLocalPath = localCachePath is null ? GetLocalCachePath(driver, key) : null;
+            if (legacyLocalPath is not null &&
+                ShaderProgramBinaryCache.TryRead(legacyLocalPath, driver, out ShaderProgramBinaryCache? legacy) && legacy is not null)
+            {
+                if (legacy.TryGet(key, driver, fingerprint, out ShaderProgramBinary? legacyBinary))
+                {
+                    Stopwatch loadTimer = Stopwatch.StartNew();
+                    if (TryLoadProgramBinary(gl, legacyBinary!, driver, fingerprint, out uint legacyProgram))
+                    {
+                        RememberLoadedComputeProgram(key, legacyProgram, legacyBinary!);
+                        Console.WriteLine($"Shader program '{key}' loaded from legacy local binary cache in {loadTimer.Elapsed.TotalMilliseconds:F1} ms.");
+                        return legacyProgram;
+                    }
+                    missReason = "legacy local binary was rejected by the OpenGL driver";
+                }
+                else
+                    missReason = DescribeEntryMismatch(legacy, key, fingerprint, "legacy local");
+            }
+
+            ShaderProgramBinaryCache? packaged = LoadPackagedCache(driver, packagedCachePath);
+            if (packaged is not null)
+            {
+                if (packaged.TryGet(key, driver, fingerprint, out ShaderProgramBinary? packagedBinary))
+                {
+                    Stopwatch loadTimer = Stopwatch.StartNew();
+                    if (TryLoadProgramBinary(gl, packagedBinary!, driver, fingerprint, out uint packagedProgram))
+                    {
+                        RememberLoadedComputeProgram(key, packagedProgram, packagedBinary!);
+                        Console.WriteLine($"Shader program '{key}' loaded from packaged binary cache in {loadTimer.Elapsed.TotalMilliseconds:F1} ms.");
+                        return packagedProgram;
+                    }
+                    missReason = "packaged binary was rejected by the OpenGL driver";
+                }
+                else
+                    missReason = DescribeEntryMismatch(packaged, key, fingerprint, "packaged");
+            }
         }
 
         Stopwatch compileTimer = Stopwatch.StartNew();
-        uint program = CompileFromSource(gl, key, sources, supportsBinaries, out ShaderProgramBinary? compiledBinary);
-        if (useBinaryCache && compiledBinary is not null && key != BuiltInShaderCatalog.ComputeProgramKey)
-            new ShaderProgramBinaryCache(driver, [compiledBinary]).TryWriteAtomic(GetLocalCachePath(driver, key));
+        bool isCompute = BuiltInShaderCatalog.IsComputeProgram(key);
+        bool retrieveBinary = supportsBinaries && !isCompute;
+        uint program = CompileFromSource(gl, key, sources, retrieveBinary, out ShaderProgramBinary? compiledBinary,
+            makeBinaryRetrievable: supportsBinaries);
+        if (useBinaryCache && compiledBinary is not null && !isCompute)
+            StoreProgramBinaryLocally(driver, compiledBinary, localCachePath);
         Console.WriteLine($"Shader program '{key}' used GLSL fallback ({missReason}); compile/link took {compileTimer.Elapsed.TotalMilliseconds:F1} ms.");
         return program;
     }
@@ -306,19 +354,80 @@ public static class ShaderProgramCompiler
         return new ShaderProgramBinary(key, ShaderProgramBinaryCache.FingerprintSources(key, sources), format, bytes!);
     }
 
-    public static bool StoreProgramBinaryLocally(string driver, ShaderProgramBinary binary) =>
-        new ShaderProgramBinaryCache(driver, [binary]).TryWriteAtomic(GetLocalCachePath(driver, binary.Key));
+    public static bool StoreProgramBinaryLocally(string driver, ShaderProgramBinary binary, string? localCachePath = null)
+    {
+        string path = localCachePath ?? GetLocalCachePath(driver);
+        lock (CacheLock)
+        {
+            try
+            {
+                ShaderProgramBinaryCache? existing = ShaderProgramBinaryCache.TryRead(path, driver,
+                    out ShaderProgramBinaryCache? loaded) ? loaded : null;
+                if (existing?.HasSameEntry(binary) == true)
+                    return true;
+
+                ShaderProgramBinaryCache updated = existing is null
+                    ? new ShaderProgramBinaryCache(driver, [binary])
+                    : existing.WithEntry(binary);
+                if (!updated.TryWriteAtomic(path))
+                {
+                    Console.WriteLine($"Could not write local shader binary cache '{path}'; GLSL compilation remains available.");
+                    return false;
+                }
+                Console.WriteLine($"Saved shader program '{binary.Key}' to the local binary cache '{path}'.");
+                return true;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException or
+                                               ArgumentException or NotSupportedException)
+            {
+                Console.WriteLine($"Could not update local shader binary cache '{path}': {exception.Message}");
+                return false;
+            }
+        }
+    }
 
     public static void InvalidateBuiltInComputeProgram(GL gl, uint program)
     {
         lock (CacheLock)
         {
-            if (SharedPrograms.TryGetValue(BuiltInShaderCatalog.ComputeProgramKey,
-                    out (string Fingerprint, uint Program) cached) && cached.Program == program)
-                SharedPrograms.Remove(BuiltInShaderCatalog.ComputeProgramKey);
+            LoadedComputePrograms.Remove(program);
+            PreparedComputePrograms.Remove(program);
+            string? key = SharedPrograms.FirstOrDefault(entry => entry.Value.Program == program &&
+                BuiltInShaderCatalog.IsComputeProgram(entry.Key)).Key;
+            if (key is not null)
+                SharedPrograms.Remove(key);
         }
         if (program != 0)
             gl.DeleteProgram(program);
+    }
+
+    public static bool TryGetPreparedComputeBinary(uint program, out ShaderProgramBinary? binary)
+    {
+        lock (CacheLock)
+            return PreparedComputePrograms.TryGetValue(program, out binary);
+    }
+
+    public static bool TryGetLoadedComputeBinary(uint program, out ShaderProgramBinary? binary)
+    {
+        lock (CacheLock)
+            return LoadedComputePrograms.TryGetValue(program, out binary);
+    }
+
+    public static void MarkComputeProgramPrepared(uint program, ShaderProgramBinary? binary)
+    {
+        lock (CacheLock)
+        {
+            LoadedComputePrograms.Remove(program);
+            PreparedComputePrograms[program] = binary;
+        }
+    }
+
+    private static void RememberLoadedComputeProgram(string key, uint program, ShaderProgramBinary binary)
+    {
+        if (!BuiltInShaderCatalog.IsComputeProgram(key))
+            return;
+        lock (CacheLock)
+            LoadedComputePrograms[program] = binary;
     }
 
     public static void WarmUpComputeProgram(GL gl, uint program)
@@ -453,7 +562,7 @@ public static class ShaderProgramCompiler
     }
 
     public static unsafe uint CompileFromSource(GL gl, string key, IReadOnlyList<ShaderStageSource> sources,
-        bool retrieveBinary, out ShaderProgramBinary? binary)
+        bool retrieveBinary, out ShaderProgramBinary? binary, bool makeBinaryRetrievable = false)
     {
         binary = null;
         uint program = gl.CreateProgram();
@@ -475,7 +584,7 @@ public static class ShaderProgramCompiler
                     throw new InvalidOperationException($"Compile error in '{source.Name}':\n{gl.GetShaderInfoLog(shader)}");
                 gl.AttachShader(program, shader);
             }
-            if (retrieveBinary)
+            if (retrieveBinary || makeBinaryRetrievable)
                 gl.ProgramParameter(program, GLEnum.ProgramBinaryRetrievableHint, 1);
             gl.LinkProgram(program);
             gl.GetProgram(program, GLEnum.LinkStatus, out int linked);
@@ -590,6 +699,14 @@ public static class ShaderProgramCompiler
         }
         bytes = result;
         return true;
+    }
+
+    public static string GetLocalCachePath(string driverFingerprint)
+    {
+        string localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string driverHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(driverFingerprint)));
+        return Path.Combine(localData, "SimplyRemadeNuxi", "shader-cache", driverHash,
+            ShaderProgramBinaryCache.PackagedFileName);
     }
 
     public static string GetLocalCachePath(string driverFingerprint, string key)

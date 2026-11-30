@@ -241,7 +241,10 @@ internal sealed class NuxTGeometryBuildCache
     }
 
     internal sealed record Entry(NuxTTriangle[] InputTriangles, NuxTTriangle[] Triangles, NuxTBvhNode[] Nodes,
-        int[] Order, Vector3 Min, Vector3 Max, int Fingerprint);
+        int[] Order, Vector3 Min, Vector3 Max, int Fingerprint)
+    {
+        internal NuxTShaderVariant? ComputeVariant { get; init; }
+    }
 }
 
 public readonly record struct NuxTCamera(Vector3 Position, Vector3 Forward, Vector3 Up, float VerticalFovRadians)
@@ -289,6 +292,7 @@ public sealed class NuxTScene
     public Vector3 EnvironmentColor { get; }
     public Vector3 AmbientLight { get; }
     public int Fingerprint { get; }
+    public NuxTShaderVariant ComputeVariant { get; }
     internal object GpuGeometryIdentity { get; }
     internal int BlasBuildCount { get; }
     public int TriangleCount => _triangleCount;
@@ -436,17 +440,29 @@ public sealed class NuxTScene
                 {
                     Vector3[] minimums = new Vector3[geometry.Length];
                     Vector3[] maximums = new Vector3[geometry.Length];
+                    NuxTShaderVariant? computeVariant = null;
                     for (int i = 0; i < geometry.Length; i++)
                     {
+                        if ((i & 1023) == 0)
+                            cancellationToken.ThrowIfCancellationRequested();
                         NuxTTriangle triangle = geometry[i];
                         minimums[i] = Vector3.Min(triangle.A, Vector3.Min(triangle.B, triangle.C));
                         maximums[i] = Vector3.Max(triangle.A, Vector3.Max(triangle.B, triangle.C));
+                        if (IsValid(triangle))
+                        {
+                            NuxTShaderVariant materialVariant = GetMaterialComputeVariant(triangle.Material);
+                            if (computeVariant is null || materialVariant > computeVariant.Value)
+                                computeVariant = materialVariant;
+                        }
                     }
                     (NuxTBvhNode[] buildNodes, int[] buildOrder) = NuxTBvhBuilder.Build(minimums, maximums,
                         cancellationToken);
                     blasBuildCount++;
                     acceleration = new NuxTGeometryBuildCache.Entry(geometry, geometry, buildNodes, buildOrder,
-                        buildNodes[0].Min, buildNodes[0].Max, CalculateGeometryFingerprint(geometry, cancellationToken));
+                        buildNodes[0].Min, buildNodes[0].Max, CalculateGeometryFingerprint(geometry, cancellationToken))
+                    {
+                        ComputeVariant = computeVariant
+                    };
                     if (accelerationKeys[geometryIndex] is { } cacheKey)
                         geometryCache?.Store(cacheKey.Key, acceleration with { InputTriangles = cacheKey.InputTriangles });
                 }
@@ -462,7 +478,10 @@ public sealed class NuxTScene
                         ? node with { Start = node.Start + indexStart }
                         : node with { Left = node.Left + nodeStart, Right = node.Right + nodeStart });
                 _geometries[geometryIndex] = new Geometry(triangleStart, geometry.Length, nodeStart,
-                    nodes.Length == 0 ? -1 : nodeStart, acceleration.Min, acceleration.Max, acceleration.Fingerprint);
+                    nodes.Length == 0 ? -1 : nodeStart, acceleration.Min, acceleration.Max, acceleration.Fingerprint)
+                {
+                    ComputeVariant = acceleration.ComputeVariant
+                };
                 Array.Copy(geometry, 0, _triangles, triangleStart, geometry.Length);
                 triangleStart += geometry.Length;
             }
@@ -472,6 +491,7 @@ public sealed class NuxTScene
 
         _instances = BuildInstances(pendingInstances, cancellationToken);
         _triangleCount = _instances.Sum(instance => _geometries[instance.GeometryIndex].TriangleCount);
+        ComputeVariant = CalculateComputeVariant(cancellationToken);
 
         Vector3[] instanceMinimums = new Vector3[_instances.Length];
         Vector3[] instanceMaximums = new Vector3[_instances.Length];
@@ -513,6 +533,7 @@ public sealed class NuxTScene
         _geometryTriangles = source._geometryTriangles;
         _instances = source._instances;
         _triangleCount = source._triangleCount;
+        ComputeVariant = source.ComputeVariant;
         _lights = Filter(lights ?? [], light => IsFinite(light.Position) && IsFinite(light.Color) &&
             float.IsFinite(light.Energy) && light.Energy > 0f && float.IsFinite(light.Range) && light.Range > 0f,
             CancellationToken.None);
@@ -552,6 +573,31 @@ public sealed class NuxTScene
         }
         return result;
     }
+
+    private NuxTShaderVariant CalculateComputeVariant(CancellationToken cancellationToken)
+    {
+        NuxTShaderVariant variant = NuxTShaderVariant.Basic;
+        for (int i = 0; i < _instances.Length; i++)
+        {
+            if ((i & 255) == 0)
+                cancellationToken.ThrowIfCancellationRequested();
+            SceneInstance instance = _instances[i];
+            if (_geometries[instance.GeometryIndex].ComputeVariant is not { } geometryVariant)
+                continue;
+            NuxTShaderVariant instanceVariant = instance.MaterialOverride is { } material
+                ? GetMaterialComputeVariant(material)
+                : geometryVariant;
+            if (instanceVariant > variant)
+                variant = instanceVariant;
+            if (variant == NuxTShaderVariant.Volumes)
+                break;
+        }
+        return variant;
+    }
+
+    private static NuxTShaderVariant GetMaterialComputeVariant(NuxTMaterial material) =>
+        material.IsFogVolume ? NuxTShaderVariant.Volumes :
+        material.ShaderGraph is not null ? NuxTShaderVariant.SurfaceGraphs : NuxTShaderVariant.Basic;
 
     private static (Vector3 Min, Vector3 Max) GetTransformedBounds(Geometry geometry, Matrix4x4 transform)
     {
@@ -1076,7 +1122,10 @@ public sealed class NuxTScene
         float.IsFinite(matrix.M41) && float.IsFinite(matrix.M42) && float.IsFinite(matrix.M43) && float.IsFinite(matrix.M44);
 
     private readonly record struct Geometry(int TriangleStart, int TriangleCount, int NodeStart, int RootNode,
-        Vector3 Min, Vector3 Max, int Fingerprint);
+        Vector3 Min, Vector3 Max, int Fingerprint)
+    {
+        public NuxTShaderVariant? ComputeVariant { get; init; }
+    }
 
     private readonly record struct SceneInstance(int GeometryIndex, Matrix4x4 Transform, Matrix4x4 InverseTransform,
         NuxTMaterial? MaterialOverride, Vector3 Min, Vector3 Max);

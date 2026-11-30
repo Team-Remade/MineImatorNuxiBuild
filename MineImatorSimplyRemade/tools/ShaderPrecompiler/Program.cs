@@ -10,13 +10,21 @@ internal static class Program
         string? outputPath = ReadOption(args, "--output");
         if (string.IsNullOrWhiteSpace(outputPath))
         {
-            Console.Error.WriteLine("Usage: ShaderPrecompiler --output <shader-program-cache.bin>");
+            Console.Error.WriteLine("Usage: ShaderPrecompiler --output <shader-program-cache.bin> [--compute-only] [--compute-variant Basic|SurfaceGraphs|Volumes]");
             return 2;
         }
 
         try
         {
-            Compile(outputPath);
+            NuxTShaderVariant? selectedVariant = null;
+            if (args.Contains("--compute-variant", StringComparer.Ordinal))
+            {
+                if (!Enum.TryParse(ReadOption(args, "--compute-variant"), true, out NuxTShaderVariant variant) ||
+                    !Enum.IsDefined(variant))
+                    throw new ArgumentException("--compute-variant requires Basic, SurfaceGraphs or Volumes.");
+                selectedVariant = variant;
+            }
+            Compile(outputPath, selectedVariant, args.Contains("--compute-only", StringComparer.Ordinal));
             return 0;
         }
         catch (Exception exception)
@@ -32,7 +40,7 @@ internal static class Program
         return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
     }
 
-    private static unsafe void Compile(string outputPath)
+    private static unsafe void Compile(string outputPath, NuxTShaderVariant? selectedVariant, bool computeOnly)
     {
         using Glfw glfw = Glfw.GetApi();
         if (!glfw.Init())
@@ -62,7 +70,7 @@ internal static class Program
             var binaries = new List<ShaderProgramBinary>();
 
             IReadOnlyList<BuiltInRasterShader> shaders = BuiltInShaderCatalog.RasterShaders;
-            for (int i = 0; i < shaders.Count; i++)
+            for (int i = 0; i < shaders.Count && !computeOnly; i++)
             {
                 BuiltInRasterShader shader = shaders[i];
                 IReadOnlyList<ShaderStageSource> sources = BuiltInShaderCatalog.GetRasterSources(shader);
@@ -78,23 +86,32 @@ internal static class Program
             int minor = gl.GetInteger(GLEnum.MinorVersion);
             if (major > 4 || major == 4 && minor >= 3)
             {
-                ShaderStageSource compute = BuiltInShaderCatalog.GetComputeSource();
-                Stopwatch timer = Stopwatch.StartNew();
-                uint program = ShaderProgramCompiler.CompileFromSource(gl, BuiltInShaderCatalog.ComputeProgramKey,
-                    [compute], supportsProgramBinaries, out _);
-                try
+                IReadOnlyList<NuxTShaderVariant> variants = selectedVariant is { } selected
+                    ? [selected]
+                    : BuiltInShaderCatalog.ComputeVariants;
+                foreach (NuxTShaderVariant variant in variants)
                 {
-                    ShaderProgramCompiler.WarmUpComputeProgram(gl, program);
-                    ShaderProgramBinary? warmedBinary = ShaderProgramCompiler.CaptureProgramBinary(gl,
-                        BuiltInShaderCatalog.ComputeProgramKey, [compute], program);
-                    if (warmedBinary is not null)
-                        binaries.Add(warmedBinary);
-                    Console.WriteLine($"Compiled and dispatched NuxT compute shader in {timer.Elapsed.TotalMilliseconds:F1} ms." +
-                                      (warmedBinary is null ? " A program binary could not be captured." : " Captured the binary after dispatch."));
-                }
-                finally
-                {
-                    gl.DeleteProgram(program);
+                    ShaderStageSource compute = BuiltInShaderCatalog.GetComputeSource(variant);
+                    string key = BuiltInShaderCatalog.GetComputeProgramKey(variant);
+                    Stopwatch timer = Stopwatch.StartNew();
+                    uint program = ShaderProgramCompiler.CompileFromSource(gl, key,
+                        [compute], false, out _, makeBinaryRetrievable: supportsProgramBinaries);
+                    Console.WriteLine($"NuxT {variant} compile/link took {timer.Elapsed.TotalMilliseconds:F1} ms.");
+                    try
+                    {
+                        timer.Restart();
+                        ShaderProgramCompiler.WarmUpComputeProgram(gl, program);
+                        ShaderProgramBinary? warmedBinary = ShaderProgramCompiler.CaptureProgramBinary(gl,
+                            key, [compute], program);
+                        if (warmedBinary is not null)
+                            binaries.Add(warmedBinary);
+                        Console.WriteLine($"NuxT {variant} dispatch and capture took {timer.Elapsed.TotalMilliseconds:F1} ms." +
+                                          (warmedBinary is null ? " A program binary could not be captured." : " Captured the binary after dispatch."));
+                    }
+                    finally
+                    {
+                        gl.DeleteProgram(program);
+                    }
                 }
             }
             else
