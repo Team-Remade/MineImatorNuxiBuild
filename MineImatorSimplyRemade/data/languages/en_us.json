@@ -1561,6 +1561,7 @@
     "text.window.main.check_failed": "Check Failed",
     "text.window.main.checking_for_updates": "Checking for updates...",
     "text.window.main.close": "Close",
+    "text.window.main.compiling_shaders": "Preparing built-in shaders...",
     "text.window.main.connected_texture_support_initialized": "Connected texture support initialized",
     "text.window.main.constructing_editor_ui": "Constructing editor UI",
     "text.window.main.copying_resource_pack_into_project": "Copying resource pack into project...",

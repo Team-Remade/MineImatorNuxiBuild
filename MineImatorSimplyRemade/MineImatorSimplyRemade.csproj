@@ -67,7 +67,29 @@
 
     <PropertyGroup>
         <IsPublishing Condition="'$(_IsPublishing)' == 'true' Or '$(DeployOnBuild)' == 'true' Or '$(PublishProtocol)' != '' Or '$(PublishProfile)' != '' Or '$(RuntimeIdentifier)' != '' Or '$(BuildingForPublish)' == 'true' Or $([System.String]::Copy('$(MSBuildTargets)').Contains('Publish')) Or $([System.String]::Copy('$(Target)').Contains('Publish'))">true</IsPublishing>
+        <SkipShaderPrecompile Condition="'$(SkipShaderPrecompile)' == ''">false</SkipShaderPrecompile>
+        <ShaderPrecompilerOutput>$(MSBuildProjectDirectory)\obj\$(Configuration)\$(TargetFramework)\shader-program-cache.bin</ShaderPrecompilerOutput>
     </PropertyGroup>
+
+    <Target Name="PrecompileBuiltInShadersForPublish" BeforeTargets="PrepareForPublish" Condition="'$(SkipShaderPrecompile)' != 'true'">
+        <Message Importance="high" Text="Compiling built-in OpenGL shaders for this publish machine's driver." />
+        <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="dotnet run --project &quot;$(MSBuildProjectDirectory)\tools\ShaderPrecompiler\ShaderPrecompiler.csproj&quot; --configuration &quot;$(Configuration)&quot; -- --output &quot;$(ShaderPrecompilerOutput)&quot;" />
+        <Error Condition="!Exists('$(ShaderPrecompilerOutput)')" Text="Shader precompiler did not produce $(ShaderPrecompilerOutput). Install a desktop OpenGL driver or publish with -p:SkipShaderPrecompile=true." />
+    </Target>
+
+    <Target Name="IncludeBuiltInShaderCacheInPublish" BeforeTargets="ComputeFilesToPublish" DependsOnTargets="PrecompileBuiltInShadersForPublish" Condition="'$(SkipShaderPrecompile)' != 'true'">
+        <ItemGroup>
+            <ResolvedFileToPublish Include="$(ShaderPrecompilerOutput)">
+                <RelativePath>shader-program-cache.bin</RelativePath>
+                <CopyToPublishDirectory>Always</CopyToPublishDirectory>
+            </ResolvedFileToPublish>
+        </ItemGroup>
+    </Target>
+
+    <Target Name="SkipBuiltInShaderCacheForPublish" BeforeTargets="PrepareForPublish" Condition="'$(SkipShaderPrecompile)' == 'true'">
+        <Message Importance="high" Text="Skipping built-in shader precompilation by request; the app will compile shaders from GLSL as needed." />
+        <Delete Files="$(PublishDir)\shader-program-cache.bin" />
+    </Target>
 
     <ItemGroup Condition="'$(OS)' == 'Windows_NT' and '$(IsPublishing)' != 'true' and Exists('$(PkgOneAPI_OIDN_NET)\runtimes\win-x64\native')">
         <None Include="$(PkgOneAPI_OIDN_NET)\runtimes\win-x64\native\OpenImageDenoise.dll" CopyToOutputDirectory="PreserveNewest" />

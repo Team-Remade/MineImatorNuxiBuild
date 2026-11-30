@@ -356,36 +356,8 @@ public sealed class NuxTComputeRenderer : IDisposable
 
     private unsafe void CompileProgram()
     {
-        uint shader = _gl.CreateShader(GLEnum.ComputeShader);
-        try
-        {
-            string source = MineImatorSimplyRemade.core.mdl.Shader.LoadShaderSource("nuxt.comp");
-            _gl.ShaderSource(shader, 1, [source], null);
-            _gl.CompileShader(shader);
-            _gl.GetShader(shader, GLEnum.CompileStatus, out int compiled);
-            if (compiled == 0)
-                throw new InvalidOperationException($"NuxT compute shader compilation failed: {_gl.GetShaderInfoLog(shader)}");
-
-            _program = _gl.CreateProgram();
-            _gl.AttachShader(_program, shader);
-            _gl.LinkProgram(_program);
-            _gl.GetProgram(_program, GLEnum.LinkStatus, out int linked);
-            if (linked == 0)
-                throw new InvalidOperationException($"NuxT compute program link failed: {_gl.GetProgramInfoLog(_program)}");
-        }
-        catch
-        {
-            if (_program != 0)
-            {
-                _gl.DeleteProgram(_program);
-                _program = 0;
-            }
-            throw;
-        }
-        finally
-        {
-            _gl.DeleteShader(shader);
-        }
+        ShaderStageSource source = BuiltInShaderCatalog.GetComputeSource();
+        _program = ShaderProgramCompiler.CreateProgram(_gl, $"compute:{source.Name}", [source]);
     }
 
     private void UploadScene(NuxTScene scene)

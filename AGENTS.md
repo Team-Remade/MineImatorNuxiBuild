@@ -28,6 +28,14 @@ Do not remove these resources to work around startup failures. The build require
 `MineImatorSimplyRemade\assets\ffmpeg\win-x64.zip`; if missing, restore the bundled
 archive or use [UpdateBundledFfmpeg.ps1](MineImatorSimplyRemade/tools/UpdateBundledFfmpeg.ps1).
 
+Publishing runs the hidden-context `ShaderPrecompiler` and writes
+`shader-program-cache.bin` into the publish output. The publishing machine needs a
+desktop session and OpenGL 3.3+; OpenGL 4.3+ also validates the NuxT compute shader.
+Program binaries are specific to the publishing GPU/driver and expanded shader
+sources, so other systems safely fall back to GLSL compilation and startup warmup.
+Use `-p:SkipShaderPrecompile=true` only when publishing without a usable desktop
+OpenGL context; that publish will not contain precompiled program binaries.
+
 ## Debugging workflow
 
 1. Reproduce with the default OpenGL renderer first. Record the scene, timeline
@@ -87,6 +95,8 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --material-colors-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-graph
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-graph-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --block-rotation-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --rigid-body
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt
@@ -219,6 +229,14 @@ Coverage and prerequisites:
   thickness, density, emission, an opaque object inside the volume, a camera
   inside it, and noise-driven graphs). Pass a PNG path after the selector to
   write a contact sheet.
+- `--shader-cache`: built-in shader catalog and include coverage, expanded-source
+  fingerprints, driver/source mismatch rejection, malformed/truncated cache
+  rejection, and non-fatal cache I/O failures.
+- `--shader-cache-graphics`: hidden OpenGL 3.3 context; compiles every built-in
+  raster program, checks failed-compile retry and startup warmup reuse, and when
+  supported verifies driver-specific binary reload pixel parity and NuxT compute
+  binary round trips. Program-binary checks are skipped on drivers without that
+  OpenGL capability.
 
 NuxT shader graphs and fog volumes:
 

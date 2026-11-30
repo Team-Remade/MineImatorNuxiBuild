@@ -11,6 +11,7 @@ using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.audio;
 using MineImatorSimplyRemade.core.diagnostics;
+using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.history;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
@@ -346,7 +347,7 @@ public class MainWindow : Window
 
         GL gl = GL;
 
-        const int totalSteps = 7;
+        const int totalSteps = 8;
 
         void ReportStep(int currentStep, string phase, string status, float progressWithinStep, string detail = "")
         {
@@ -388,7 +389,12 @@ public class MainWindow : Window
         MineImatorLoader.Instance.Initialize(gl);
         ReportStep(6, Localization.T("text.window.main.preparing_runtime"), Localization.T("text.window.main.model_import_systems_ready"), 1f);
 
-        ReportStep(7, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0f);
+        ReportStep(7, Localization.T("text.window.main.preparing_runtime"), Localization.T("text.window.main.compiling_shaders"), 0f);
+        BuiltInShaderCatalog.PrepareRasterPrograms(gl, (current, total, shader) =>
+            ReportStep(7, Localization.T("text.window.main.preparing_runtime"),
+                Localization.T("text.window.main.compiling_shaders"), (float)current / total, shader));
+
+        ReportStep(8, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0f);
 
         Viewport? viewport = null;
         SceneTree? sceneTree = null;
@@ -406,7 +412,7 @@ public class MainWindow : Window
                     _mainViewport = vp;
                     vp.InitFramebuffer(1, 1);
                     vp.InitGroundPlane();
-                    ReportStep(7, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0.30f, Localization.T("text.window.main.viewport_framebuffer_initialized"));
+                    ReportStep(8, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0.30f, Localization.T("text.window.main.viewport_framebuffer_initialized"));
                     break;
                 case SceneTree st:
                     sceneTree = st;
@@ -463,7 +469,7 @@ public class MainWindow : Window
         sceneTree?.Initialize();
         propertiesPanel?.Initialize();
         timeline?.Initialize();
-        ReportStep(7, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0.65f, Localization.T("text.window.main.panels_initialized"));
+        ReportStep(8, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0.65f, Localization.T("text.window.main.panels_initialized"));
 
         if (viewport != null)
         {
@@ -488,7 +494,7 @@ public class MainWindow : Window
             }
         }
 
-        ReportStep(7, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0.82f, Localization.T("text.window.main.spawn_tools_connected"));
+        ReportStep(8, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0.82f, Localization.T("text.window.main.spawn_tools_connected"));
 
         if (viewport != null)
         {
@@ -508,7 +514,7 @@ public class MainWindow : Window
             viewport.PreviewViewport = _cameraViewport;
         }
 
-        ReportStep(7, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.editor_ready"), 1f, Localization.T("text.window.main.main_window_will_appear_shortly"));
+        ReportStep(8, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.editor_ready"), 1f, Localization.T("text.window.main.main_window_will_appear_shortly"));
 
         // Load preferences after all UI is ready
         if (_preferencesPanel != null)

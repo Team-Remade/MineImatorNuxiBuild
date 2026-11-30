@@ -10,6 +10,7 @@ using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
+using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
 using MineImatorSimplyRemadeNuxi.core;
@@ -25,6 +26,34 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         SelectionManager.Initialize();
+        if (args.Contains("--shader-cache-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                ShaderProgramCacheGraphics();
+                Console.WriteLine("PASS Built-in shader compilation, binary reload pixel parity and cache reuse");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        if (args.Contains("--shader-cache", StringComparer.Ordinal))
+        {
+            try
+            {
+                ShaderProgramCacheCpu();
+                Console.WriteLine("PASS Shader cache catalog, source fingerprints, driver matching, malformed data and I/O fallback");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
         if (args.Contains("--nuxt-graphics", StringComparer.Ordinal))
         {
             try
