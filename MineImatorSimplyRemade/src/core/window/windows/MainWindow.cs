@@ -347,7 +347,7 @@ public class MainWindow : Window
 
         GL gl = GL;
 
-        const int totalSteps = 8;
+        const int totalSteps = 9;
 
         void ReportStep(int currentStep, string phase, string status, float progressWithinStep, string detail = "")
         {
@@ -394,7 +394,25 @@ public class MainWindow : Window
             ReportStep(7, Localization.T("text.window.main.preparing_runtime"),
                 Localization.T("text.window.main.compiling_shaders"), (float)current / total, shader));
 
-        ReportStep(8, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0f);
+        ReportStep(8, Localization.T("text.window.main.preparing_runtime"), Localization.T("text.window.main.compiling_shaders"), 0f);
+        if (NuxTComputeRenderer.IsSupported(gl))
+        {
+            try
+            {
+                BuiltInShaderCatalog.PrepareComputeProgram(gl);
+            }
+            catch (Exception exception)
+            {
+                Console.WriteLine($"NuxT compute warmup failed; GPU path tracing may prepare on first use: {exception}");
+            }
+        }
+        else
+        {
+            Console.WriteLine("NuxT compute warmup skipped: the active OpenGL context does not support compute shaders.");
+        }
+        ReportStep(8, Localization.T("text.window.main.preparing_runtime"), Localization.T("text.window.main.compiling_shaders"), 1f);
+
+        ReportStep(9, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0f);
 
         Viewport? viewport = null;
         SceneTree? sceneTree = null;
@@ -412,7 +430,7 @@ public class MainWindow : Window
                     _mainViewport = vp;
                     vp.InitFramebuffer(1, 1);
                     vp.InitGroundPlane();
-                    ReportStep(8, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0.30f, Localization.T("text.window.main.viewport_framebuffer_initialized"));
+                    ReportStep(9, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0.30f, Localization.T("text.window.main.viewport_framebuffer_initialized"));
                     break;
                 case SceneTree st:
                     sceneTree = st;
@@ -469,7 +487,7 @@ public class MainWindow : Window
         sceneTree?.Initialize();
         propertiesPanel?.Initialize();
         timeline?.Initialize();
-        ReportStep(8, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0.65f, Localization.T("text.window.main.panels_initialized"));
+        ReportStep(9, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0.65f, Localization.T("text.window.main.panels_initialized"));
 
         if (viewport != null)
         {
@@ -494,7 +512,7 @@ public class MainWindow : Window
             }
         }
 
-        ReportStep(8, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0.82f, Localization.T("text.window.main.spawn_tools_connected"));
+        ReportStep(9, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0.82f, Localization.T("text.window.main.spawn_tools_connected"));
 
         if (viewport != null)
         {
@@ -514,7 +532,7 @@ public class MainWindow : Window
             viewport.PreviewViewport = _cameraViewport;
         }
 
-        ReportStep(8, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.editor_ready"), 1f, Localization.T("text.window.main.main_window_will_appear_shortly"));
+        ReportStep(9, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.editor_ready"), 1f, Localization.T("text.window.main.main_window_will_appear_shortly"));
 
         // Load preferences after all UI is ready
         if (_preferencesPanel != null)

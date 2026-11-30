@@ -67,17 +67,18 @@ public sealed class NuxTComputeRenderer : IDisposable
     public int CompletedSamples => _completedSamples;
     public string Status => _status;
     public uint OutputTexture => _outputTexture;
+    internal uint ComputeProgram => _program;
     internal int SceneGeometryUploadCount => _sceneGeometryUploadCount;
     internal int LightingTextureUploadCount => _lightingTextureUploadCount;
 
-    public NuxTComputeRenderer(GL gl)
+    public NuxTComputeRenderer(GL gl, string? packagedCachePath = null)
     {
         _gl = gl ?? throw new ArgumentNullException(nameof(gl));
         if (!IsSupported(gl))
             throw new NotSupportedException("NuxT GPU tracing requires an OpenGL 4.3 compute-capable context.");
 
         _maxTextureSize = gl.GetInteger(GLEnum.MaxTextureSize);
-        CompileProgram();
+        CompileProgram(packagedCachePath);
     }
 
     public bool Render(NuxTScene scene, NuxTCamera camera, int width, int height, NuxTSettings settings,
@@ -354,10 +355,9 @@ public sealed class NuxTComputeRenderer : IDisposable
 
     private readonly record struct DenoiseResult(float[]? LinearRgb, float[] Alpha, string? Error);
 
-    private unsafe void CompileProgram()
+    private void CompileProgram(string? packagedCachePath)
     {
-        ShaderStageSource source = BuiltInShaderCatalog.GetComputeSource();
-        _program = ShaderProgramCompiler.CreateProgram(_gl, $"compute:{source.Name}", [source]);
+        _program = ShaderProgramCompiler.CreateBuiltInComputeProgram(_gl, packagedCachePath: packagedCachePath);
     }
 
     private void UploadScene(NuxTScene scene)
@@ -992,8 +992,7 @@ public sealed class NuxTComputeRenderer : IDisposable
         if (_disposed)
             return;
         _disposed = true;
-        if (_program != 0)
-            _gl.DeleteProgram(_program);
+        // The compute program is shared with startup warmup and retained for the OpenGL context lifetime.
         ReleaseSceneTextures();
         if (_accumulationTexture != 0)
             _gl.DeleteTexture(_accumulationTexture);

@@ -30,7 +30,12 @@ internal static partial class Program
         {
             try
             {
-                ShaderProgramCacheGraphics();
+                int selectorIndex = Array.IndexOf(args, "--shader-cache-graphics");
+                string? packagedCachePath = selectorIndex + 1 < args.Length &&
+                                            !args[selectorIndex + 1].StartsWith("--", StringComparison.Ordinal)
+                    ? args[selectorIndex + 1]
+                    : null;
+                ShaderProgramCacheGraphics(packagedCachePath);
                 Console.WriteLine("PASS Built-in shader compilation, binary reload pixel parity and cache reuse");
                 return 0;
             }

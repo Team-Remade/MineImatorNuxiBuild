@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using MineImatorSimplyRemade.core.graphics;
 using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
@@ -78,12 +79,23 @@ internal static class Program
             if (major > 4 || major == 4 && minor >= 3)
             {
                 ShaderStageSource compute = BuiltInShaderCatalog.GetComputeSource();
-                uint program = ShaderProgramCompiler.CompileFromSource(gl, $"compute:{compute.Name}", [compute],
-                    supportsProgramBinaries, out ShaderProgramBinary? binary);
-                gl.DeleteProgram(program);
-                if (binary is not null)
-                    binaries.Add(binary);
-                Console.WriteLine("Compiled NuxT compute shader.");
+                Stopwatch timer = Stopwatch.StartNew();
+                uint program = ShaderProgramCompiler.CompileFromSource(gl, BuiltInShaderCatalog.ComputeProgramKey,
+                    [compute], supportsProgramBinaries, out _);
+                try
+                {
+                    ShaderProgramCompiler.WarmUpComputeProgram(gl, program);
+                    ShaderProgramBinary? warmedBinary = ShaderProgramCompiler.CaptureProgramBinary(gl,
+                        BuiltInShaderCatalog.ComputeProgramKey, [compute], program);
+                    if (warmedBinary is not null)
+                        binaries.Add(warmedBinary);
+                    Console.WriteLine($"Compiled and dispatched NuxT compute shader in {timer.Elapsed.TotalMilliseconds:F1} ms." +
+                                      (warmedBinary is null ? " A program binary could not be captured." : " Captured the binary after dispatch."));
+                }
+                finally
+                {
+                    gl.DeleteProgram(program);
+                }
             }
             else
             {

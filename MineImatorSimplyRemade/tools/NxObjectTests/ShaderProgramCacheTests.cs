@@ -1,3 +1,6 @@
+using System.Diagnostics;
+using System.Numerics;
+using System.Reflection;
 using MineImatorSimplyRemade.core.graphics;
 using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
@@ -17,6 +20,10 @@ internal static partial class Program
             Check(sources.All(source => !source.Source.Contains("#include", StringComparison.Ordinal)),
                 $"Built-in includes are expanded: {shader.Key}");
         }
+        ShaderStageSource computeSource = BuiltInShaderCatalog.GetComputeSource();
+        Check(BuiltInShaderCatalog.ComputeProgramKey == "compute:nuxt.comp" &&
+              !computeSource.Source.Contains("#include", StringComparison.Ordinal),
+            "NuxT compute source has a stable cache key and expanded includes");
 
         ShaderStageSource[] original = [new(GLEnum.VertexShader, "test.vert", "#version 330 core\nvoid main(){}")];
         ShaderStageSource[] changed = [new(GLEnum.VertexShader, "test.vert", "#version 330 core\nvoid main(){gl_Position=vec4(0.0);}")];
@@ -59,7 +66,7 @@ internal static partial class Program
         }
     }
 
-    private static unsafe void ShaderProgramCacheGraphics()
+    private static unsafe void ShaderProgramCacheGraphics(string? packagedCachePath = null)
     {
         using Glfw glfw = Glfw.GetApi();
         Check(glfw.Init(), "GLFW initialization");
@@ -176,30 +183,80 @@ internal static partial class Program
                 int minor = gl.GetInteger(GLEnum.MinorVersion);
                 if (major > 4 || major == 4 && minor >= 3)
                 {
-                    uint computeProgram = ShaderProgramCompiler.CompileFromSource(gl, $"compute:{compute.Name}", [compute],
-                        supportsBinaries, out ShaderProgramBinary? computeBinary);
-                    try
+                    string computeFingerprint = ShaderProgramBinaryCache.FingerprintSources(
+                        BuiltInShaderCatalog.ComputeProgramKey, [compute]);
+                    if (packagedCachePath is not null)
                     {
-                        Check(computeProgram != 0, "NuxT compute source compiles and links");
-                        if (computeBinary is not null)
+                        Check(ShaderProgramBinaryCache.TryRead(packagedCachePath, driver,
+                                out ShaderProgramBinaryCache? packaged) && packaged is not null,
+                            "Supplied shader cache is readable and matches the active driver");
+                        Check(packaged!.TryGet(BuiltInShaderCatalog.ComputeProgramKey, driver, computeFingerprint,
+                                out _),
+                            "Supplied shader cache contains the current NuxT compute source fingerprint");
+                        Console.WriteLine($"INFO Supplied shader cache matches NuxT compute source and driver: {packagedCachePath}");
+                    }
+
+                    if (packagedCachePath is not null && supportsBinaries)
+                    {
+                        gl.BindTexture(GLEnum.Texture2D, uint.MaxValue);
+                        Check(gl.GetError() != GLEnum.NoError, "Test queues a stale OpenGL error before cache load");
+                    }
+                    if (packagedCachePath is null)
+                    {
+                        uint computeProgram = ShaderProgramCompiler.CompileFromSource(gl,
+                            BuiltInShaderCatalog.ComputeProgramKey, [compute], supportsBinaries, out _);
+                        try
                         {
-                            bool loaded = ShaderProgramCompiler.TryLoadProgramBinary(gl, computeBinary, driver,
-                                computeBinary.SourceFingerprint, out uint loadedCompute);
-                            try
+                            Check(computeProgram != 0, "NuxT compute source compiles and links");
+                            ShaderProgramCompiler.WarmUpComputeProgram(gl, computeProgram);
+                            ShaderProgramBinary? computeBinary = ShaderProgramCompiler.CaptureProgramBinary(gl,
+                                BuiltInShaderCatalog.ComputeProgramKey, [compute], computeProgram);
+                            if (computeBinary is not null)
                             {
-                                Check(loaded, "NuxT compute binary round-trips");
-                            }
-                            finally
-                            {
-                                if (loadedCompute != 0)
-                                    gl.DeleteProgram(loadedCompute);
+                                bool loaded = ShaderProgramCompiler.TryLoadProgramBinary(gl, computeBinary, driver,
+                                    computeFingerprint, out uint loadedCompute);
+                                try
+                                {
+                                    Check(loaded, "Warmed NuxT compute binary reloads");
+                                    if (loaded)
+                                        ShaderProgramCompiler.WarmUpComputeProgram(gl, loadedCompute);
+                                }
+                                finally
+                                {
+                                    if (loadedCompute != 0)
+                                        gl.DeleteProgram(loadedCompute);
+                                }
                             }
                         }
+                        finally
+                        {
+                            gl.DeleteProgram(computeProgram);
+                        }
                     }
-                    finally
-                    {
-                        gl.DeleteProgram(computeProgram);
-                    }
+
+                    ShaderProgramBinary? startupBinary = BuiltInShaderCatalog.PrepareComputeProgram(gl,
+                        packagedCachePath: packagedCachePath, saveLocalCache: false);
+                    if (supportsBinaries)
+                        Check(startupBinary is not null, "Startup captures a compute binary after warmup");
+                    Check(gl.GetError() == GLEnum.NoError, "Stale OpenGL errors do not reject a valid packaged binary");
+
+                    var scene = new NuxTScene([], Vector3.Zero);
+                    var camera = new NuxTCamera(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, Vector3.UnitY, 1f);
+                    var settings = new NuxTSettings(Samples: 1, MaxBounces: 0);
+                    using var firstRenderer = new NuxTComputeRenderer(gl, packagedCachePath);
+                    uint sharedProgram = GetNuxTComputeProgram(firstRenderer);
+                    Stopwatch dispatchTimer = Stopwatch.StartNew();
+                    Check(firstRenderer.Render(scene, camera, 1, 1, settings, completeImmediately: true),
+                        $"NuxT renderer dispatches after binary warmup: {firstRenderer.Status}");
+                    Console.WriteLine($"INFO NuxT first 1x1 renderer sample after startup warmup took {dispatchTimer.Elapsed.TotalMilliseconds:F1} ms.");
+
+                    firstRenderer.Dispose();
+                    using var secondRenderer = new NuxTComputeRenderer(gl, packagedCachePath);
+                    Equal(sharedProgram, GetNuxTComputeProgram(secondRenderer),
+                        "NuxT renderer reuses the shared compute program after disposal");
+                    Check(secondRenderer.Render(scene, camera, 1, 1, settings, completeImmediately: true),
+                        $"NuxT renderer remains usable after the first renderer is disposed: {secondRenderer.Status}");
+                    CheckShaderCacheGlError(gl, "NuxT compute warmup and renderer reuse");
                 }
                 CheckShaderCacheGlError(gl, "Shader cache graphics checks");
             }
@@ -223,6 +280,14 @@ internal static partial class Program
             glfw.DestroyWindow(window);
             glfw.Terminate();
         }
+    }
+
+    private static uint GetNuxTComputeProgram(NuxTComputeRenderer renderer)
+    {
+        PropertyInfo property = typeof(NuxTComputeRenderer).GetProperty("ComputeProgram",
+            BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new MissingMemberException(nameof(NuxTComputeRenderer), "ComputeProgram");
+        return (uint)(property.GetValue(renderer) ?? throw new InvalidOperationException("Compute program is unavailable."));
     }
 
     private static unsafe uint CreateTexture(GL gl, int width, int height, byte[]? pixels)

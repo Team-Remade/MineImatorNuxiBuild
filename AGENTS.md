@@ -31,6 +31,11 @@ archive or use [UpdateBundledFfmpeg.ps1](MineImatorSimplyRemade/tools/UpdateBund
 Publishing runs the hidden-context `ShaderPrecompiler` and writes
 `shader-program-cache.bin` into the publish output. The publishing machine needs a
 desktop session and OpenGL 3.3+; OpenGL 4.3+ also validates the NuxT compute shader.
+The precompiler performs a safe 1x1 NuxT dispatch before extracting its compute
+binary, and the app repeats that warmup during startup while retaining the shared
+program for later tracer instances. Startup logs identify packaged/local cache
+hits, source fallbacks and preparation duration; a driver/source mismatch still
+uses the logged GLSL fallback.
 Program binaries are specific to the publishing GPU/driver and expanded shader
 sources, so other systems safely fall back to GLSL compilation and startup warmup.
 Use `-p:SkipShaderPrecompile=true` only when publishing without a usable desktop
@@ -97,6 +102,7 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-graph-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache-graphics "C:\path\to\publish\shader-program-cache.bin"
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --block-rotation-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --rigid-body
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt
@@ -235,8 +241,10 @@ Coverage and prerequisites:
 - `--shader-cache-graphics`: hidden OpenGL 3.3 context; compiles every built-in
   raster program, checks failed-compile retry and startup warmup reuse, and when
   supported verifies driver-specific binary reload pixel parity and NuxT compute
-  binary round trips. Program-binary checks are skipped on drivers without that
-  OpenGL capability.
+  binary reload, real dispatch warmup, stale-GL-error isolation and shared-program
+  reuse after renderer disposal. Passing a published cache path checks its active
+  driver identity and expanded compute-source fingerprint before dispatch.
+  Program-binary checks are skipped on drivers without that OpenGL capability.
 
 NuxT shader graphs and fog volumes:
 
@@ -671,6 +679,22 @@ feed the authored pose) and solves it on a background task.
   against joltc behavior with a focused test.
 - NativeAOT publishes embed `joltc.dll` from `$(PkgJoltPhysics_Native)` for
   `NativeLibraryBootstrap`, since loose publish DLLs are deleted.
+
+The bundled Windows x64 `joltc.dll` is rebuilt from the wrapper and Jolt
+commits recorded in `tools/BuildJoltNative.ps1`. Run that script before building
+or publishing the Windows x64 app; rebuilding requires Git, CMake and Visual
+Studio C++ Build Tools. From the repository root, run:
+
+```powershell
+.\MineImatorSimplyRemade\tools\BuildJoltNative.ps1
+```
+
+The script's CMake options disable AVX, AVX2, AVX-512, SSE4, F16C, FMADD,
+LZCNT and TZCNT so Jolt uses an SSE2 baseline. The project excludes the NuGet
+native asset for Windows x64 and embeds this replacement for NativeAOT publishes.
+This changes Jolt's CPU requirement only; it does not guarantee that the .NET
+runtime, graphics driver or other bundled native libraries support every older
+CPU.
 
 ### Procedural 3D effects
 

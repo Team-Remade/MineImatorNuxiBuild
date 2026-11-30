@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Reflection;
 using Silk.NET.OpenGL;
 
@@ -50,6 +51,7 @@ public static class BuiltInShaderCatalog
         RasterShaderArray;
 
     public const string ComputeShader = "nuxt.comp";
+    public const string ComputeProgramKey = "compute:nuxt.comp";
 
     public static IReadOnlyList<ShaderStageSource> GetRasterSources(BuiltInRasterShader shader) =>
     [
@@ -71,6 +73,39 @@ public static class BuiltInShaderCatalog
                 throw new InvalidOperationException($"Could not prepare built-in shader program '{shader.Key}'.");
             progress?.Invoke(i + 1, RasterShaders.Count, shader.Key);
         }
+    }
+
+    public static ShaderProgramBinary? PrepareComputeProgram(GL gl, bool useBinaryCache = true,
+        string? packagedCachePath = null, bool saveLocalCache = true)
+    {
+        int major = gl.GetInteger(GLEnum.MajorVersion);
+        int minor = gl.GetInteger(GLEnum.MinorVersion);
+        if (major < 4 || major == 4 && minor < 3)
+            throw new NotSupportedException($"NuxT compute warmup requires OpenGL 4.3; this context is {major}.{minor}.");
+
+        Stopwatch timer = Stopwatch.StartNew();
+        Console.WriteLine("Preparing the NuxT compute program from the packaged/local cache or GLSL source.");
+        Console.Out.Flush();
+        ShaderStageSource source = GetComputeSource();
+        uint program = ShaderProgramCompiler.CreateBuiltInComputeProgram(gl, useBinaryCache, packagedCachePath);
+        ShaderProgramBinary? binary;
+        try
+        {
+            Console.WriteLine("Dispatching a safe 1x1 NuxT warmup to finish deferred driver compilation.");
+            Console.Out.Flush();
+            ShaderProgramCompiler.WarmUpComputeProgram(gl, program);
+            binary = ShaderProgramCompiler.CaptureProgramBinary(gl, ComputeProgramKey, [source], program);
+            if (saveLocalCache && binary is not null)
+                ShaderProgramCompiler.StoreProgramBinaryLocally(ShaderProgramCompiler.GetDriverFingerprint(gl), binary);
+        }
+        catch
+        {
+            ShaderProgramCompiler.InvalidateBuiltInComputeProgram(gl, program);
+            throw;
+        }
+        Console.WriteLine($"NuxT compute program prepared with a real 1x1 dispatch in {timer.Elapsed.TotalMilliseconds:F1} ms; " +
+                          (binary is null ? "program binary capture is unavailable." : $"captured {binary.Bytes.Length:N0} bytes after warmup."));
+        return binary;
     }
 }
 

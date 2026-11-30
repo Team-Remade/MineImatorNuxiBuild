@@ -5,6 +5,7 @@
         <ApplicationIcon>Icon.ico</ApplicationIcon>
         <ApplicationManifest>app.manifest</ApplicationManifest>
         <TargetFramework>net11.0</TargetFramework>
+        <UseBundledJoltNative Condition="'$(RuntimeIdentifier)' == 'win-x64' Or ('$(RuntimeIdentifier)' == '' And '$(OS)' == 'Windows_NT')">true</UseBundledJoltNative>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
         <Version>0.5.0</Version>
@@ -33,7 +34,9 @@
       <PackageReference Include="Hexa.NET.ImGui.Backends.GLFW" Version="1.0.18" />
       <PackageReference Include="JoltPhysicsSharp" Version="2.24.0" />
       <!-- Direct reference exposes $(PkgJoltPhysics_Native) so publish can embed joltc.dll. -->
-      <PackageReference Include="JoltPhysics.Native" Version="1.2.0" GeneratePathProperty="true" />
+      <PackageReference Include="JoltPhysics.Native" Version="1.2.0" GeneratePathProperty="true">
+        <ExcludeAssets Condition="'$(UseBundledJoltNative)' == 'true'">native</ExcludeAssets>
+      </PackageReference>
       <!-- Direct reference exposes the package path so publish can embed Magick's native DLL. -->
       <PackageReference Include="Magick.NET-Q16-HDRI-AnyCPU" Version="15.0.0" GeneratePathProperty="true" />
       <PackageReference Include="NativeFileDialogSharp" Version="0.5.0" />
@@ -99,8 +102,9 @@
     </ItemGroup>
 
     <ItemGroup Condition="'$(IsPublishing)' == 'true'">
-        <DanglingDllFiles Include="$(MSBuildProjectDirectory)\*.dll" />
-        <DanglingDllFiles Include="$(PkgJoltPhysics_Native)\runtimes\win-x64\native\joltc.dll" />
+        <DanglingDllFiles Include="$(MSBuildProjectDirectory)\*.dll" Condition="'$(UseBundledJoltNative)' == 'true'" />
+        <DanglingDllFiles Include="$(MSBuildProjectDirectory)\*.dll" Exclude="$(MSBuildProjectDirectory)\joltc.dll" Condition="'$(UseBundledJoltNative)' != 'true'" />
+        <DanglingDllFiles Include="$(PkgJoltPhysics_Native)\runtimes\win-x64\native\joltc.dll" Condition="'$(UseBundledJoltNative)' != 'true'" />
         <DanglingDllFiles Include="$(PkgMagick_NET-Q16-HDRI-AnyCPU)\runtimes\win-x64\native\Magick.Native-Q16-HDRI-x64.dll" />
         <DanglingDllFiles Include="$(PkgOneAPI_OIDN_NET)\runtimes\win-x64\native\OpenImageDenoise.dll" Condition="'$(OS)' == 'Windows_NT' and Exists('$(PkgOneAPI_OIDN_NET)\runtimes\win-x64\native')" />
         <DanglingDllFiles Include="$(PkgOneAPI_OIDN_NET)\runtimes\win-x64\native\OpenImageDenoise_core.dll" Condition="'$(OS)' == 'Windows_NT' and Exists('$(PkgOneAPI_OIDN_NET)\runtimes\win-x64\native')" />
@@ -117,6 +121,10 @@
             <PackageNativeDllFiles Include="@(NativeCopyLocalItems)" Condition="'%(Extension)' == '.dll' and !$([System.String]::Copy('$(EmbeddedNativeDllNames)').Contains(';%(Filename)%(Extension);'))" />
             <EmbeddedResource Include="@(PackageNativeDllFiles)" LogicalName="%(Filename)%(Extension)" />
         </ItemGroup>
+    </Target>
+
+    <Target Name="ValidateBundledJoltNative" BeforeTargets="PrepareForBuild" Condition="'$(UseBundledJoltNative)' == 'true'">
+        <Error Condition="!Exists('$(MSBuildProjectDirectory)\joltc.dll')" Text="The SSE2-compatible joltc.dll is missing. Run tools\BuildJoltNative.ps1 before building or publishing for Windows x64." />
     </Target>
 
     <ItemGroup Condition="'$(IsPublishing)' != 'true'">
