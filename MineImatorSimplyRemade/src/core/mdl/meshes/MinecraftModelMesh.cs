@@ -386,10 +386,9 @@ public static class MinecraftModelMesh
 
             mesh.AnimationKey = TerrainAtlas.GetAnimationKey(texId);
 
-            // Route true alpha-blend textures (water) through the depth-tested,
-            // depth-write-off blend pass instead of the cutout/opaque path — see
-            // Mesh.IsTranslucent.
-            mesh.IsTranslucent = TerrainAtlas.IsTextureTranslucent(texKey);
+            // Route alpha-blend textures and models that explicitly request it
+            // through the depth-tested, depth-write-off blend pass.
+            mesh.IsTranslucent = model.ForceTranslucent || TerrainAtlas.IsTextureTranslucent(texKey);
 
             mesh.Upload();
             result.Add(mesh);
@@ -552,7 +551,7 @@ public static class MinecraftModelMesh
         mesh.AnimationKey = TerrainAtlas.GetAnimationKey(texId);
         mesh.DoubleSided = false;
 
-        mesh.IsTranslucent = TerrainAtlas.IsTextureTranslucent(textureKey);
+        mesh.IsTranslucent = model?.ForceTranslucent == true || TerrainAtlas.IsTextureTranslucent(textureKey);
 
         var uvCorners = new vec2[]
         {

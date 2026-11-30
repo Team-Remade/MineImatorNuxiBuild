@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json.Nodes;
 using GlmSharp;
 using MineImatorSimplyRemade;
+using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui.Panels;
@@ -35,7 +36,8 @@ internal static partial class Program
             foreach (string name in new[]
                      {
                          "stone_button", "oak_button", "oak_trapdoor", "oak_door", "iron_door", "spruce_door",
-                         "birch_door", "jungle_door", "acacia_door", "dark_oak_door", "oak_fence", "oak_log",
+                         "birch_door", "jungle_door", "acacia_door", "dark_oak_door", "oak_fence",
+                         "nether_brick_fence", "oak_fence_gate", "glass_pane", "black_stained_glass", "oak_log",
                          "white_carpet", "orange_carpet", "magenta_carpet", "light_blue_carpet", "yellow_carpet",
                          "lime_carpet", "pink_carpet", "gray_carpet", "light_gray_carpet", "cyan_carpet",
                          "purple_carpet", "blue_carpet", "brown_carpet", "green_carpet", "red_carpet", "black_carpet"
@@ -54,6 +56,9 @@ internal static partial class Program
                     }
                 }
             }
+
+            var paneModel = BlockRegistry.ResolveModel("minecraft:block/glass_pane_post", blockName: "glass_pane");
+            Check(paneModel?.ForceTranslucent == true, "New glass-pane texture descriptors preserve force_translucent");
 
             var viewport = new Viewport();
             var spawn = new SpawnMenu { Viewport = viewport, Gl = gl };
@@ -259,6 +264,89 @@ internal static partial class Program
                 }
                 finally { DisposeObject(carpet); }
             }
+
+            List<(vec3 Position, vec3 Normal)> ImportStates(string label, (int X, int Z, string State)[] states,
+                bool checkTranslucent = false)
+            {
+                int maxX = states.Max(state => state.X);
+                int maxZ = states.Max(state => state.Z);
+                var bounds = Activator.CreateInstance(boundsType, [0, 0, 0, maxX, 0, maxZ])!;
+                var volume = Activator.CreateInstance(volumeType, [bounds])!;
+                foreach (var (x, z, state) in states)
+                    volumeType.GetMethod("Set")!.Invoke(volume, [x, 0, z, state]);
+                string path = fixture.NewPath(".schem");
+                volumeType.GetMethod("SaveSchematic")!.Invoke(volume, [path, null]);
+                var terrain = spawn.SpawnSchematicFromPath(path) ??
+                    throw new InvalidOperationException("Failed importing " + label);
+                try
+                {
+                    if (checkTranslucent)
+                    {
+                        var meshes = terrain.Visuals.OfType<Mesh>().ToArray();
+                        string meshStates = string.Join(", ", meshes.Select(mesh =>
+                            $"{mesh.MinecraftTextureKey}:{mesh.IsTranslucent}"));
+                        Check(meshes.Length > 0 && meshes.All(mesh => mesh.IsTranslucent),
+                            label + ": texture descriptor uses alpha blending (" + meshStates + ")");
+                    }
+                    var geometry = Geometry(terrain);
+                    Check(geometry.Count > 0, label + ": rendered geometry");
+                    return geometry;
+                }
+                finally { DisposeObject(terrain); }
+            }
+
+            void SameImportedGeometry(string label,
+                (int X, int Z, string State)[] legacy, (int X, int Z, string State)[] modern)
+            {
+                bool checkTranslucent = label.Contains("glass", StringComparison.OrdinalIgnoreCase) ||
+                                        label.Contains("pane", StringComparison.OrdinalIgnoreCase);
+                var expected = ImportStates(label + " legacy", legacy, checkTranslucent);
+                var actual = ImportStates(label + " modern", modern, checkTranslucent);
+                Equal(expected.Count, actual.Count, label + ": vertex count");
+                foreach (var vertex in expected)
+                {
+                    int match = actual.FindIndex(other => (vertex.Position - other.Position).Length < 0.0001f &&
+                        (vertex.Normal - other.Normal).Length < 0.0001f);
+                    Check(match >= 0, label + ": vertex and normal parity");
+                    actual.RemoveAt(match);
+                }
+            }
+
+            string OakFenceState(bool north, bool east, bool south, bool west) =>
+                $"minecraft:oak_fence[north={north.ToString().ToLowerInvariant()},east={east.ToString().ToLowerInvariant()}," +
+                $"south={south.ToString().ToLowerInvariant()},west={west.ToString().ToLowerInvariant()}]";
+            string NetherFenceState(bool north, bool east, bool south, bool west) =>
+                $"minecraft:nether_brick_fence[north={north.ToString().ToLowerInvariant()},east={east.ToString().ToLowerInvariant()}," +
+                $"south={south.ToString().ToLowerInvariant()},west={west.ToString().ToLowerInvariant()}]";
+            string PaneState(bool north, bool east, bool south, bool west) =>
+                $"minecraft:glass_pane[north={north.ToString().ToLowerInvariant()},east={east.ToString().ToLowerInvariant()}," +
+                $"south={south.ToString().ToLowerInvariant()},west={west.ToString().ToLowerInvariant()}]";
+
+            SameImportedGeometry("Oak fences connect along the row",
+                [(0, 0, "legacy:85:0"), (1, 0, "legacy:85:0")],
+                [(0, 0, OakFenceState(false, true, false, false)), (1, 0, OakFenceState(false, false, false, true))]);
+            SameImportedGeometry("Nether brick fences connect along the row",
+                [(0, 0, "legacy:113:0"), (1, 0, "legacy:113:0")],
+                [(0, 0, NetherFenceState(false, true, false, false)), (1, 0, NetherFenceState(false, false, false, true))]);
+            SameImportedGeometry("Oak and nether fences do not connect",
+                [(0, 0, "legacy:85:0"), (1, 0, "legacy:113:0")],
+                [(0, 0, OakFenceState(false, false, false, false)), (1, 0, NetherFenceState(false, false, false, false))]);
+            SameImportedGeometry("Fence connects to a parallel gate",
+                [(0, 0, "legacy:85:0"), (1, 0, "legacy:107:0")],
+                [(0, 0, OakFenceState(false, true, false, false)),
+                 (1, 0, "minecraft:oak_fence_gate[facing=south,in_wall=false,open=false,powered=false]")]);
+            SameImportedGeometry("Fence does not connect to a perpendicular gate",
+                [(0, 0, "legacy:85:0"), (1, 0, "legacy:107:1")],
+                [(0, 0, OakFenceState(false, false, false, false)),
+                 (1, 0, "minecraft:oak_fence_gate[facing=west,in_wall=false,open=false,powered=false]")]);
+            SameImportedGeometry("Legacy glass panes connect along the row",
+                [(0, 0, "legacy:102:0"), (1, 0, "legacy:102:0")],
+                [(0, 0, PaneState(false, true, false, false)), (1, 0, PaneState(false, false, false, true))]);
+            SameImportedGeometry("Legacy stained glass keeps its transparent sprite",
+                [(0, 0, "legacy:95:15")], [(0, 0, "minecraft:black_stained_glass")]);
+            SameImportedGeometry("An isolated boundary fence has no connections",
+                [(0, 0, "legacy:85:0")],
+                [(0, 0, OakFenceState(false, false, false, false))]);
 
             foreach (string name in new[] { "stone_button", "oak_button" })
             foreach (string face in new[] { "wall", "floor", "ceiling" })

@@ -3658,8 +3658,9 @@ public partial class SpawnMenu : UiPanel
                     Albedo = kv.Key.Tint,
                     BiomeTint = kv.Key.BiomeTint,
                     AnimationKey = TerrainAtlas.GetAnimationKey(textureId),
-                    IsTranslucent = texIdToKey.TryGetValue(textureId, out string? texKey) &&
-                                    TerrainAtlas.IsTextureTranslucent(texKey)
+                    IsTranslucent = kv.Key.IsTranslucent ||
+                                    (texIdToKey.TryGetValue(textureId, out string? texKey) &&
+                                     TerrainAtlas.IsTextureTranslucent(texKey))
                 };
                 mesh.AutoEmissionLevel = autoEmissionLevel;
                 if (acc.AutoEmissionCenters != null)
@@ -3714,7 +3715,8 @@ public partial class SpawnMenu : UiPanel
                     foreach (var template in chest.Info.Templates)
                         AppendTemplate(GetOrCreateAccumulator(merged, template.TextureId, chest.Info.AutoEmissionLevel,
                             template.Tint, template.MinecraftTextureKey, template.MinecraftItemTexture, template.BiomeTint,
-                            template.TerrainWindKind, template.EndPortalSurface), template, chest.Px, chest.Py, chest.Pz);
+                            template.TerrainWindKind, template.EndPortalSurface, template.IsTranslucent),
+                            template, chest.Px, chest.Py, chest.Pz);
                     continue;
                 }
                 var info = voxels[index];
@@ -3730,7 +3732,7 @@ public partial class SpawnMenu : UiPanel
                     foreach (var template in info.Templates)
                         AppendTemplate(GetOrCreateAccumulator(merged, template.TextureId, info.AutoEmissionLevel,
                             template.Tint, template.MinecraftTextureKey, template.MinecraftItemTexture, template.BiomeTint,
-                            template.TerrainWindKind, template.EndPortalSurface), template, px, py, pz);
+                            template.TerrainWindKind, template.EndPortalSurface, template.IsTranslucent), template, px, py, pz);
             }
         }
         return merged;
@@ -3924,9 +3926,11 @@ public partial class SpawnMenu : UiPanel
         public readonly BiomeTintKind BiomeTint;
         public readonly int TerrainWindKind;
         public readonly bool EndPortalSurface;
+        public readonly bool IsTranslucent;
 
         public MeshBatchKey(uint textureId, byte autoEmissionLevel, vec3 tint,
-                            string minecraftTextureKey, bool minecraftItemTexture, BiomeTintKind biomeTint, int terrainWindKind, bool endPortalSurface)
+                            string minecraftTextureKey, bool minecraftItemTexture, BiomeTintKind biomeTint,
+                            int terrainWindKind, bool endPortalSurface, bool isTranslucent)
         {
             TextureId = textureId;
             AutoEmissionLevel = autoEmissionLevel;
@@ -3936,17 +3940,20 @@ public partial class SpawnMenu : UiPanel
             BiomeTint = biomeTint;
             TerrainWindKind = terrainWindKind;
             EndPortalSurface = endPortalSurface;
+            IsTranslucent = isTranslucent;
         }
 
         public bool Equals(MeshBatchKey other) =>
             TextureId == other.TextureId && AutoEmissionLevel == other.AutoEmissionLevel && Tint == other.Tint &&
             MinecraftTextureKey == other.MinecraftTextureKey && MinecraftItemTexture == other.MinecraftItemTexture &&
-            BiomeTint == other.BiomeTint && TerrainWindKind == other.TerrainWindKind && EndPortalSurface == other.EndPortalSurface;
+            BiomeTint == other.BiomeTint && TerrainWindKind == other.TerrainWindKind &&
+            EndPortalSurface == other.EndPortalSurface && IsTranslucent == other.IsTranslucent;
 
         public override bool Equals(object? obj) => obj is MeshBatchKey other && Equals(other);
 
-        public override int GetHashCode() => HashCode.Combine(TextureId, AutoEmissionLevel, Tint,
-            MinecraftTextureKey, MinecraftItemTexture, BiomeTint, TerrainWindKind, EndPortalSurface);
+        public override int GetHashCode() => HashCode.Combine(
+            HashCode.Combine(TextureId, AutoEmissionLevel, Tint, MinecraftTextureKey,
+                MinecraftItemTexture, BiomeTint, TerrainWindKind, EndPortalSurface), IsTranslucent);
     }
 
     private sealed class MeshTemplate
@@ -3956,6 +3963,7 @@ public partial class SpawnMenu : UiPanel
         public bool MinecraftItemTexture;
         public int TerrainWindKind;
         public bool EndPortalSurface;
+        public bool IsTranslucent;
         public vec3 Tint = new(1f);
         public BiomeTintKind BiomeTint;
         public vec3[] Vertices = Array.Empty<vec3>();
@@ -3968,6 +3976,7 @@ public partial class SpawnMenu : UiPanel
         public required uint TextureId;
         public required string MinecraftTextureKey;
         public int TerrainWindKind;
+        public bool IsTranslucent;
         public vec3 Tint = new(1f);
         public BiomeTintKind BiomeTint;
         public required vec2[] Uv; // TL, TR, BR, BL
@@ -4202,39 +4211,193 @@ public partial class SpawnMenu : UiPanel
                 outVoxels[i] is not { } fence)
                 continue;
 
-            int x = i % width;
-            int z = i / width % length;
-            var props = new Dictionary<string, string>(originalProps, StringComparer.OrdinalIgnoreCase);
-
-            void AddConnection(string direction, int neighborIndex, bool inBounds)
-            {
-                if (props.ContainsKey(direction)) return;
-                bool connects = false;
-                if (inBounds && outVoxels[neighborIndex] is { } neighbor)
-                {
-                    if (neighbor.BlockName.EndsWith("_fence", StringComparison.OrdinalIgnoreCase))
-                        connects = (fence.BlockName == "nether_brick_fence") == (neighbor.BlockName == "nether_brick_fence");
-                    else if (neighbor.BlockName.EndsWith("_fence_gate", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var gateProps = ParseVariantKeyProperties(neighbor.Variant.VariantKey);
-                        if (gateProps.TryGetValue("facing", out string? facing))
-                            connects = (direction is "east" or "west") == (facing is "north" or "south");
-                    }
-                    else
-                        connects = neighbor.IsOpaque && neighbor.CubeFaces is { } faces &&
-                            faces.Min == new vec3(-0.5f) && faces.Max == new vec3(0.5f);
-                }
-                props[direction] = connects ? "true" : "false";
-            }
-
-            AddConnection("north", i - width, z > 0);
-            AddConnection("east", i + 1, x + 1 < width);
-            AddConnection("south", i + width, z + 1 < length);
-            AddConnection("west", i - 1, x > 0);
+            var props = BuildConnectedFenceProperties(width, length, outVoxels, i, originalProps, fence);
             outVoxels[i] = GetOrCreateBlockStateRenderInfo(fence.BlockName, props, variantCache);
             yield return i;
         }
     }
+
+    private static Dictionary<string, string> BuildConnectedFenceProperties(int width, int length, VariantRenderInfo?[] outVoxels, int i,
+        Dictionary<string, string> originalProps, VariantRenderInfo fence)
+    {
+        int x = i % width;
+        int z = i / width % length;
+        var props = new Dictionary<string, string>(originalProps, StringComparer.OrdinalIgnoreCase);
+
+        void AddConnection(string direction, int neighborIndex, bool inBounds)
+        {
+            ResolveFenceConnection(outVoxels, props, direction, inBounds, neighborIndex, fence);
+        }
+
+        AddConnection("north", i - width, z > 0);
+        AddConnection("east", i + 1, x + 1 < width);
+        AddConnection("south", i + width, z + 1 < length);
+        AddConnection("west", i - 1, x > 0);
+        return props;
+    }
+
+    private static void ResolveFenceConnection(VariantRenderInfo?[] outVoxels, Dictionary<string, string> props, string direction,
+        bool inBounds, int neighborIndex, VariantRenderInfo fence)
+    {
+        if (props.ContainsKey(direction)) return;
+        bool connects = false;
+        if (inBounds && outVoxels[neighborIndex] is { } neighbor)
+        {
+            if (neighbor.BlockName.EndsWith("_fence", StringComparison.OrdinalIgnoreCase))
+                connects = (fence.BlockName == "nether_brick_fence") == (neighbor.BlockName == "nether_brick_fence");
+            else if (neighbor.BlockName.EndsWith("_fence_gate", StringComparison.OrdinalIgnoreCase))
+            {
+                var gateProps = ParseVariantKeyProperties(neighbor.Variant.VariantKey);
+                if (gateProps.TryGetValue("facing", out string? facing))
+                    connects = (direction is "east" or "west") == (facing is "north" or "south");
+            }
+            else
+                connects = neighbor.IsOpaque && neighbor.CubeFaces is { } faces &&
+                           faces.Min == new vec3(-0.5f) && faces.Max == new vec3(0.5f);
+        }
+        props[direction] = connects ? "true" : "false";
+    }
+
+    private static Dictionary<string, string> BuildConnectedPaneProperties(
+        int width,
+        int length,
+        VariantRenderInfo?[] outVoxels,
+        int index,
+        Dictionary<string, string> originalProps)
+    {
+        int x = index % width;
+        int z = index / width % length;
+        var props = new Dictionary<string, string>(originalProps, StringComparer.OrdinalIgnoreCase);
+        ResolvePaneConnection(outVoxels, props, "north", z > 0, index - width);
+        ResolvePaneConnection(outVoxels, props, "east", x + 1 < width, index + 1);
+        ResolvePaneConnection(outVoxels, props, "south", z + 1 < length, index + width);
+        ResolvePaneConnection(outVoxels, props, "west", x > 0, index - 1);
+        return props;
+    }
+
+    private static void ResolvePaneConnection(
+        VariantRenderInfo?[] outVoxels,
+        Dictionary<string, string> props,
+        string direction,
+        bool inBounds,
+        int neighborIndex)
+    {
+        if (props.ContainsKey(direction)) return;
+        bool connects = false;
+        if (inBounds && outVoxels[neighborIndex] is { } neighbor)
+        {
+            if (IsLegacyPaneBlock(neighbor.BlockName))
+                connects = true;
+            else if (neighbor.CubeFaces is { } faces && faces.Min == new vec3(-0.5f) && faces.Max == new vec3(0.5f))
+                connects = true;
+        }
+        props[direction] = connects ? "true" : "false";
+    }
+
+    private static bool IsLegacyPaneBlock(string blockName) =>
+        blockName.Equals("iron_bars", StringComparison.OrdinalIgnoreCase) ||
+        blockName.EndsWith("_pane", StringComparison.OrdinalIgnoreCase);
+
+    private static Dictionary<string, string> BuildLegacyFireProperties(
+        int width,
+        int height,
+        int length,
+        VariantRenderInfo?[] outVoxels,
+        int index,
+        Dictionary<string, string> originalProps)
+    {
+        int layer = width * length;
+        int x = index % width;
+        int z = index / width % length;
+        int y = index / layer;
+        var props = new Dictionary<string, string>(originalProps, StringComparer.OrdinalIgnoreCase);
+
+        props["north"] = LegacyCanBurn(outVoxels, index - width, z > 0) ? "true" : "false";
+        props["east"] = LegacyCanBurn(outVoxels, index + 1, x + 1 < width) ? "true" : "false";
+        props["south"] = LegacyCanBurn(outVoxels, index + width, z + 1 < length) ? "true" : "false";
+        props["west"] = LegacyCanBurn(outVoxels, index - 1, x > 0) ? "true" : "false";
+        props["up"] = LegacyCanBurn(outVoxels, index + layer, y + 1 < height) ? "true" : "false";
+        return props;
+    }
+
+    private static bool LegacyCanBurn(VariantRenderInfo?[] outVoxels, int index, bool inBounds)
+    {
+        if (!inBounds || outVoxels[index] is not { } neighbor) return false;
+        string name = neighbor.BlockName;
+        bool wood = name.StartsWith("oak_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("spruce_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("birch_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("jungle_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("acacia_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("dark_oak_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("mangrove_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("cherry_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("bamboo_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("pale_oak_", StringComparison.OrdinalIgnoreCase);
+        return wood ||
+               name.Contains("planks", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("leaves", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("wool", StringComparison.OrdinalIgnoreCase) ||
+               name.EndsWith("_log", StringComparison.OrdinalIgnoreCase) ||
+               name.EndsWith("_wood", StringComparison.OrdinalIgnoreCase) ||
+               name.EndsWith("_carpet", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("hay_block", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("bamboo", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static Dictionary<string, string> BuildLegacyRedstoneWireProperties(
+        int width,
+        int height,
+        int length,
+        VariantRenderInfo?[] outVoxels,
+        int index,
+        Dictionary<string, string> originalProps)
+    {
+        int layer = width * length;
+        int x = index % width;
+        int z = index / width % length;
+        int y = index / layer;
+        var props = new Dictionary<string, string>(originalProps, StringComparer.OrdinalIgnoreCase);
+
+        void Set(string direction, int neighborIndex, int belowIndex, int aboveIndex, bool inBounds,
+            bool belowInBounds, bool aboveInBounds)
+        {
+            string value = "none";
+            if (inBounds && outVoxels[neighborIndex] is { } neighbor)
+            {
+                if (neighbor.BlockName.Equals("redstone_wire", StringComparison.OrdinalIgnoreCase) ||
+                    IsLegacyRedstoneComponent(neighbor.BlockName))
+                    value = "side";
+                else if (neighbor.IsOpaque && aboveInBounds && outVoxels[aboveIndex]?.BlockName == "redstone_wire")
+                    value = "up";
+            }
+            if (value == "none" && belowInBounds && outVoxels[belowIndex]?.BlockName == "redstone_wire")
+                value = "side";
+            props[direction] = value;
+        }
+
+        Set("north", index - width, index - width - layer, index - width + layer, z > 0,
+            z > 0 && y > 0, z > 0 && y + 1 < height);
+        Set("east", index + 1, index + 1 - layer, index + 1 + layer, x + 1 < width,
+            x + 1 < width && y > 0, x + 1 < width && y + 1 < height);
+        Set("south", index + width, index + width - layer, index + width + layer, z + 1 < length,
+            z + 1 < length && y > 0, z + 1 < length && y + 1 < height);
+        Set("west", index - 1, index - 1 - layer, index - 1 + layer, x > 0,
+            x > 0 && y > 0, x > 0 && y + 1 < height);
+        return props;
+    }
+
+    private static bool IsLegacyRedstoneComponent(string blockName) =>
+        blockName.Contains("redstone_torch", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("repeater", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("comparator", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("lever", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("button", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("pressure_plate", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("daylight_detector", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("tripwire_hook", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Equals("redstone_block", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Equals("target", StringComparison.OrdinalIgnoreCase);
 
     private IEnumerable<int> LoadLegacyBlocks(
         SchematicData schematic,
@@ -4252,6 +4415,7 @@ public partial class SpawnMenu : UiPanel
         byte[] addBlocks = schematic.AddBlocks;
 
         var legacyCache = new Dictionary<int, VariantRenderInfo?>();
+        var blocksWithoutConnections = new Dictionary<int, Dictionary<string, string>>();
 
         for (int i = 0; i < total; i++)
         {
@@ -4307,19 +4471,20 @@ public partial class SpawnMenu : UiPanel
                 continue;
             }
 
-            if (blockId == 85)
+            if (TryResolveLegacyBlock(blockId, blockData, out var connectedBlockName, out var connectionHint) &&
+                availableBlocks.Contains(connectedBlockName) &&
+                (connectedBlockName.EndsWith("_fence", StringComparison.OrdinalIgnoreCase) ||
+                 IsLegacyPaneBlock(connectedBlockName) ||
+                 connectedBlockName is "fire" or "redstone_wire"))
             {
-                if (!TryResolveLegacyBlock(blockId, blockData, out var fenceBlockName, out _) || !availableBlocks.Contains(fenceBlockName))
-                {
-                    outVoxels[i] = null;
-                    continue;
-                }
-
-                string fenceHint = BuildLegacyFenceVariantHint(blocks, i, width, height, length);
-                Dictionary<string, string>? fenceProps =
-                    TryParseVariantHintProperties(fenceHint, out var parsedFenceProps) ? parsedFenceProps : null;
-
-                outVoxels[i] = GetOrCreateBlockStateRenderInfo(fenceBlockName, fenceProps, variantCache);
+                Dictionary<string, string> connectionProps =
+                    TryParseVariantHintProperties(connectionHint, out var parsedConnectionProps)
+                        ? parsedConnectionProps
+                        : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var connectedInfo = GetOrCreateBlockStateRenderInfo(connectedBlockName, connectionProps, variantCache);
+                outVoxels[i] = connectedInfo;
+                if (connectedInfo != null)
+                    blocksWithoutConnections[i] = connectionProps;
                 yield return i;
                 continue;
             }
@@ -4352,6 +4517,23 @@ public partial class SpawnMenu : UiPanel
             }
 
             outVoxels[i] = info;
+        }
+
+        foreach (var (index, originalProps) in blocksWithoutConnections)
+        {
+            if ((index & 2047) == 0) yield return index;
+            if (outVoxels[index] is not { } connectable)
+                continue;
+
+            Dictionary<string, string> props = connectable.BlockName switch
+            {
+                "fire" => BuildLegacyFireProperties(width, height, length, outVoxels, index, originalProps),
+                "redstone_wire" => BuildLegacyRedstoneWireProperties(width, height, length, outVoxels, index, originalProps),
+                _ when connectable.BlockName.EndsWith("_fence", StringComparison.OrdinalIgnoreCase) =>
+                    BuildConnectedFenceProperties(width, length, outVoxels, index, originalProps, connectable),
+                _ => BuildConnectedPaneProperties(width, length, outVoxels, index, originalProps)
+            };
+            outVoxels[index] = GetOrCreateBlockStateRenderInfo(connectable.BlockName, props, variantCache);
         }
 
     }
@@ -4458,7 +4640,8 @@ public partial class SpawnMenu : UiPanel
                 MinecraftTextureKey = resolvedTexKey,
                 TerrainWindKind = WindSettings.ClassifyBlock(blockName, texKey),
                 Uv = uv,
-                BiomeTint = MinecraftModelMesh.GetFaceTintKind(blockName, face, texKey, resolvedTexKey)
+                BiomeTint = MinecraftModelMesh.GetFaceTintKind(blockName, face, texKey, resolvedTexKey),
+                IsTranslucent = resolved.ForceTranslucent || TerrainAtlas.IsTextureTranslucent(texKey)
             };
         }
 
@@ -4596,6 +4779,7 @@ public partial class SpawnMenu : UiPanel
                 MinecraftItemTexture = mesh.MinecraftItemTexture,
                 Tint = mesh.Albedo,
                 BiomeTint = mesh.BiomeTint,
+                IsTranslucent = mesh.IsTranslucent,
                 // Schematic placement uses voxel centers; generators use native block coordinates.
                 Vertices = mesh.Vertices.Select(vertex => vertex - new vec3(0.5f)).ToArray(),
                 Normals = mesh.Normals.ToArray(),
@@ -4794,9 +4978,11 @@ public partial class SpawnMenu : UiPanel
         bool minecraftItemTexture = false,
         BiomeTintKind biomeTint = BiomeTintKind.None,
         int terrainWindKind = 0,
-        bool endPortalSurface = false)
+        bool endPortalSurface = false,
+        bool isTranslucent = false)
     {
-        var key = new MeshBatchKey(textureId, autoEmissionLevel, tint, minecraftTextureKey, minecraftItemTexture, biomeTint, terrainWindKind, endPortalSurface);
+        var key = new MeshBatchKey(textureId, autoEmissionLevel, tint, minecraftTextureKey, minecraftItemTexture,
+            biomeTint, terrainWindKind, endPortalSurface, isTranslucent);
         if (!merged.TryGetValue(key, out var acc))
         {
             acc = new MeshAccumulator
@@ -4901,7 +5087,7 @@ public partial class SpawnMenu : UiPanel
         byte autoEmissionLevel)
     {
         var acc = GetOrCreateAccumulator(merged, face.TextureId, autoEmissionLevel, face.Tint, face.MinecraftTextureKey,
-            biomeTint: face.BiomeTint, terrainWindKind: face.TerrainWindKind);
+            biomeTint: face.BiomeTint, terrainWindKind: face.TerrainWindKind, isTranslucent: face.IsTranslucent);
         acc.AutoEmissionCenters?.Add(new vec3(px, py, pz));
 
         vec3 v0;
@@ -5308,20 +5494,31 @@ public partial class SpawnMenu : UiPanel
             case 26: blockName = "red_bed"; return true;
             case 27: blockName = "powered_rail"; return true;
             case 28: blockName = "detector_rail"; return true;
-            case 29: blockName = "sticky_piston"; return true;
+            case 29:
+                blockName = "sticky_piston";
+                variantHint = LegacyPistonVariantHint(blockData);
+                return true;
             case 30: blockName = "cobweb"; return true;
             case 31:
                 blockName = (blockData & 0x3) switch
                 {
-                    1 => BlockRegistry.NormalizeBlockName("grass"),
+                    1 => "short_grass",
                     2 => "fern",
                     _ => "dead_bush"
                 };
                 return true;
             case 32: blockName = "dead_bush"; return true;
-            case 33: blockName = "piston"; return true;
+            case 33:
+                blockName = "piston";
+                variantHint = LegacyPistonVariantHint(blockData);
+                return true;
             case 35:
                 blockName = WoolColors[blockData & 0x0F] + "_wool";
+                return true;
+            case 34:
+            case 36:
+                blockName = "piston_head";
+                variantHint = LegacyPistonHeadVariantHint(blockData);
                 return true;
             case 37: blockName = "dandelion"; return true;
             case 38: blockName = "poppy"; return true;
@@ -5379,6 +5576,11 @@ public partial class SpawnMenu : UiPanel
                 }
                 return true;
             }
+            case 51:
+                blockName = "fire";
+                variantHint = "north=false,east=false,south=false,west=false,up=false";
+                return true;
+            case 52: blockName = "spawner"; return true;
             case 53:
                 blockName = "oak_stairs";
                 variantHint = LegacyStairsVariantHint(blockData);
@@ -5390,9 +5592,17 @@ public partial class SpawnMenu : UiPanel
                     variantHint = $"facing={chestFacing}";
                 return true;
             }
+            case 55:
+                blockName = "redstone_wire";
+                variantHint = LegacyRedstoneWireVariantHint(blockData);
+                return true;
             case 56: blockName = "diamond_ore"; return true;
             case 57: blockName = "diamond_block"; return true;
             case 58: blockName = "crafting_table"; return true;
+            case 59:
+                blockName = "wheat";
+                variantHint = $"age={Math.Clamp(blockData, 0, 7)}";
+                return true;
             case 60: blockName = "farmland"; return true;
             case 61:
             {
@@ -5415,6 +5625,10 @@ public partial class SpawnMenu : UiPanel
             case 63: blockName = "oak_sign"; return true;
             case 64: blockName = "oak_door"; return true; // contextual state resolved in TryLoadLegacyBlocks
             case 65: blockName = "ladder"; return true;
+            case 66:
+                blockName = "rail";
+                variantHint = LegacyRailVariantHint(blockData);
+                return true;
             case 67:
                 blockName = "cobblestone_stairs";
                 variantHint = LegacyStairsVariantHint(blockData);
@@ -5438,17 +5652,18 @@ public partial class SpawnMenu : UiPanel
             case 72: blockName = "oak_pressure_plate"; return true;
             case 73: blockName = "redstone_ore"; return true;
             case 74: blockName = "redstone_ore"; return true;
+            case 75:
             case 76:
             {
                 if (TryLegacyHorizontalFacingFromTorchData(blockData, out string? redTorchFacing))
                 {
                     blockName = "redstone_wall_torch";
-                    variantHint = $"facing={redTorchFacing},lit=true";
+                    variantHint = $"facing={redTorchFacing},lit={(blockId == 76 ? "true" : "false")}";
                 }
                 else
                 {
                     blockName = "redstone_torch";
-                    variantHint = "lit=true";
+                    variantHint = blockId == 76 ? "lit=true" : "lit=false";
                 }
                 return true;
             }
@@ -5472,6 +5687,7 @@ public partial class SpawnMenu : UiPanel
             case 80: blockName = "snow_block"; return true;
             case 81: blockName = "cactus"; return true;
             case 82: blockName = "clay"; return true;
+            case 83: blockName = "sugar_cane"; return true;
             case 84: blockName = "jukebox"; return true;
             case 85: blockName = "oak_fence"; return true;
             case 86: blockName = "carved_pumpkin"; return true;
@@ -5496,10 +5712,40 @@ public partial class SpawnMenu : UiPanel
                 variantHint = $"facing={facing},half={(top ? "top" : "bottom")},open={(open ? "true" : "false")}";
                 return true;
             }
+            case 97:
+                blockName = (blockData & 0x7) switch
+                {
+                    1 => "infested_cobblestone",
+                    2 => "infested_stone_bricks",
+                    3 => "infested_mossy_stone_bricks",
+                    4 => "infested_cracked_stone_bricks",
+                    5 => "infested_chiseled_stone_bricks",
+                    _ => "infested_stone"
+                };
+                return true;
             case 95: blockName = WoolColors[blockData & 0x0F] + "_stained_glass"; return true;
             case 98: blockName = "stone_bricks"; return true;
+            case 99:
+            case 100:
+                blockName = blockData is 10 or 15
+                    ? "mushroom_stem"
+                    : blockId == 99 ? "brown_mushroom_block" : "red_mushroom_block";
+                variantHint = LegacyHugeMushroomVariantHint(blockData);
+                return true;
             case 103: blockName = "melon"; return true;
-            case 107: blockName = "oak_fence_gate"; return true;
+            case 101: blockName = "iron_bars"; return true;
+            case 102: blockName = "glass_pane"; return true;
+            case 106:
+                blockName = "vine";
+                variantHint = $"south={((blockData & 0x1) != 0).ToString().ToLowerInvariant()}," +
+                              $"west={((blockData & 0x2) != 0).ToString().ToLowerInvariant()}," +
+                              $"north={((blockData & 0x4) != 0).ToString().ToLowerInvariant()}," +
+                              $"east={((blockData & 0x8) != 0).ToString().ToLowerInvariant()},up=false";
+                return true;
+            case 107:
+                blockName = "oak_fence_gate";
+                variantHint = LegacyFenceGateVariantHint(blockData);
+                return true;
             case 108:
                 blockName = "brick_stairs";
                 variantHint = LegacyStairsVariantHint(blockData);
@@ -5509,7 +5755,17 @@ public partial class SpawnMenu : UiPanel
                 variantHint = LegacyStairsVariantHint(blockData);
                 return true;
             case 112: blockName = "nether_bricks"; return true;
-            case 114: blockName = "nether_brick_fence"; return true;
+            case 111: blockName = "lily_pad"; return true;
+            case 113: blockName = "nether_brick_fence"; return true;
+            case 114:
+                blockName = "nether_brick_stairs";
+                variantHint = LegacyStairsVariantHint(blockData);
+                return true;
+            case 118:
+                blockName = blockData is > 0 and <= 3 ? "water_cauldron" : "cauldron";
+                if (blockName == "water_cauldron")
+                    variantHint = $"level={Math.Clamp(blockData, 1, 3)}";
+                return true;
             case 121: blockName = "end_stone"; return true;
             case 123: blockName = "redstone_lamp"; return true;
             case 125: blockName = "double_oak_slab"; return true;
@@ -5531,6 +5787,38 @@ public partial class SpawnMenu : UiPanel
             case 136:
                 blockName = "jungle_stairs";
                 variantHint = LegacyStairsVariantHint(blockData);
+                return true;
+            case 131:
+            {
+                blockName = "tripwire_hook";
+                string facing = (blockData & 0x3) switch
+                {
+                    0 => "south",
+                    1 => "west",
+                    2 => "north",
+                    _ => "east"
+                };
+                bool attached = (blockData & 0x4) != 0;
+                bool powered = (blockData & 0x8) != 0;
+                variantHint = $"facing={facing},attached={attached.ToString().ToLowerInvariant()},powered={powered.ToString().ToLowerInvariant()}";
+                return true;
+            }
+            case 132:
+                blockName = "tripwire";
+                variantHint = $"attached={((blockData & 0x2) != 0).ToString().ToLowerInvariant()}," +
+                              $"disarmed={((blockData & 0x4) != 0).ToString().ToLowerInvariant()}," +
+                              $"powered={((blockData & 0x1) != 0).ToString().ToLowerInvariant()}," +
+                              "north=false,east=false,south=false,west=false";
+                return true;
+            case 144: blockName = "skeleton_skull"; return true;
+            case 145:
+                blockName = (blockData & 0xC) switch
+                {
+                    0x4 => "chipped_anvil",
+                    0x8 => "damaged_anvil",
+                    _ => "anvil"
+                };
+                variantHint = (blockData & 0x1) == 0 ? "facing=north" : "facing=east";
                 return true;
             case 146:
             {
@@ -5580,18 +5868,101 @@ public partial class SpawnMenu : UiPanel
 
     private static string LegacyStairsVariantHint(int data)
     {
-        // Legacy stair metadata stores the ascending direction; modern facing is opposite.
+        // Legacy stair metadata stores the ascending face direction used by modern facing.
         string facing = (data & 0x3) switch
         {
-            0 => "west",
-            1 => "east",
-            2 => "north",
-            3 => "south",
+            0 => "east",
+            1 => "west",
+            2 => "south",
+            3 => "north",
             _ => "north"
         };
 
         string half = (data & 0x4) != 0 ? "top" : "bottom";
         return $"facing={facing},half={half},shape=straight";
+    }
+
+    private static string LegacyPistonVariantHint(int data)
+    {
+        string facing = LegacyPistonFacing(data);
+        bool extended = (data & 0x8) != 0;
+        return $"facing={facing},extended={extended.ToString().ToLowerInvariant()}";
+    }
+
+    private static string LegacyPistonHeadVariantHint(int data)
+    {
+        string facing = LegacyPistonFacing(data);
+        string type = (data & 0x8) != 0 ? "sticky" : "normal";
+        return $"facing={facing},short=false,type={type}";
+    }
+
+    private static string LegacyPistonFacing(int data) => (data & 0x7) switch
+    {
+        0 => "down",
+        1 => "up",
+        2 => "north",
+        3 => "south",
+        4 => "west",
+        5 => "east",
+        _ => "north"
+    };
+
+    private static string LegacyRailVariantHint(int data)
+    {
+        string shape = (data & 0x0F) switch
+        {
+            1 => "east_west",
+            2 => "ascending_east",
+            3 => "ascending_west",
+            4 => "ascending_north",
+            5 => "ascending_south",
+            6 => "south_east",
+            7 => "south_west",
+            8 => "north_west",
+            9 => "north_east",
+            _ => "north_south"
+        };
+        return $"shape={shape}";
+    }
+
+    private static string LegacyRedstoneWireVariantHint(int data) =>
+        $"north=none,east=none,south=none,west=none,power={Math.Clamp(data, 0, 15)}";
+
+    private static string LegacyFenceGateVariantHint(int data)
+    {
+        string facing = (data & 0x3) switch
+        {
+            0 => "south",
+            1 => "west",
+            2 => "north",
+            _ => "east"
+        };
+        bool open = (data & 0x4) != 0;
+        bool powered = (data & 0x8) != 0;
+        return $"facing={facing},open={open.ToString().ToLowerInvariant()},in_wall=false,powered={powered.ToString().ToLowerInvariant()}";
+    }
+
+    private static string LegacyHugeMushroomVariantHint(int data)
+    {
+        string[] cappedFaces = (data & 0x0F) switch
+        {
+            1 => ["up", "west", "north"],
+            2 => ["up", "north"],
+            3 => ["up", "north", "east"],
+            4 => ["up", "west"],
+            5 => ["up"],
+            6 => ["up", "east"],
+            7 => ["up", "south", "west"],
+            8 => ["up", "south"],
+            9 => ["up", "east", "south"],
+            10 => ["north", "east", "south", "west"],
+            14 => ["up", "down", "north", "east", "south", "west"],
+            15 => ["up", "down", "north", "east", "south", "west"],
+            _ => []
+        };
+        var capped = new HashSet<string>(cappedFaces, StringComparer.OrdinalIgnoreCase);
+        return string.Join(",", new[] { "down", "east", "north", "south", "up", "west" }
+            .Select(face => $"{face}={(capped.Contains(face) ? "true" : "false")}"));
     }
 
     private static bool TryLegacyHorizontalFacingFrom2To5(int data, out string? facing)

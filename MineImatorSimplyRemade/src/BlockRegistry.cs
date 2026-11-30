@@ -62,6 +62,9 @@ public class ResolvedBlockModel
     /// <summary>Geometry elements parsed from the model JSON.</summary>
     public List<BlockModelElement> Elements { get; } = new();
 
+    /// <summary>Whether any texture descriptor requires alpha blending even without texture alpha.</summary>
+    public bool ForceTranslucent { get; set; }
+
     /// <summary>
     /// Custom texture atlas size declared by the model's <c>texture_size</c> field.
     /// Standard block models use [16,16] (default); models with larger atlases (e.g.
@@ -959,6 +962,7 @@ public static class BlockRegistry
         {
             result.TextureSizeX = parentResolved.TextureSizeX;
             result.TextureSizeY = parentResolved.TextureSizeY;
+            result.ForceTranslucent = parentResolved.ForceTranslucent;
         }
 
         // texture_size: [w, h] — present in models that use non-16×16 UV space
@@ -990,6 +994,21 @@ public static class BlockRegistry
                     slotValue != null)
                 {
                     result.Textures[slotName] = slotValue;
+                }
+                else if (prop.Value is JsonObject descriptor)
+                {
+                    if (descriptor["sprite"] is JsonValue spriteToken &&
+                        spriteToken.TryGetValue(out string? sprite) &&
+                        !string.IsNullOrWhiteSpace(sprite))
+                        result.Textures[slotName] = sprite;
+                    else if (descriptor["texture"] is JsonValue textureToken &&
+                             textureToken.TryGetValue(out string? texture) &&
+                             !string.IsNullOrWhiteSpace(texture))
+                        result.Textures[slotName] = texture;
+
+                    if (descriptor["force_translucent"] is JsonValue forceToken &&
+                        forceToken.TryGetValue(out bool forceTranslucent) && forceTranslucent)
+                        result.ForceTranslucent = true;
                 }
             }
         }

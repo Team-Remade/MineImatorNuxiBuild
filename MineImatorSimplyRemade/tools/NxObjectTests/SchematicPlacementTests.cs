@@ -9,6 +9,74 @@ internal static partial class Program
         const BindingFlags nonPublicStatic = BindingFlags.Static | BindingFlags.NonPublic;
         var resolveBlock = typeof(SpawnMenu).GetMethod("TryResolveLegacyBlock", nonPublicStatic) ??
             throw new MissingMethodException("SpawnMenu.TryResolveLegacyBlock");
+        foreach (var (id, expectedName) in new[]
+                 {
+                     (113, "nether_brick_fence"),
+                     (114, "nether_brick_stairs")
+                 })
+        {
+            object?[] args = [id, 0, null, null];
+            Check((bool)resolveBlock.Invoke(null, args)!, $"Legacy block ID {id} resolves");
+            Equal(expectedName, (string)args[2]!, $"Legacy block ID {id} maps to the correct block");
+        }
+
+        for (int metadata = 0; metadata < 16; metadata++)
+        {
+            object?[] args = [114, metadata, null, null];
+            Check((bool)resolveBlock.Invoke(null, args)!, $"Nether brick stair metadata {metadata} resolves");
+            Equal("nether_brick_stairs", (string)args[2]!, $"Nether brick stair metadata {metadata} block");
+            string[] stairFacings = ["east", "west", "south", "north"];
+            string expectedHint = $"facing={stairFacings[metadata & 0x3]},half={((metadata & 0x4) != 0 ? "top" : "bottom")},shape=straight";
+            Equal(expectedHint, (string)args[3]!, $"Nether brick stair metadata {metadata} preserves orientation and half");
+        }
+
+        string[] gateFacings = ["south", "west", "north", "east"];
+        for (int metadata = 0; metadata < 16; metadata++)
+        {
+            object?[] args = [107, metadata, null, null];
+            Check((bool)resolveBlock.Invoke(null, args)!, $"Fence gate metadata {metadata} resolves");
+            Equal("oak_fence_gate", (string)args[2]!, $"Fence gate metadata {metadata} block");
+            string expectedHint = $"facing={gateFacings[metadata & 0x3]},open={((metadata & 0x4) != 0).ToString().ToLowerInvariant()}," +
+                                  $"in_wall=false,powered={((metadata & 0x8) != 0).ToString().ToLowerInvariant()}";
+            Equal(expectedHint, (string)args[3]!, $"Fence gate metadata {metadata} orientation and flags");
+        }
+
+        foreach (var (id, name) in new[]
+                 {
+                     (85, "oak_fence"), (113, "nether_brick_fence"),
+                     (34, "piston_head"), (36, "piston_head"), (66, "rail"),
+                     (99, "brown_mushroom_block"), (100, "red_mushroom_block"),
+                     (101, "iron_bars"), (102, "glass_pane"), (106, "vine"),
+                     (131, "tripwire_hook"), (132, "tripwire"), (145, "anvil")
+                 })
+        {
+            object?[] args = [id, 0, null, null];
+            Check((bool)resolveBlock.Invoke(null, args)!, $"Legacy block ID {id} resolves");
+            Equal(name, (string)args[2]!, $"Legacy block ID {id} maps to the correct block");
+        }
+
+        object?[] northSouthAnvil = [145, 0, null, null];
+        object?[] eastWestAnvil = [145, 1, null, null];
+        Check((bool)resolveBlock.Invoke(null, northSouthAnvil)! && (bool)resolveBlock.Invoke(null, eastWestAnvil)!,
+            "Legacy anvil orientations resolve");
+        Equal("facing=north", (string)northSouthAnvil[3]!, "North/south anvil orientation");
+        Equal("facing=east", (string)eastWestAnvil[3]!, "East/west anvil orientation");
+        object?[] chippedAnvil = [145, 4, null, null];
+        object?[] damagedAnvil = [145, 8, null, null];
+        Check((bool)resolveBlock.Invoke(null, chippedAnvil)! && (bool)resolveBlock.Invoke(null, damagedAnvil)!,
+            "Legacy anvil damage stages resolve");
+        Equal("chipped_anvil", (string)chippedAnvil[2]!, "Slightly damaged anvil model");
+        Equal("damaged_anvil", (string)damagedAnvil[2]!, "Very damaged anvil model");
+        object?[] fire = [51, 15, null, null];
+        object?[] redstoneWire = [55, 13, null, null];
+        Check((bool)resolveBlock.Invoke(null, fire)! && (bool)resolveBlock.Invoke(null, redstoneWire)!,
+            "Legacy fire and redstone wire resolve");
+        Equal("fire", (string)fire[2]!, "Legacy fire block name");
+        Equal("redstone_wire", (string)redstoneWire[2]!, "Legacy redstone wire block name");
+        Equal("north=false,east=false,south=false,west=false,up=false", (string)fire[3]!, "Legacy fire multipart state");
+        Equal("north=none,east=none,south=none,west=none,power=13", (string)redstoneWire[3]!,
+            "Legacy redstone wire power state");
+
         var colors = new[]
         {
             "white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",

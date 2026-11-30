@@ -583,6 +583,7 @@ internal static partial class Program
             ("Backup retention, changed limits and project isolation", BackupRetention),
             ("Backup failed capture/write preserves saves, rotation and retry interval", BackupFailures),
             ("Schematic placement, legacy carpets and door metadata", SchematicPlacementRegression),
+            ("Schematic fixtures parse and all used blocks have mappings/assets", SchematicFixtureAudit),
             ("Camera spawn local properties and view transforms without cursor placement", CameraSpawnTransforms),
             ("Camera orbit defaults, transforms, look-at, poles and parented navigation", CameraOrbitTransforms),
             ("Camera orbit project/archive/library, duplication, undo and dirty detection", CameraOrbitPersistence),
@@ -840,6 +841,8 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Camera spawn", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--schematic-placement", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Schematic placement", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--schematic-fixtures", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Schematic fixtures", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--camera-orbit", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Camera orbit", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--camera-blades", StringComparer.Ordinal))

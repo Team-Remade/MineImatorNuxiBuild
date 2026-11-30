@@ -141,6 +141,8 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache-graphics --shader-cache-output ".\MineImatorSimplyRemade\tools\NxObjectTests\bin\Debug\net11.0\shader-cache-regression.bin"
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache-graphics ".\MineImatorSimplyRemade\tools\NxObjectTests\bin\Debug\net11.0\shader-cache-regression.bin"
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --block-rotation-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --schematic-placement
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --schematic-fixtures
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --rigid-body
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt-graphics
@@ -240,8 +242,15 @@ Coverage and prerequisites:
   that created them.
 - `--block-rotation-graphics`: OpenGL 3.3; button mounting/facing (including legacy
   stone and wooden buttons), trapdoors, both door halves, multipart rotations,
-  and consistent geometry after conversion to animatable blocks, rebuilding,
-  and resource-pack reapplication.
+  legacy and modern wood/nether fences, gate alignment, pane connections and
+  stained-glass transparency, plus consistent geometry after conversion to
+  animatable blocks, rebuilding, and resource-pack reapplication.
+- `--schematic-placement`: CPU checks for legacy block IDs/metadata, including
+  nether brick fences/stairs, fence-gate orientation, anvil damage/orientation,
+  and fire/redstone state.
+- `--schematic-fixtures`: CPU audit of every schematic under `data/schematics`;
+  parses each file, checks every used legacy or palette block state resolves to a
+  bundled blockstate/model, and verifies model texture references and assets.
 - `--rigid-body`: no GPU; Jolt falling/resting, determinism, shapes, collision
   collections, kinematic bodies and keyframed handoff, fluid buoyancy/sinking/
   particle displacement, viewport bake playback, staleness, start frame,
