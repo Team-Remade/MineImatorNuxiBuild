@@ -157,6 +157,7 @@ public class ProjectRenderSettings
     public bool IndirectLightingDenoiser { get; set; } = true;
     public float IndirectLightingDenoiserStrength { get; set; } = 100f;
     public bool ShadowsEnabled { get; set; } = true;
+    public bool TransparentShadows { get; set; }
     public int SunShadowBufferSize { get; set; } = 2048;
     public int SpotShadowBufferSize { get; set; } = 1024;
     public int PointShadowBufferSize { get; set; } = 1024;

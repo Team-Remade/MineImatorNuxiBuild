@@ -1082,6 +1082,8 @@
     "text.panel.properties.search_shape_keys": "Search shape keys...",
     "text.panel.properties.search_spawned_objects": "Search spawned objects...",
     "text.panel.properties.shadows": "Shadows",
+    "text.panel.properties.transparent_shadows": "Transparent Shadows",
+    "text.panel.properties.transparent_shadows_help": "Let light pass through transparent materials and tint shadows with their color.",
     "text.panel.properties.shape_keys": "Shape Keys",
     "text.panel.properties.sharp_bends": "Sharp bends",
     "text.panel.properties.show_floor": "Show Floor",

@@ -1433,6 +1433,8 @@ public partial class Mesh : IDisposable
     /// high-quality rendered capture is enabled.
     /// </summary>
     public static bool ShadowsEnabled = false;
+    public static bool TransparentShadowsEnabled;
+    public static int TransparentShadowChannel = -1;
     public static uint ShadowMapTexture = 0;
     public static mat4 ShadowLightSpaceMatrix = mat4.Identity;
     public static int ShadowDebugMode = 0;
@@ -1981,6 +1983,7 @@ public partial class Mesh : IDisposable
     private void ApplyMaterialUniforms(bool useSceneLighting, bool useGlintTexture)
     {
         SetUniformVec3("uAlbedo", RenderAlbedo);
+        SetUniformBool("uTransparentShadows", TransparentShadowsEnabled);
         SetUniformVec4("uBlendColor", BlendColor);
         SetUniformVec4("uMixColor", MixColor);
         var colorAdjustments = ColorAdjustments;
@@ -2142,6 +2145,18 @@ public partial class Mesh : IDisposable
         hash.Add(BoundingSphereRadius);
         hash.Add(DoubleSided);
         hash.Add(Alpha);
+        hash.Add(PbrEnabled);
+        hash.Add(Transmission);
+        hash.Add(RenderAlbedo);
+        hash.Add(BlendColor);
+        hash.Add(MixColor);
+        hash.Add(IsTextAlphaMask);
+        hash.Add(TextMaskOutlineColor);
+        hash.Add(ColorAdjustments.MultiplyHsv);
+        hash.Add(ColorAdjustments.AddRgb);
+        hash.Add(ColorAdjustments.AddHsv);
+        hash.Add(ColorAdjustments.SubtractRgb);
+        hash.Add(ColorAdjustments.SubtractHsv);
         hash.Add(AlphaMode);
         hash.Add(AlphaClipThreshold);
         hash.Add(TextureId);
@@ -2182,14 +2197,8 @@ public partial class Mesh : IDisposable
         }
 
         bool useTexture = TextureId != 0 && TexCoords.Count == Vertices.Count;
-        bool useAlphaMask = AlphaMaskTextureId != 0 && AlphaMaskTextureId != TextureId &&
-                            TexCoords.Count == Vertices.Count;
-        SetUniformFloat(shader, "uAlpha", Alpha);
-        SetUniformBool(shader, "uAlphaClipEnabled", AlphaMode is MaterialAlphaMode.Clip or MaterialAlphaMode.Hashed);
-        SetUniformBool(shader, "uAlphaHashed", AlphaMode == MaterialAlphaMode.Hashed);
-        SetUniformFloat(shader, "uAlphaClipThreshold", AlphaClipThreshold);
-        SetUniformBool(shader, "uUseTexture", useTexture);
-        SetUniformBool(shader, "uUseAlphaMask", useAlphaMask);
+        bool useAlphaMask = AlphaMaskTextureId != 0 && TexCoords.Count == Vertices.Count;
+        SetShadowMaterialUniforms(shader, useTexture, useAlphaMask);
         SetUniformVec2(shader, "uTexOffset", new vec2(0f, texOffsetV));
         SetUniformFloat(shader, "uTexScaleV", texScaleV);
         SetUniformVec2(shader, "uTexUvOffset", TextureOffset);
@@ -2226,6 +2235,12 @@ public partial class Mesh : IDisposable
             _gl.ActiveTexture(GLEnum.Texture0);
             _gl.BindTexture(GLEnum.Texture2D, 0);
         }
+        if (useAlphaMask)
+        {
+            _gl.ActiveTexture(GLEnum.Texture1);
+            _gl.BindTexture(GLEnum.Texture2D, 0);
+            _gl.ActiveTexture(GLEnum.Texture0);
+        }
 
         RestoreFaceCulling();
     }
@@ -2256,11 +2271,8 @@ public partial class Mesh : IDisposable
         }
 
         bool useTexture = TextureId != 0 && TexCoords.Count == Vertices.Count;
-        SetUniformFloat(shader, "uAlpha", Alpha);
-        SetUniformBool(shader, "uAlphaClipEnabled", AlphaMode is MaterialAlphaMode.Clip or MaterialAlphaMode.Hashed);
-        SetUniformBool(shader, "uAlphaHashed", AlphaMode == MaterialAlphaMode.Hashed);
-        SetUniformFloat(shader, "uAlphaClipThreshold", AlphaClipThreshold);
-        SetUniformBool(shader, "uUseTexture", useTexture);
+        bool useAlphaMask = AlphaMaskTextureId != 0 && TexCoords.Count == Vertices.Count;
+        SetShadowMaterialUniforms(shader, useTexture, useAlphaMask);
         SetUniformVec2(shader, "uTexOffset", new vec2(0f, texOffsetV));
         SetUniformFloat(shader, "uTexScaleV", texScaleV);
         SetUniformVec2(shader, "uTexUvOffset", TextureOffset);
@@ -2272,6 +2284,13 @@ public partial class Mesh : IDisposable
             _gl.ActiveTexture(GLEnum.Texture0);
             _gl.BindTexture(GLEnum.Texture2D, TextureId);
             SetUniformInt(shader, "uTexture", 0);
+        }
+        if (useAlphaMask)
+        {
+            _gl.ActiveTexture(GLEnum.Texture1);
+            _gl.BindTexture(GLEnum.Texture2D, AlphaMaskTextureId);
+            SetUniformInt(shader, "uAlphaMask", 1);
+            _gl.ActiveTexture(GLEnum.Texture0);
         }
 
         ApplyFaceCulling();
@@ -2290,8 +2309,40 @@ public partial class Mesh : IDisposable
             _gl.ActiveTexture(GLEnum.Texture0);
             _gl.BindTexture(GLEnum.Texture2D, 0);
         }
+        if (useAlphaMask)
+        {
+            _gl.ActiveTexture(GLEnum.Texture1);
+            _gl.BindTexture(GLEnum.Texture2D, 0);
+            _gl.ActiveTexture(GLEnum.Texture0);
+        }
 
         RestoreFaceCulling();
+    }
+
+    private void SetShadowMaterialUniforms(Shader shader, bool useTexture, bool useAlphaMask)
+    {
+        SetUniformFloat(shader, "uAlpha", Alpha);
+        SetUniformBool(shader, "uAlphaClipEnabled", AlphaMode is MaterialAlphaMode.Clip or MaterialAlphaMode.Hashed);
+        SetUniformBool(shader, "uAlphaHashed", AlphaMode == MaterialAlphaMode.Hashed);
+        SetUniformFloat(shader, "uAlphaClipThreshold", AlphaClipThreshold);
+        SetUniformBool(shader, "uUseTexture", useTexture);
+        SetUniformBool(shader, "uUseAlphaMask", useAlphaMask);
+        SetUniformBool(shader, "uTransparentShadows", TransparentShadowsEnabled);
+        SetUniformInt(shader, "uShadowChannel", TransparentShadowChannel);
+        SetUniformFloat(shader, "uShadowNoiseSeed", GetHashCode() & 65535);
+        SetUniformVec3(shader, "uAlbedo", RenderAlbedo);
+        SetUniformVec4(shader, "uBlendColor", BlendColor);
+        SetUniformVec4(shader, "uMixColor", MixColor);
+        SetUniformBool(shader, "uPbrEnabled", PbrEnabled);
+        SetUniformFloat(shader, "uTransmission", Transmission);
+        SetUniformBool(shader, "uIsTextAlphaMask", IsTextAlphaMask);
+        SetUniformVec4(shader, "uTextOutlineColor", TextMaskOutlineColor);
+        var adjustments = ColorAdjustments;
+        SetUniformVec3(shader, "uMultiplyHsv", adjustments.MultiplyHsv);
+        SetUniformVec3(shader, "uAddRgb", adjustments.AddRgb);
+        SetUniformVec3(shader, "uAddHsv", adjustments.AddHsv);
+        SetUniformVec3(shader, "uSubtractRgb", adjustments.SubtractRgb);
+        SetUniformVec3(shader, "uSubtractHsv", adjustments.SubtractHsv);
     }
 
     // ── Uniform helpers (cached locations via Shader) ─────────────────────────

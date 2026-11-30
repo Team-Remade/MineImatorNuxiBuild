@@ -2226,6 +2226,8 @@ public partial class Viewport : UiPanel
             return;
 
         DisposeLensDirtResources();
+        ReleaseTransparentShadowTargets(preview: false);
+        ReleaseTransparentShadowTargets(preview: true);
         _outlineShader?.Dispose();
         _outlineShader = null;
         _watermarkShader?.Dispose();
@@ -2270,6 +2272,21 @@ public partial class Viewport : UiPanel
         DeleteTexture(ref _indirectTex);
         DeleteFramebuffer(ref _indirectPingFbo);
         DeleteTexture(ref _indirectPingTex);
+        DeleteTexture(ref _shadowColorTex);
+        DeleteTexture(ref _previewShadowColorTex);
+        for (int i = 0; i < MaxPointShadowLights; i++)
+        {
+            DeleteTexture(ref _pointShadowColorCubeTextures[i]);
+            DeleteTexture(ref _previewPointShadowColorCubeTextures[i]);
+            _pointShadowColorTextureSizes[i] = 0;
+            _previewPointShadowColorTextureSizes[i] = 0;
+        }
+        _shadowColorTextureSize = 0;
+        _previewShadowColorTextureSize = 0;
+        _hasDirectionalShadowCache = false;
+        _hasPointShadowCache = false;
+        _hasPreviewDirectionalShadowCache = false;
+        _hasPreviewPointShadowCache = false;
 
         DeleteFramebuffer(ref _previewFbo);
         DeleteTexture(ref _previewColorTex);
@@ -2998,6 +3015,9 @@ public partial class Viewport : UiPanel
             Mesh.SssEnabled = rasterRenderMode == SceneRenderMode.Rendered && PropertiesPanel?.SubsurfaceEnabled == true;
             if (rasterRenderMode == SceneRenderMode.Rendered)
             {
+                Mesh.TransparentShadowsEnabled = globalShadows && PropertiesPanel?.TransparentShadows == true;
+                if (!Mesh.TransparentShadowsEnabled)
+                    ReleaseTransparentShadowTargets(preview: false);
                 Mesh.ShadowBlurStrength = Math.Clamp(PropertiesPanel?.ShadowBlurStrength ?? 1f, 0f, 4f);
                 Mesh.SssBlurSamples = Math.Clamp(PropertiesPanel?.SubsurfaceBlurSamples ?? 8, 0, 32);
                 Mesh.SssStrength = Math.Clamp(PropertiesPanel?.SubsurfaceStrength ?? 1f, 0f, 4f);
@@ -4217,6 +4237,9 @@ public partial class Viewport : UiPanel
         if (Gl == null)
             return;
 
+        bool transparentShadows = PropertiesPanel?.TransparentShadows == true;
+        Mesh.TransparentShadowsEnabled = transparentShadows;
+
         EnsureShadowResources();
         if (_shadowShader == null || _shadowFbo == 0 || _shadowTex == 0)
             return;
@@ -4234,21 +4257,25 @@ public partial class Viewport : UiPanel
         int cacheSignature = canReuseShadows ? ComputeShadowCacheSignature(SceneObjects, includePointLights: false) : 0;
         mat4 lightViewProj = GetDirectionalShadowLightSpaceMatrix(cacheSignature, out bool reuseShadowMap);
         Mesh.ShadowsEnabled = true;
-        Mesh.ShadowMapTexture = _shadowTex;
+        Mesh.ShadowMapTexture = transparentShadows
+            ? EnsureDirectionalShadowColorTexture(preview: false, _shadowMapSize)
+            : _shadowTex;
         Mesh.ShadowLightSpaceMatrix = lightViewProj;
 
         if (reuseShadowMap)
             return;
 
-        Gl.BindFramebuffer(GLEnum.Framebuffer, _shadowFbo);
         Gl.Viewport(0, 0, _shadowMapSize, _shadowMapSize);
-        Gl.Clear(ClearBufferMask.DepthBufferBit);
         Gl.Enable(GLEnum.DepthTest);
         Gl.Disable(GLEnum.CullFace);
 
-        // Neighbouring casters mostly share material state; a batch lets RenderShadow skip repeated uniforms.
-        using (Mesh.BeginRenderBatch(Gl))
-            RenderShadowCasters(SceneObjects, lightViewProj, _shadowShader!, SceneRenderMode.Rendered);
+        RenderShadowPassWithOptionalTransparency(_shadowFbo, GLEnum.Texture2D,
+            transparentShadows ? Mesh.ShadowMapTexture : 0, transparentShadows, () =>
+            {
+                // Neighbouring casters mostly share material state; a batch lets RenderShadow skip repeated uniforms.
+                using (Mesh.BeginRenderBatch(Gl))
+                    RenderShadowCasters(SceneObjects, lightViewProj, _shadowShader!, SceneRenderMode.Rendered);
+            });
 
         Gl.Enable(GLEnum.CullFace);
         Gl.CullFace(GLEnum.Back);
@@ -4283,6 +4310,9 @@ public partial class Viewport : UiPanel
         if (Gl == null)
             return shadowIndices;
 
+        bool transparentShadows = PropertiesPanel?.TransparentShadows == true;
+        Mesh.TransparentShadowsEnabled = transparentShadows;
+
         EnsurePointShadowResources();
         if (_pointShadowShader == null || _pointShadowFbo == 0)
             return shadowIndices;
@@ -4314,7 +4344,10 @@ public partial class Viewport : UiPanel
                 : PropertiesPanel?.PointShadowBufferSize ?? 1024;
             ResizePointShadowTexture(lightIndex, shadowSize);
             shadowIndices[light] = lightIndex;
-            Mesh.PointShadowCubeTextures[lightIndex] = _pointShadowCubeTextures[lightIndex];
+            uint pointShadowTexture = transparentShadows
+                ? EnsurePointShadowColorTexture(preview: false, lightIndex, _pointShadowTextureSizes[lightIndex])
+                : _pointShadowCubeTextures[lightIndex];
+            Mesh.PointShadowCubeTextures[lightIndex] = pointShadowTexture;
 
             if (!refreshShadowMaps)
                 continue;
@@ -4335,12 +4368,15 @@ public partial class Viewport : UiPanel
                     _pointShadowCubeTextures[lightIndex],
                     0);
                 Gl.Viewport(0, 0, (uint)shadowSize, (uint)shadowSize);
-                Gl.Clear(ClearBufferMask.DepthBufferBit);
                 Gl.Enable(GLEnum.DepthTest);
                 Gl.Disable(GLEnum.CullFace);
 
-                using (Mesh.BeginRenderBatch(Gl))
-                    RenderPointShadowCasters(SceneObjects, lightViewProj, position, farPlane, _pointShadowShader!, SceneRenderMode.Rendered);
+                RenderShadowPassWithOptionalTransparency(_pointShadowFbo, GLEnum.TextureCubeMapPositiveX + face,
+                    transparentShadows ? pointShadowTexture : 0, transparentShadows, () =>
+                    {
+                        using (Mesh.BeginRenderBatch(Gl))
+                            RenderPointShadowCasters(SceneObjects, lightViewProj, position, farPlane, _pointShadowShader!, SceneRenderMode.Rendered);
+                    });
             }
         }
 
@@ -4368,6 +4404,7 @@ public partial class Viewport : UiPanel
         hash.Add(_shadowMapSize);
         hash.Add(source.PropertiesPanel?.PointShadowBufferSize ?? 1024);
         hash.Add(source.PropertiesPanel?.SpotShadowBufferSize ?? 1024);
+        hash.Add(source.PropertiesPanel?.TransparentShadows == true);
         if (!includePointLights)
         {
             hash.Add(source.GroundPlaneVisible);
@@ -4718,6 +4755,8 @@ public partial class Viewport : UiPanel
             return;
 
         var sceneObjects = MainViewport?.SceneObjects ?? [];
+        bool transparentShadows = (MainViewport?.PropertiesPanel ?? PropertiesPanel)?.TransparentShadows == true;
+        Mesh.TransparentShadowsEnabled = transparentShadows;
         bool hasShadowCasters = HasAnyShadowCasters(sceneObjects, SceneRenderMode.Rendered);
         if (!hasShadowCasters)
         {
@@ -4734,7 +4773,9 @@ public partial class Viewport : UiPanel
             ? _previewDirectionalShadowLightSpaceMatrix
             : ComputeShadowLightSpaceMatrix();
         Mesh.ShadowsEnabled = true;
-        Mesh.ShadowMapTexture = _previewShadowTex;
+        Mesh.ShadowMapTexture = transparentShadows
+            ? EnsureDirectionalShadowColorTexture(preview: true, _previewAllocatedShadowMapSize)
+            : _previewShadowTex;
         Mesh.ShadowLightSpaceMatrix = lightViewProj;
 
         if (reuseShadowMap)
@@ -4743,14 +4784,16 @@ public partial class Viewport : UiPanel
             return;
         }
 
-        Gl.BindFramebuffer(GLEnum.Framebuffer, _previewShadowFbo);
         Gl.Viewport(0, 0, _previewAllocatedShadowMapSize, _previewAllocatedShadowMapSize);
-        Gl.Clear(ClearBufferMask.DepthBufferBit);
         Gl.Enable(GLEnum.DepthTest);
         Gl.Disable(GLEnum.CullFace);
 
-        using (Mesh.BeginRenderBatch(Gl))
-            RenderShadowCasters(sceneObjects, lightViewProj, _previewShadowShader!, SceneRenderMode.Rendered);
+        RenderShadowPassWithOptionalTransparency(_previewShadowFbo, GLEnum.Texture2D,
+            transparentShadows ? Mesh.ShadowMapTexture : 0, transparentShadows, () =>
+            {
+                using (Mesh.BeginRenderBatch(Gl))
+                    RenderShadowCasters(sceneObjects, lightViewProj, _previewShadowShader!, SceneRenderMode.Rendered);
+            });
 
         Gl.Enable(GLEnum.CullFace);
         Gl.CullFace(GLEnum.Back);
@@ -4787,6 +4830,8 @@ public partial class Viewport : UiPanel
         Array.Clear(Mesh.PointShadowCubeTextures, 0, Mesh.PointShadowCubeTextures.Length);
 
         var properties = MainViewport?.PropertiesPanel ?? PropertiesPanel;
+        bool transparentShadows = properties?.TransparentShadows == true;
+        Mesh.TransparentShadowsEnabled = transparentShadows;
         bool canReuseShadows = CanReuseShadowMaps();
         int cacheSignature = 0;
         if (canReuseShadows)
@@ -4808,7 +4853,10 @@ public partial class Viewport : UiPanel
             ResizePreviewPointShadowTexture(lightIndex, shadowSize);
             shadowSize = _previewPointShadowTextureSizes[lightIndex];
             shadowIndices[light] = lightIndex;
-            Mesh.PointShadowCubeTextures[lightIndex] = _previewPointShadowCubeTextures[lightIndex];
+            uint pointShadowTexture = transparentShadows
+                ? EnsurePointShadowColorTexture(preview: true, lightIndex, shadowSize)
+                : _previewPointShadowCubeTextures[lightIndex];
+            Mesh.PointShadowCubeTextures[lightIndex] = pointShadowTexture;
 
             if (!refreshShadowMaps)
                 continue;
@@ -4829,12 +4877,15 @@ public partial class Viewport : UiPanel
                     _previewPointShadowCubeTextures[lightIndex],
                     0);
                 Gl.Viewport(0, 0, (uint)shadowSize, (uint)shadowSize);
-                Gl.Clear(ClearBufferMask.DepthBufferBit);
                 Gl.Enable(GLEnum.DepthTest);
                 Gl.Disable(GLEnum.CullFace);
 
-                using (Mesh.BeginRenderBatch(Gl))
-                    RenderPointShadowCasters(MainViewport?.SceneObjects ?? [], lightViewProj, position, farPlane, _previewPointShadowShader!, SceneRenderMode.Rendered);
+                RenderShadowPassWithOptionalTransparency(_previewPointShadowFbo, GLEnum.TextureCubeMapPositiveX + face,
+                    transparentShadows ? pointShadowTexture : 0, transparentShadows, () =>
+                    {
+                        using (Mesh.BeginRenderBatch(Gl))
+                            RenderPointShadowCasters(MainViewport?.SceneObjects ?? [], lightViewProj, position, farPlane, _previewPointShadowShader!, SceneRenderMode.Rendered);
+                    });
             }
         }
 
@@ -8293,6 +8344,9 @@ public partial class Viewport : UiPanel
 
         if (rasterRenderMode == SceneRenderMode.Rendered)
         {
+            Mesh.TransparentShadowsEnabled = globalShadows && MainViewport.PropertiesPanel?.TransparentShadows == true;
+            if (!Mesh.TransparentShadowsEnabled)
+                ReleaseTransparentShadowTargets(preview: true);
             Mesh.ShadowBlurStrength = Math.Clamp(MainViewport.PropertiesPanel?.ShadowBlurStrength ?? 1f, 0f, 4f);
             Mesh.SssBlurSamples = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceBlurSamples ?? 8, 0, 32);
             Mesh.SssStrength = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceStrength ?? 1f, 0f, 4f);

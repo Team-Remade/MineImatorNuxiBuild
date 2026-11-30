@@ -32,6 +32,13 @@ light only) and **Fog shadows** (fog dims the light that reaches surfaces and
 other fog). Smaller steps and more light samples are smoother but slower. These
 are saved with the project.
 
+For raster rendering, open **Properties > Render Settings > Performance** and
+enable **Transparent Shadows** to let object opacity and texture alpha affect
+shadows, with material color tinting the light that passes through (for example,
+colored stained glass). The option is off by default and adds shadow-map memory
+and rendering work; it affects OpenGL directional and point/spot shadows, while
+NuxT continues to trace material transparency independently.
+
 Enable **Denoiser (Intel Open Image Denoise)** to filter the completed linear HDR
 image with OIDN's CPU RT filter. Intermediate progressive samples remain
 unfiltered, and the denoiser changes color only; the original ray coverage and

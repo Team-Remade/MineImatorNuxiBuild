@@ -131,6 +131,8 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --particles-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --emissive-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --lights-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --transparent-shadows
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --transparent-shadows-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --material-colors
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --material-colors-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-graph
@@ -171,6 +173,12 @@ Coverage and prerequisites:
 - `--lights-graphics`: OpenGL 3.3; point/spot specular strength through timeline
   evaluation, light collection and GPU upload, standard/PBR dielectric/metal
   pixels, energy/cone/unlit gating, and exclusion of highlights from diffuse GI.
+- `--transparent-shadows`: old-project defaults, project round-trip/reset,
+  directional and point shadow-cache invalidation, and a real ImGui checkbox click.
+- `--transparent-shadows-graphics`: OpenGL 3.3; disabled depth-only parity,
+  zero/partial/full opacity, deterministic neutral coverage, tinted textured
+  shadows, alpha masks, overlapping transparent/opaque casters, point/spot maps,
+  shader compilation and preview-target resizing.
 
 - `--startup-graphics`: OpenGL 3.3; loading-logo GIF frame pixels, per-frame
   delays, looping, and the startup UI's animated image draw commands.

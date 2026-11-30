@@ -385,6 +385,20 @@ internal static partial class Program
                 return 1;
             }
         }
+        if (args.Contains("--transparent-shadows-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                TransparentShadowGraphics();
+                Console.WriteLine("PASS Transparent shadow opacity, color transmission, layered depth, alpha masks and point maps");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
         if (args.Contains("--sky-graphics", StringComparer.Ordinal))
         {
             try
@@ -635,6 +649,7 @@ internal static partial class Program
             ("Wind defaults, project/object persistence, duplication, undo, animation and classification", WindPersistence),
             ("Biome catalog, independent custom colors, project persistence and reset", BiomeSettings),
             ("Opaque leaf defaults, persistence, texture selection and pixels", OpaqueLeavesSettings),
+            ("Transparent shadows defaults, project persistence, cache invalidation and ImGui checkbox", TransparentShadowSettings),
             ("Textured sky defaults, project persistence and background animation", SkySettings),
             ("Transparent background defaults, persistence and MOV extension", TransparencySettings),
             ("UI scale persistence, limits, fonts, metrics and independent contexts", UiScaleTests),
@@ -834,6 +849,8 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Block model", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--visibility", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Visibility", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--transparent-shadows", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Transparent shadows ", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--property-reset", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Property reset", StringComparison.Ordinal) ||
                 test.Name.StartsWith("Modifier ImGui context menu", StringComparison.Ordinal)).ToArray();

@@ -138,6 +138,7 @@ public partial class PropertiesPanel : UiPanel
     public bool IndirectLightingDenoiser = true;
     public float IndirectLightingDenoiserStrength = 100f;
     public bool ShadowsEnabled = true;
+    public bool TransparentShadows;
     public int SunShadowBufferSize = 2048;
     public int SpotShadowBufferSize = 1024;
     public int PointShadowBufferSize = 1024;
@@ -455,6 +456,7 @@ public partial class PropertiesPanel : UiPanel
         IndirectLightingDenoiser = settings.IndirectLightingDenoiser;
         IndirectLightingDenoiserStrength = Math.Clamp(settings.IndirectLightingDenoiserStrength, 0f, 200f);
         ShadowsEnabled = settings.ShadowsEnabled;
+        TransparentShadows = settings.TransparentShadows;
         SunShadowBufferSize = NormalizeShadowBufferSize(settings.SunShadowBufferSize, 2048);
         SpotShadowBufferSize = NormalizeShadowBufferSize(settings.SpotShadowBufferSize, 1024);
         PointShadowBufferSize = NormalizeShadowBufferSize(settings.PointShadowBufferSize, 1024);
@@ -641,6 +643,7 @@ public partial class PropertiesPanel : UiPanel
         manifest.Settings.IndirectLightingDenoiser = IndirectLightingDenoiser;
         manifest.Settings.IndirectLightingDenoiserStrength = Math.Clamp(IndirectLightingDenoiserStrength, 0f, 200f);
         manifest.Settings.ShadowsEnabled = ShadowsEnabled;
+        manifest.Settings.TransparentShadows = TransparentShadows;
         manifest.Settings.SunShadowBufferSize = NormalizeShadowBufferSize(SunShadowBufferSize, 2048);
         manifest.Settings.SpotShadowBufferSize = NormalizeShadowBufferSize(SpotShadowBufferSize, 1024);
         manifest.Settings.PointShadowBufferSize = NormalizeShadowBufferSize(PointShadowBufferSize, 1024);

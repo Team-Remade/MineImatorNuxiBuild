@@ -64,6 +64,7 @@ uniform float uSSSHighlightColorThreshold;
 uniform float uSSSAbsorption;
 uniform sampler2D uShadowMap;
 uniform bool  uUseShadowMap;
+uniform bool  uTransparentShadows;
 uniform float uShadowBlurStrength;
 
 uniform bool  uIsUnlit;
@@ -200,43 +201,65 @@ vec4 shadowBilinearWeights(vec2 fraction)
                 fraction.x * fraction.y);
 }
 
-vec4 directionalShadowDepths(vec2 uv, out vec4 weights)
+void directionalShadowDepths(vec2 uv, out vec3 d0, out vec3 d1, out vec3 d2, out vec3 d3, out vec4 weights)
 {
     vec2 size = vec2(textureSize(uShadowMap, 0));
     vec2 texel = uv * size - 0.5;
     vec2 baseUv = (floor(texel) + 0.5) / size;
     vec2 stepUv = 1.0 / size;
     weights = shadowBilinearWeights(fract(texel));
-    return vec4(textureLod(uShadowMap, baseUv, 0.0).r,
-                textureLod(uShadowMap, baseUv + vec2(stepUv.x, 0.0), 0.0).r,
-                textureLod(uShadowMap, baseUv + vec2(0.0, stepUv.y), 0.0).r,
-                textureLod(uShadowMap, baseUv + stepUv, 0.0).r);
+    vec4 depth = textureLod(uShadowMap, baseUv, 0.0);
+    d0 = uTransparentShadows ? depth.rgb : vec3(depth.r);
+    depth = textureLod(uShadowMap, baseUv + vec2(stepUv.x, 0.0), 0.0);
+    d1 = uTransparentShadows ? depth.rgb : vec3(depth.r);
+    depth = textureLod(uShadowMap, baseUv + vec2(0.0, stepUv.y), 0.0);
+    d2 = uTransparentShadows ? depth.rgb : vec3(depth.r);
+    depth = textureLod(uShadowMap, baseUv + stepUv, 0.0);
+    d3 = uTransparentShadows ? depth.rgb : vec3(depth.r);
 }
 
-float calculateShadow(vec3 norm, vec3 lightDir) {
-    if (!uUseShadowMap) return 0.0;
+vec3 directionalShadowColorAt(vec2 uv)
+{
+    vec4 depth = textureLod(uShadowMap, uv, 0.0);
+    return uTransparentShadows ? depth.rgb : vec3(depth.r);
+}
+
+vec3 directionalShadowVisibility(vec2 uv, float compareDepth)
+{
+    vec2 size = vec2(textureSize(uShadowMap, 0));
+    vec2 texel = uv * size - 0.5;
+    vec2 baseUv = (floor(texel) + 0.5) / size;
+    vec2 stepUv = 1.0 / size;
+    vec4 weights = shadowBilinearWeights(fract(texel));
+    vec3 threshold = vec3(compareDepth);
+    vec3 visibility = vec3(lessThan(directionalShadowColorAt(baseUv), threshold)) * weights.x;
+    visibility += vec3(lessThan(directionalShadowColorAt(baseUv + vec2(stepUv.x, 0.0)), threshold)) * weights.y;
+    visibility += vec3(lessThan(directionalShadowColorAt(baseUv + vec2(0.0, stepUv.y)), threshold)) * weights.z;
+    visibility += vec3(lessThan(directionalShadowColorAt(baseUv + stepUv), threshold)) * weights.w;
+    return visibility;
+}
+
+vec3 calculateShadow(vec3 norm, vec3 lightDir) {
+    if (!uUseShadowMap) return vec3(0.0);
 
     vec3 projCoords = vShadowCoord.xyz / max(vShadowCoord.w, 0.0001);
     projCoords = projCoords * 0.5 + 0.5;
 
     if (projCoords.z > 1.0 || projCoords.z < 0.0 || projCoords.x < 0.0 || projCoords.x > 1.0 || projCoords.y < 0.0 || projCoords.y > 1.0)
-        return 0.0;
+        return vec3(0.0);
 
     float currentDepth = projCoords.z;
     float bias = max(0.0025 * (1.0 - dot(norm, lightDir)), 0.0007);
     vec2 texelSize = 1.0 / vec2(textureSize(uShadowMap, 0));
 
-    float shadow = 0.0;
+    vec3 shadow = vec3(0.0);
     for (int x = -1; x <= 1; x++) {
         for (int y = -1; y <= 1; y++) {
             vec2 sampleUv = projCoords.xy + vec2(x, y) * texelSize * uShadowBlurStrength;
             if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0)
                 continue;
 
-            vec4 weights;
-            vec4 depths = directionalShadowDepths(sampleUv, weights);
-            // Interpolate visibility, not depth, so texel edges do not become hard steps.
-            shadow += dot(vec4(lessThan(depths, vec4(currentDepth - bias))), weights);
+            shadow += directionalShadowVisibility(sampleUv, currentDepth - bias);
         }
     }
 
@@ -248,17 +271,18 @@ float calculateShadow(vec3 norm, vec3 lightDir) {
     return shadow * edgeFade;
 }
 
-float samplePointShadowCube(int shadowIndex, vec3 lightToFrag)
+vec3 samplePointShadowCubeColor(int shadowIndex, vec3 lightToFrag)
 {
-    if (shadowIndex == 0) return textureLod(uPointShadowMaps[0], lightToFrag, 0.0).r;
-    if (shadowIndex == 1) return textureLod(uPointShadowMaps[1], lightToFrag, 0.0).r;
-    if (shadowIndex == 2) return textureLod(uPointShadowMaps[2], lightToFrag, 0.0).r;
-    if (shadowIndex == 3) return textureLod(uPointShadowMaps[3], lightToFrag, 0.0).r;
-    if (shadowIndex == 4) return textureLod(uPointShadowMaps[4], lightToFrag, 0.0).r;
-    if (shadowIndex == 5) return textureLod(uPointShadowMaps[5], lightToFrag, 0.0).r;
-    if (shadowIndex == 6) return textureLod(uPointShadowMaps[6], lightToFrag, 0.0).r;
-    if (shadowIndex == 7) return textureLod(uPointShadowMaps[7], lightToFrag, 0.0).r;
-    return 1.0;
+    vec3 depth = vec3(1.0);
+    if (shadowIndex == 0) depth = textureLod(uPointShadowMaps[0], lightToFrag, 0.0).rgb;
+    else if (shadowIndex == 1) depth = textureLod(uPointShadowMaps[1], lightToFrag, 0.0).rgb;
+    else if (shadowIndex == 2) depth = textureLod(uPointShadowMaps[2], lightToFrag, 0.0).rgb;
+    else if (shadowIndex == 3) depth = textureLod(uPointShadowMaps[3], lightToFrag, 0.0).rgb;
+    else if (shadowIndex == 4) depth = textureLod(uPointShadowMaps[4], lightToFrag, 0.0).rgb;
+    else if (shadowIndex == 5) depth = textureLod(uPointShadowMaps[5], lightToFrag, 0.0).rgb;
+    else if (shadowIndex == 6) depth = textureLod(uPointShadowMaps[6], lightToFrag, 0.0).rgb;
+    else if (shadowIndex == 7) depth = textureLod(uPointShadowMaps[7], lightToFrag, 0.0).rgb;
+    return uTransparentShadows ? depth : vec3(depth.r);
 }
 
 float pointShadowMapSize(int shadowIndex)
@@ -274,7 +298,8 @@ float pointShadowMapSize(int shadowIndex)
     return 1.0;
 }
 
-vec4 pointShadowDepths(int shadowIndex, vec3 direction, float size, out vec4 weights)
+void pointShadowColorDepths(int shadowIndex, vec3 direction, float size, out vec3 d0, out vec3 d1,
+                            out vec3 d2, out vec3 d3, out vec4 weights)
 {
     vec3 magnitude = abs(direction);
     vec3 face = direction / max(max(magnitude.x, magnitude.y), magnitude.z);
@@ -297,11 +322,10 @@ vec4 pointShadowDepths(int shadowIndex, vec3 direction, float size, out vec4 wei
     vec3 stepU = axisU * (2.0 / size);
     vec3 stepV = axisV * (2.0 / size);
     weights = shadowBilinearWeights(fract(texel));
-    // Directions outside this face naturally sample its neighbor across cube seams.
-    return vec4(samplePointShadowCube(shadowIndex, baseDirection),
-                samplePointShadowCube(shadowIndex, baseDirection + stepU),
-                samplePointShadowCube(shadowIndex, baseDirection + stepV),
-                samplePointShadowCube(shadowIndex, baseDirection + stepU + stepV));
+    d0 = samplePointShadowCubeColor(shadowIndex, baseDirection);
+    d1 = samplePointShadowCubeColor(shadowIndex, baseDirection + stepU);
+    d2 = samplePointShadowCubeColor(shadowIndex, baseDirection + stepV);
+    d3 = samplePointShadowCubeColor(shadowIndex, baseDirection + stepU + stepV);
 }
 
 vec3 pointShadowSampleDirection(vec3 direction, int index, int sampleCount, float size)
@@ -315,23 +339,28 @@ vec3 pointShadowSampleDirection(vec3 direction, int index, int sampleCount, floa
     return direction + (tangent * cos(angle) + bitangent * sin(angle)) * radius * spread;
 }
 
-float calculatePointShadow(int shadowIndex, vec3 fragPos, vec3 lightPos, float farPlane, vec3 norm, vec3 lightDir)
+vec3 calculatePointShadow(int shadowIndex, vec3 fragPos, vec3 lightPos, float farPlane, vec3 norm, vec3 lightDir)
 {
-    if (shadowIndex < 0 || shadowIndex >= MAX_POINT_SHADOWS) return 0.0;
+    if (shadowIndex < 0 || shadowIndex >= MAX_POINT_SHADOWS) return vec3(0.0);
 
     vec3 lightToFrag = fragPos - lightPos;
     float currentDepth = length(lightToFrag);
-    if (currentDepth <= 0.0001 || currentDepth >= farPlane) return 0.0;
+    if (currentDepth <= 0.0001 || currentDepth >= farPlane) return vec3(0.0);
 
     float bias = max(0.05 * (1.0 - dot(norm, lightDir)), 0.02);
     float size = pointShadowMapSize(shadowIndex);
     vec3 direction = lightToFrag / currentDepth;
-    float shadow = 0.0;
+    vec3 shadow = vec3(0.0);
     for (int i = 0; i < 9; i++) {
         vec3 sampleDirection = pointShadowSampleDirection(direction, i, 9, size);
         vec4 weights;
-        vec4 depths = pointShadowDepths(shadowIndex, sampleDirection, size, weights) * farPlane;
-        shadow += dot(vec4(lessThan(depths, vec4(currentDepth - bias))), weights);
+        vec3 d0, d1, d2, d3;
+        pointShadowColorDepths(shadowIndex, sampleDirection, size, d0, d1, d2, d3, weights);
+        vec3 threshold = vec3((currentDepth - bias) / farPlane);
+        shadow += vec3(lessThan(d0, threshold)) * weights.x;
+        shadow += vec3(lessThan(d1, threshold)) * weights.y;
+        shadow += vec3(lessThan(d2, threshold)) * weights.z;
+        shadow += vec3(lessThan(d3, threshold)) * weights.w;
     }
     return shadow / 9.0;
 }
@@ -343,21 +372,25 @@ float HGPhase(float cosTheta, float scatter)
     return (1.0 - g2) / pow(max(1.0 + g2 - 2.0 * g * cosTheta, 0.001), 1.5);
 }
 
-vec3 subsurfaceTransmission(float thickness, float sss)
+vec3 subsurfaceTransmission(vec3 thickness, float sss)
 {
     // Mine-imator authors the radius in pixels, like imported positions (16 per block).
     vec3 radius = max(uSSSRadius * uSSSGlobalRadius * sss, vec3(0.001)) / 16.0;
-    return exp(-max(thickness, 0.0) / radius);
+    return exp(-max(thickness, vec3(0.0)) / radius);
 }
 
-vec3 filteredSubsurfaceTransmission(vec4 depths, vec4 weights, float currentDepth, float depthRange, float sss)
+vec3 filteredSubsurfaceTransmission(vec3 d0, vec3 d1, vec3 d2, vec3 d3, vec4 weights,
+                                    float currentDepth, float depthRange, float sss)
 {
     vec3 transmission = vec3(0.0);
-    for (int i = 0; i < 4; i++) {
-        // Filter transmission after attenuation; empty texels must not invent entry surfaces.
-        if (depths[i] < 1.0)
-            transmission += subsurfaceTransmission((currentDepth - depths[i]) * depthRange, sss) * weights[i];
-    }
+    vec3 thickness = (vec3(currentDepth) - d0) * depthRange;
+    transmission += subsurfaceTransmission(thickness, sss) * vec3(lessThan(d0, vec3(1.0))) * weights.x;
+    thickness = (vec3(currentDepth) - d1) * depthRange;
+    transmission += subsurfaceTransmission(thickness, sss) * vec3(lessThan(d1, vec3(1.0))) * weights.y;
+    thickness = (vec3(currentDepth) - d2) * depthRange;
+    transmission += subsurfaceTransmission(thickness, sss) * vec3(lessThan(d2, vec3(1.0))) * weights.z;
+    thickness = (vec3(currentDepth) - d3) * depthRange;
+    transmission += subsurfaceTransmission(thickness, sss) * vec3(lessThan(d3, vec3(1.0))) * weights.w;
     return transmission;
 }
 
@@ -418,8 +451,10 @@ vec3 estimateDirectionalSubsurface(float sss)
 
         float w = 1.0 - radius;
         vec4 weights;
-        vec4 depths = directionalShadowDepths(sampleUv, weights);
-        transmission += filteredSubsurfaceTransmission(depths, weights, currentDepth, depthRange, sss) * w;
+        vec3 d0, d1, d2, d3;
+        directionalShadowDepths(sampleUv, d0, d1, d2, d3, weights);
+        transmission += filteredSubsurfaceTransmission(d0, d1, d2, d3, weights,
+            currentDepth, depthRange, sss) * w;
         weightSum += w;
     }
     return transmission / max(weightSum, 0.0001);
@@ -450,9 +485,11 @@ vec3 estimatePointSubsurface(
             break;
         vec3 sampleDirection = pointShadowSampleDirection(direction, i, sampleCount, size);
         vec4 weights;
-        vec4 depths = pointShadowDepths(shadowIndex, sampleDirection, size, weights);
+        vec3 d0, d1, d2, d3;
+        pointShadowColorDepths(shadowIndex, sampleDirection, size, d0, d1, d2, d3, weights);
         float w = 1.0 - sqrt(float(i) / float(sampleCount));
-        transmission += filteredSubsurfaceTransmission(depths, weights, currentDepth / farPlane, farPlane, sss) * w;
+        transmission += filteredSubsurfaceTransmission(d0, d1, d2, d3, weights,
+            currentDepth / farPlane, farPlane, sss) * w;
         weightSum += w;
     }
     return transmission / max(weightSum, 0.0001);
@@ -597,29 +634,27 @@ float fogStepFactor(vec4 settings, float softness, float height, float t, float 
     return edge * cutoff;
 }
 
-float fogDirectionalShadow(vec3 world)
+vec3 fogDirectionalShadow(vec3 world)
 {
-    if (!uUseShadowMap) return 0.0;
+    if (!uUseShadowMap) return vec3(0.0);
     vec4 clip = uLightSpaceMatrix * vec4(world, 1.0);
     vec3 projCoords = clip.xyz / max(clip.w, 0.0001) * 0.5 + 0.5;
     if (projCoords.z > 1.0 || projCoords.z < 0.0 || projCoords.x < 0.0 || projCoords.x > 1.0 ||
         projCoords.y < 0.0 || projCoords.y > 1.0)
-        return 0.0;
-    vec4 weights;
-    vec4 depths = directionalShadowDepths(projCoords.xy, weights);
-    float shadow = dot(vec4(lessThan(depths, vec4(projCoords.z - 0.002))), weights);
+        return vec3(0.0);
+    vec3 shadow = directionalShadowVisibility(projCoords.xy, projCoords.z - 0.002);
     vec2 edgeDist = min(projCoords.xy, vec2(1.0) - projCoords.xy);
     return shadow * clamp(min(edgeDist.x, edgeDist.y) * 20.0, 0.0, 1.0);
 }
 
-float fogPointShadow(int shadowIndex, vec3 world, vec3 lightPos, float range)
+vec3 fogPointShadow(int shadowIndex, vec3 world, vec3 lightPos, float range)
 {
-    if (shadowIndex < 0 || shadowIndex >= MAX_POINT_SHADOWS) return 0.0;
+    if (shadowIndex < 0 || shadowIndex >= MAX_POINT_SHADOWS) return vec3(0.0);
     vec3 lightToPoint = world - lightPos;
     float currentDepth = length(lightToPoint);
-    if (currentDepth <= 0.0001 || currentDepth >= range) return 0.0;
-    float stored = samplePointShadowCube(shadowIndex, lightToPoint / currentDepth) * range;
-    return stored < currentDepth - 0.05 ? 1.0 : 0.0;
+    if (currentDepth <= 0.0001 || currentDepth >= range) return vec3(0.0);
+    vec3 stored = samplePointShadowCubeColor(shadowIndex, lightToPoint / currentDepth) * range;
+    return vec3(lessThan(stored, vec3(currentDepth - 0.05)));
 }
 
 // Light arriving at a point of the medium, before the albedo and scattering coefficient are applied.
@@ -627,12 +662,12 @@ vec3 fogIncidentLight(vec3 world, vec3 rayDirection, float anisotropy)
 {
     vec3 lights = vec3(0.0);
     bool shadowed = uMainLightCastsShadows != 0 || uSunFillLightCastsShadows != 0 || uMoonFillLightCastsShadows != 0;
-    float shadow = shadowed ? fogDirectionalShadow(world) : 0.0;
-    lights += max(uLightColor, vec3(0.0)) * (uMainLightCastsShadows != 0 ? 1.0 - shadow : 1.0) *
+    vec3 shadow = shadowed ? fogDirectionalShadow(world) : vec3(0.0);
+    lights += max(uLightColor, vec3(0.0)) * (uMainLightCastsShadows != 0 ? vec3(1.0) - shadow : vec3(1.0)) *
         fogPhase(dot(safeDirection(uLightDir, vec3(0.0, 1.0, 0.0)), rayDirection), anisotropy);
-    lights += max(uSunFillLightColor, vec3(0.0)) * (uSunFillLightCastsShadows != 0 ? 1.0 - shadow : 1.0) *
+    lights += max(uSunFillLightColor, vec3(0.0)) * (uSunFillLightCastsShadows != 0 ? vec3(1.0) - shadow : vec3(1.0)) *
         fogPhase(dot(safeDirection(uSunFillLightDir, vec3(0.0, 1.0, 0.0)), rayDirection), anisotropy);
-    lights += max(uMoonFillLightColor, vec3(0.0)) * (uMoonFillLightCastsShadows != 0 ? 1.0 - shadow : 1.0) *
+    lights += max(uMoonFillLightColor, vec3(0.0)) * (uMoonFillLightCastsShadows != 0 ? vec3(1.0) - shadow : vec3(1.0)) *
         fogPhase(dot(safeDirection(uMoonFillLightDir, vec3(0.0, 1.0, 0.0)), rayDirection), anisotropy);
 
     for (int i = 0; i < uPointLightCount && i < FOG_MAX_POINT_LIGHTS; i++) {
@@ -659,9 +694,9 @@ vec3 fogIncidentLight(vec3 world, vec3 rayDirection, float anisotropy)
                 spot = smoothstep(0.0, 1.0, t);
             }
         }
-        float pointShadow = fogPointShadow(uPointLightShadowIndex[i], world, uPointLightPos[i], range);
+        vec3 pointShadow = fogPointShadow(uPointLightShadowIndex[i], world, uPointLightPos[i], range);
         lights += max(uPointLightColor[i], vec3(0.0)) * max(uPointLightEnergy[i], 0.0) * attenuation * spot *
-            (1.0 - pointShadow) * fogPhase(dot(lightDir, rayDirection), anisotropy);
+            (vec3(1.0) - pointShadow) * fogPhase(dot(lightDir, rayDirection), anisotropy);
     }
     return max(uAmbient, vec3(0.0)) + lights / 3.14159265;
 }
@@ -975,14 +1010,15 @@ void main() {
 
         vec3 lightDir  = pbr ? safeDirection(toLight, norm) : normalize(toLight);
         float diffFact = max(dot(norm, lightDir), 0.0);
-        float pointShadow = calculatePointShadow(uPointLightShadowIndex[i], vFragPos, uPointLightPos[i], range, norm, lightDir);
+        vec3 pointShadow = calculatePointShadow(uPointLightShadowIndex[i], vFragPos, uPointLightPos[i], range, norm, lightDir);
 
-        vec3 pointDirect = uPointLightColor[i] * diffFact * attenuation * spot * uPointLightEnergy[i] * (1.0 - pointShadow);
+        vec3 pointVisibility = vec3(1.0) - pointShadow;
+        vec3 pointDirect = uPointLightColor[i] * diffFact * attenuation * spot * uPointLightEnergy[i] * pointVisibility;
         vec3 pointDiffuse = vec3(0.0);
         float specularStrength = clamp(uPointLightSpecular[i], 0.0, 1.0);
         if (pbr) {
             vec3 radiance = max(uPointLightColor[i], vec3(0.0)) * attenuation * spot
-                          * max(uPointLightEnergy[i], 0.0) * (1.0 - pointShadow);
+                          * max(uPointLightEnergy[i], 0.0) * pointVisibility;
             pointDirect = pbrLighting(norm, pbrView, lightDir, linearAlbedo, sssDirectTint, roughness, metallic, pointDiffuse) * radiance;
             pointDiffuse *= radiance;
             // Preserve the existing BRDF at the default light specular of 0.5.
@@ -991,7 +1027,7 @@ void main() {
             vec3 halfVector = safeDirection(pbrView + lightDir, norm);
             float highlight = pow(max(dot(norm, halfVector), 0.0), 32.0) * specularStrength;
             pointSpecularSum += uPointLightColor[i] * highlight * attenuation * spot
-                              * max(uPointLightEnergy[i], 0.0) * (1.0 - pointShadow);
+                              * max(uPointLightEnergy[i], 0.0) * pointVisibility;
         }
 
         if (sssAmount > 0.0) {
@@ -1003,6 +1039,7 @@ void main() {
                 sssAmount);
             vec3 scatter = subsurfaceLighting(pointSubsurf, norm, lightDir, uPointLightColor[i], viewDir)
                          * attenuation * spot * max(uPointLightEnergy[i], 0.0);
+            scatter *= pointVisibility;
             if (pbr) {
                 scatter *= linearAlbedo * sssDirectTint * (1.0 - metallic);
                 pointDiffuse += scatter;
@@ -1015,7 +1052,7 @@ void main() {
         if (uIndirectWorldEnabled) {
             float indirectEnergy = max(uPointLightIndirectEnergy[i], 0.0);
             float diffuseWrap = max(dot(norm, lightDir) * 0.5 + 0.5, 0.0);
-            float shadowVisibility = 1.0 - (pointShadow * 0.5);
+            vec3 shadowVisibility = vec3(1.0) - (pointShadow * 0.5);
             pointIndirectSum += uPointLightColor[i] * indirectEnergy * attenuation * spot * diffuseWrap * shadowVisibility;
         }
     }
@@ -1025,20 +1062,20 @@ void main() {
                         : sunDir;
     if (pbr) shadowLightDir = uMoonFillLightCastsShadows != 0 ? safeDirection(uMoonFillLightDir, norm)
                             : uSunFillLightCastsShadows != 0 ? safeDirection(uSunFillLightDir, norm) : sunDir;
-    float shadow = calculateShadow(norm, shadowLightDir);
+    vec3 shadow = calculateShadow(norm, shadowLightDir);
 
     if (uShadowDebugMode == 1) {
         FragColor = uUseShadowMap
-            ? vec4(vec3(shadow), 1.0)
+            ? vec4(shadow, 1.0)
             : vec4(1.0, 0.0, 1.0, 1.0);
         return;
     }
 
     float sunFillDiffuse = max(dot(norm, normalize(uSunFillLightDir)), 0.0);
     float moonFillDiffuse = max(dot(norm, normalize(uMoonFillLightDir)), 0.0);
-    float mainVisibility = uMainLightCastsShadows != 0 ? (1.0 - shadow) : 1.0;
-    float sunVisibility = uSunFillLightCastsShadows != 0 ? (1.0 - shadow) : 1.0;
-    float moonVisibility = uMoonFillLightCastsShadows != 0 ? (1.0 - shadow) : 1.0;
+    vec3 mainVisibility = uMainLightCastsShadows != 0 ? (vec3(1.0) - shadow) : vec3(1.0);
+    vec3 sunVisibility = uSunFillLightCastsShadows != 0 ? (vec3(1.0) - shadow) : vec3(1.0);
+    vec3 moonVisibility = uMoonFillLightCastsShadows != 0 ? (vec3(1.0) - shadow) : vec3(1.0);
     vec3 directionalLight = diffuse * mainVisibility + uSunFillLightColor * sunFillDiffuse * sunVisibility
                           + uMoonFillLightColor * moonFillDiffuse * moonVisibility;
     vec3 directionalDiffuse = vec3(0.0);
@@ -1065,6 +1102,9 @@ void main() {
             scatter = subsurfaceLighting(subsurf, norm, shadowLightDir, uSunFillLightColor, viewDir);
         else if (uMainLightCastsShadows != 0)
             scatter = subsurfaceLighting(subsurf, norm, shadowLightDir, uLightColor, viewDir);
+        vec3 scatterVisibility = uMoonFillLightCastsShadows != 0 ? moonVisibility
+            : uSunFillLightCastsShadows != 0 ? sunVisibility : mainVisibility;
+        scatter *= scatterVisibility;
         if (pbr) {
             scatter *= linearAlbedo * sssDirectTint * (1.0 - metallic);
             directionalDiffuse += scatter;
