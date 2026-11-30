@@ -1059,7 +1059,12 @@ public partial class Viewport
             ToNumerics(colorAdjustments.SubtractRgb),
             ToNumerics(colorAdjustments.SubtractHsv),
             !colorAdjustments.IsNeutral,
-            shaderGraph);
+            shaderGraph,
+            mesh.Reflection,
+            mesh.Ior,
+            mesh.Transmission,
+            mesh.Specular,
+            mesh.RefractionDepth);
     }
 
     private unsafe NuxTTexture? ReadNuxTTexture(uint textureId)

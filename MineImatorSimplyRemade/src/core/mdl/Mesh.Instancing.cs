@@ -156,6 +156,8 @@ public partial class Mesh
         return a.AlbedoColor == b.AlbedoColor && a.BlendColor == b.BlendColor && a.MixColor == b.MixColor &&
                ColorAdjustmentsEqual(a.ColorAdjustments, b.ColorAdjustments) &&
                a.AlbedoTexture == b.AlbedoTexture && a.Metallic == b.Metallic && a.Roughness == b.Roughness &&
+               a.Reflection == b.Reflection && a.Ior == b.Ior && a.Transmission == b.Transmission &&
+               a.Specular == b.Specular && a.RefractionDepth == b.RefractionDepth &&
                a.PbrEnabled == b.PbrEnabled && a.SurfaceTexture == b.SurfaceTexture &&
                a.NormalStrength == b.NormalStrength && a.OcclusionStrength == b.OcclusionStrength &&
                a.HeightScale == b.HeightScale && a.NormalEnabled == b.NormalEnabled &&

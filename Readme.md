@@ -42,8 +42,9 @@ reports the denoiser error in the renderer status.
 
 NuxT traces evaluated scene meshes with albedo/alpha-mask and animated textures,
 unlit materials, RGB/HSV material color adjustments, approximate diffuse/metal
-scattering, emission, environment and global ambient/directional lighting, and
-point/spot lights with ray-traced shadows. Scene preparation is time-sliced and
+scattering, emission, reflective and transmissive material bounces, environment
+and global ambient/directional lighting, and point/spot lights with ray-traced
+shadows. Scene preparation is time-sliced and
 uses a median-partitioned BVH; GPU scene textures are transferred in bounded
 batches to reduce large-scene upload overhead. GPU scene data is subject to the
 device's maximum texture dimensions; unsupported sizes or compute failures use
@@ -63,9 +64,22 @@ scale, up to the renderer's 8,388,608-pixel and device texture limits.
 When a material has an enabled custom shader graph, the GPU path tracer runs the
 same node graph at every hit. A **Principled Material Output** drives base color,
 roughness, metallic, emission (with strength), alpha, transmission with IOR
-refraction, and bump height (which perturbs the shading normal). Specular and
-Refraction Depth are viewport-only. Time, texture, procedural and coordinate nodes
-work, so animated graphs follow the timeline.
+refraction, reflection, specular response, and bump height (which perturbs the
+shading normal). **Refraction Depth** affects the raster viewport's screen-space
+refraction only; NuxT traces rays through the scene instead. Time, texture,
+procedural and coordinate nodes work, so animated graphs follow the timeline.
+
+The regular **Properties > Material > Surface** controls also provide **Reflection**,
+**Transmission**, **Index of Refraction**, **Specular**, and **Refraction Depth**
+for the base material. OpenGL captures the scene already drawn for screen-space
+reflection/refraction, so it cannot reflect off-screen objects or geometry that
+has not yet been drawn. NuxT uses scene-wide ray-traced reflection and refraction.
+
+The **Principled Material Output** adds **Reflection** and **Displacement** sockets.
+Reflection is available in both OpenGL and NuxT. Displacement evaluates the graph
+per vertex in the OpenGL raster pass and updates its shading normal; use a mesh
+with enough vertices for fine detail. It does not currently deform NuxT's ray
+tracing geometry or the separate shadow/picking passes.
 
 To turn an object into a fog volume, open its shader graph and choose
 **Add > Output > Fog Volume Output** (this replaces the material output and drops its
@@ -185,8 +199,9 @@ are tied to the sampled scene and must be redone after duplicating/reparenting r
 ## Cloth modifier
 
 In **Properties > Modifiers > + > Cloth**, enable cloth on an object that owns
-a triangle mesh. For useful folds, import a subdivided mesh; the built-in plane
-has only four vertices. Adjust gravity, damping, stretch/bend stiffness,
+a triangle mesh. For useful folds, import a subdivided mesh or increase the
+built-in plane's **Subdivisions** in its Properties; the default plane remains
+one quad with four vertices. Adjust gravity, damping, stretch/bend stiffness,
 collision thickness, substeps and solver iterations.
 
 - Enable **Select cloth vertices** to click or box-select vertices in the main

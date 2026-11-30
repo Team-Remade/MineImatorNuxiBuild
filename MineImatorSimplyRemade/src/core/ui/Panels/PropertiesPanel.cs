@@ -1176,6 +1176,11 @@ public partial class PropertiesPanel : UiPanel
             Metallic = source.Metallic,
             Roughness = source.Roughness,
             PbrEnabled = source.PbrEnabled,
+            Reflection = source.Reflection,
+            Ior = source.Ior,
+            Transmission = source.Transmission,
+            Specular = source.Specular,
+            RefractionDepth = source.RefractionDepth,
             NormalStrength = source.NormalStrength,
             OcclusionStrength = source.OcclusionStrength,
             HeightScale = source.HeightScale,
@@ -1291,6 +1296,7 @@ public partial class PropertiesPanel : UiPanel
             ParticleEndScaleMax = source.ParticleEndScaleMax,
             ParticleTopLevelParticles = source.ParticleTopLevelParticles,
             PrimitivePlaneOrientation = source.PrimitivePlaneOrientation,
+            PrimitivePlaneSubdivisions = source.PrimitivePlaneSubdivisions,
             PrimitivePlaneFaceCamera = source.PrimitivePlaneFaceCamera,
             PrimitiveCubeMapped = source.PrimitiveCubeMapped,
             PrimitiveSphereSmooth = source.PrimitiveSphereSmooth,
@@ -4142,6 +4148,15 @@ public partial class PropertiesPanel : UiPanel
                     _currentObject.PrimitivePlaneFaceCamera = faceCamera;
                     ProjectManager.Instance.SetDirty(true);
                 }
+
+                int subdivisions = _currentObject.PrimitivePlaneSubdivisions;
+                if (ImGui.DragInt(Localization.DisplayLabel("Subdivisions##planeSubdivisions"), ref subdivisions,
+                        1f, 1, 256))
+                {
+                    _currentObject.PrimitivePlaneSubdivisions = Math.Clamp(subdivisions, 1, 256);
+                    planeMesh.SetSubdivisions(_currentObject.PrimitivePlaneSubdivisions);
+                    ProjectManager.Instance.SetDirty(true);
+                }
             }
             else
             {
@@ -5226,6 +5241,59 @@ public partial class PropertiesPanel : UiPanel
                         _currentObject.PropagateMaterialSettingsToChildren();
                     }
                     RegisterPropertyContext("material.roughness");
+                }
+
+                // Reflection and transmission use the scene drawn before this surface.
+                {
+                    float reflection = mat?.Reflection ?? 0f;
+                    if (ImGui.SliderFloat(Localization.DisplayLabel("Reflection##materialReflection"), ref reflection, 0f, 1f))
+                    {
+                        EnsureMaterialSettings();
+                        _currentObject.MaterialSettings.Reflection = reflection;
+                        _currentObject.SetExplicitMaterialSettings();
+                        _currentObject.PropagateMaterialSettingsToChildren();
+                    }
+                    RegisterPropertyContext("material.reflection");
+
+                    float transmission = mat?.Transmission ?? 0f;
+                    if (ImGui.SliderFloat(Localization.DisplayLabel("Transmission##materialTransmission"), ref transmission, 0f, 1f))
+                    {
+                        EnsureMaterialSettings();
+                        _currentObject.MaterialSettings.Transmission = transmission;
+                        _currentObject.SetExplicitMaterialSettings();
+                        _currentObject.PropagateMaterialSettingsToChildren();
+                    }
+                    RegisterPropertyContext("material.transmission");
+
+                    float ior = mat?.Ior ?? 1.45f;
+                    if (ImGui.SliderFloat(Localization.DisplayLabel("Index of Refraction##materialIor"), ref ior, 1f, 4f))
+                    {
+                        EnsureMaterialSettings();
+                        _currentObject.MaterialSettings.Ior = ior;
+                        _currentObject.SetExplicitMaterialSettings();
+                        _currentObject.PropagateMaterialSettingsToChildren();
+                    }
+                    RegisterPropertyContext("material.ior");
+
+                    float specular = mat?.Specular ?? 0.5f;
+                    if (ImGui.SliderFloat(Localization.DisplayLabel("Specular##materialSpecular"), ref specular, 0f, 1f))
+                    {
+                        EnsureMaterialSettings();
+                        _currentObject.MaterialSettings.Specular = specular;
+                        _currentObject.SetExplicitMaterialSettings();
+                        _currentObject.PropagateMaterialSettingsToChildren();
+                    }
+                    RegisterPropertyContext("material.specular");
+
+                    float refractionDepth = mat?.RefractionDepth ?? 0.2f;
+                    if (ImGui.SliderFloat(Localization.DisplayLabel("Refraction Depth##materialRefractionDepth"), ref refractionDepth, 0f, 16f))
+                    {
+                        EnsureMaterialSettings();
+                        _currentObject.MaterialSettings.RefractionDepth = refractionDepth;
+                        _currentObject.SetExplicitMaterialSettings();
+                        _currentObject.PropagateMaterialSettingsToChildren();
+                    }
+                    RegisterPropertyContext("material.refraction_depth");
                 }
 
                 // Alpha Mode

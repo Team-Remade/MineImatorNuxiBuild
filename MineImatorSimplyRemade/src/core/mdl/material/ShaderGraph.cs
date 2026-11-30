@@ -144,7 +144,8 @@ public sealed record ShaderGraph
             Rgb("Base Color", 0.7f, 0.7f, 0.7f), F("Roughness", 0.5f, 0, 1), F("Metallic", 0, 0, 1),
             Rgb("Emission", 0, 0, 0), F("Bump Height"), F("Alpha", 1, 0, 1), F("IOR", 1.45f, 1, 4),
             F("Transmission", 0, 0, 1), F("Specular", 0.5f, 0, 1), F("Emission Strength", 1, 0, 1024),
-            F("Bump Strength", 1, 0, 16), F("Refraction Depth", 0.2f, 0, 16)
+            F("Bump Strength", 1, 0, 16), F("Refraction Depth", 0.2f, 0, 16), F("Reflection", 0, 0, 1),
+            Vec("Displacement")
         ], []),
 
         // Turns the object into a fog volume. Voxel Size, Randomness and Top Cutoff are plain settings because the
@@ -450,7 +451,7 @@ public sealed record ShaderGraph
 /// </summary>
 internal sealed class ShaderGraphProgram
 {
-    public const int BumpLinked = 1, VolumeOutput = 2;
+    public const int BumpLinked = 1, VolumeOutput = 2, DisplacementLinked = 4;
 
     public string? Error { get; private init; }
     /// <summary>The output is a Fog Volume Output: the object renders as a medium, not a surface.</summary>
@@ -465,6 +466,10 @@ internal sealed class ShaderGraphProgram
     public bool Translucent { get; private init; }
     /// <summary>The surface refracts the scene behind it.</summary>
     public bool Transmissive { get; private init; }
+    /// <summary>The surface reflects the scene drawn before it.</summary>
+    public bool Reflective { get; private init; }
+    /// <summary>The output has a linked or non-zero displacement value.</summary>
+    public bool Displaced { get; private init; }
     public int Texels => Data.Length / 4;
 
     public static ShaderGraphProgram Compile(ShaderGraph graph)
@@ -605,13 +610,20 @@ internal sealed class ShaderGraphProgram
         bool Linked(string name) => sources.ContainsKey((output.Id, ShaderGraph.OutputInput(name)));
         float Value(string name) => output.Defaults[ShaderGraph.OutputInput(name) * 3];
         bool transmissive = Linked("Transmission") || Value("Transmission") > 0;
+        bool reflective = Linked("Reflection") || Value("Reflection") > 0;
+        int displacementInput = ShaderGraph.OutputInput("Displacement");
+        bool displaced = Linked("Displacement") || output.Defaults[displacementInput * 3] != 0 ||
+                         output.Defaults[displacementInput * 3 + 1] != 0 || output.Defaults[displacementInput * 3 + 2] != 0;
         data[1] = outputStart;
         int flags = Linked("Bump Height") ? BumpLinked : 0;
+        if (displaced) flags |= DisplacementLinked;
         data[2] = flags;
         return new()
         {
             Data = data.ToArray(), Count = order.Count, OutputStart = outputStart, Flags = flags,
-            Transmissive = transmissive, Translucent = transmissive || Linked("Alpha") || Value("Alpha") < 1,
+            Transmissive = transmissive, Reflective = reflective,
+            Displaced = displaced,
+            Translucent = transmissive || Linked("Alpha") || Value("Alpha") < 1,
             PathTargets = [..pathTargets]
         };
     }

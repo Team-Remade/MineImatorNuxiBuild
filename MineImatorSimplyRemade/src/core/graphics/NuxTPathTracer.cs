@@ -82,7 +82,12 @@ public readonly record struct NuxTMaterial(
     Vector3 SubtractRgb = default,
     Vector3 SubtractHsv = default,
     bool HasColorAdjustments = false,
-    NuxTShaderGraph? ShaderGraph = null)
+    NuxTShaderGraph? ShaderGraph = null,
+    float Reflection = 0f,
+    float Ior = 1.45f,
+    float Transmission = 0f,
+    float Specular = 0.5f,
+    float RefractionDepth = 0.2f)
 {
     /// <summary>The mesh is a fog volume; only the GPU tracer renders its medium.</summary>
     public bool IsFogVolume => ShaderGraph is { IsVolume: true };
@@ -711,27 +716,52 @@ public sealed class NuxTScene
                 normal = Vector3.Normalize(Vector3.Cross(hit.Triangle.B - hit.Triangle.A, hit.Triangle.C - hit.Triangle.A));
             else
                 normal = Vector3.Normalize(normal);
-            if (Vector3.Dot(normal, ray.Direction) > 0f)
+            bool backfacing = Vector3.Dot(normal, ray.Direction) > 0f;
+            if (backfacing)
                 normal = -normal;
 
             float metallic = Math.Clamp(material.Metallic, 0f, 1f);
+            float transmission = Math.Clamp(material.Transmission, 0f, 1f) * (1f - metallic);
+            float reflection = Math.Clamp(material.Reflection, 0f, 1f);
+            float ior = Math.Clamp(float.IsFinite(material.Ior) ? material.Ior : 1.45f, 1f, 4f);
             Vector3 albedo = new(surface.X, surface.Y, surface.Z);
             Vector3 emission = material.EmissionIndirectOnly && bounce == 0 ? Vector3.Zero : material.SampleEmission(uv);
             if (material.Unlit)
                 return radiance + throughput * (emission + albedo);
-            Vector3 diffuse = albedo * (1f - metallic);
+            float cosine = Math.Clamp(Vector3.Dot(-ray.Direction, normal), 0f, 1f);
+            float f0 = MathF.Pow((ior - 1f) / (ior + 1f), 2f) * Math.Clamp(material.Specular, 0f, 1f) * 2f;
+            float fresnel = f0 + (1f - f0) * MathF.Pow(1f - cosine, 5f);
+            float specularReflection = reflection > 0f ? float.Lerp(fresnel, 1f, reflection) : 0f;
+            float reflectionProbability = Math.Clamp(metallic + (1f - metallic) * specularReflection, 0f, 1f);
+            Vector3 diffuse = albedo * (1f - metallic) * (1f - transmission) * (1f - specularReflection);
             radiance += throughput * (emission + diffuse *
                 (AmbientLight + EvaluateDirectLighting(hit.Position, normal, ref random)));
             if (bounce == maxBounces)
                 return radiance;
 
             Vector3 nextDirection;
-            if (metallic > 0f && random.NextFloat() < metallic)
+            float branch = transmission > 0f || reflectionProbability > 0f ? random.NextFloat() : 1f;
+            if (transmission > 0f && branch < transmission)
+            {
+                float eta = backfacing ? ior : 1f / ior;
+                Vector3 refractedDirection = Refract(ray.Direction, normal, eta);
+                if (refractedDirection.LengthSquared() < 1e-12f || random.NextFloat() < fresnel)
+                    nextDirection = Vector3.Reflect(ray.Direction, normal);
+                else
+                {
+                    nextDirection = refractedDirection;
+                }
+                if (material.Roughness > 0.001f)
+                    nextDirection = Vector3.Normalize(nextDirection + RandomInUnitSphere(ref random) * material.Roughness * material.Roughness);
+                throughput *= albedo;
+            }
+            else if (branch < transmission + reflectionProbability)
             {
                 nextDirection = Vector3.Reflect(ray.Direction, normal);
                 if (material.Roughness > 0.001f)
                     nextDirection = Vector3.Normalize(nextDirection + RandomInUnitSphere(ref random) * material.Roughness * material.Roughness);
-                throughput *= albedo;
+                if (metallic > 0f)
+                    throughput *= albedo;
             }
             else
             {
@@ -747,7 +777,7 @@ public sealed class NuxTScene
                 throughput /= survival;
             }
 
-            ray = new NuxTRay(hit.Position + normal * RayEpsilon, Vector3.Normalize(nextDirection));
+            ray = new NuxTRay(hit.Position + Vector3.Normalize(nextDirection) * RayEpsilon, Vector3.Normalize(nextDirection));
             bounce++;
         }
         return radiance;
@@ -1012,6 +1042,13 @@ public sealed class NuxTScene
         return Vector3.Normalize(tangent * (radius * MathF.Cos(angle)) +
                                  bitangent * (radius * MathF.Sin(angle)) +
                                  normal * MathF.Sqrt(1f - r1));
+    }
+
+    private static Vector3 Refract(Vector3 direction, Vector3 normal, float eta)
+    {
+        float cosine = -Vector3.Dot(direction, normal);
+        float discriminant = 1f - eta * eta * (1f - cosine * cosine);
+        return discriminant < 0f ? Vector3.Zero : eta * direction + (eta * cosine - MathF.Sqrt(discriminant)) * normal;
     }
 
     private static Vector3 RandomInUnitSphere(ref NuxTRandom random)

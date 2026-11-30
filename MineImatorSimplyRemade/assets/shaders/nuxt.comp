@@ -561,7 +561,8 @@ NodeSurface EvaluateGraphHit(GraphMaterial graph, int materialIndex, int instanc
         cross(vec3(1.0, 0.0, 0.0), facingNormal), vec3(1.0, 0.0, 0.0));
     vec3 bitangent = cross(facingNormal, tangent);
     const float bumpStep = 0.01;
-    NodeSurface result = NodeSurface(vec3(0.0), 1.0, 0.0, vec3(0.0), 0.0, 1.0, 1.45, 0.0, 0.5, 1.0, 0.0);
+    NodeSurface result = NodeSurface(vec3(0.0), 1.0, 0.0, vec3(0.0), 0.0, 1.0, 1.45, 0.0, 0.5, 1.0, 0.0,
+        0.0, vec3(0.0));
     float heights[3] = float[3](0.0, 0.0, 0.0);
     for (int k = 0; k < (bump ? 3 : 1); k++)
     {
@@ -1136,10 +1137,10 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
         vec3 position = origin + direction * distance;
         float metallic = clamp(triangle.Material.x, 0.0, 1.0);
         float roughness = clamp(triangle.Material.y, 0.0, 1.0);
-        float transmission = 0.0;
-#if NUXT_SURFACE_GRAPHS
-        float ior = 1.45;
-#endif
+        float transmission = clamp(triangle.AddRgb.w, 0.0, 1.0) * (1.0 - metallic);
+        float reflection = clamp(triangle.MultiplyHsv.w, 0.0, 1.0);
+        float ior = clamp(triangle.AddHsv.w, 1.0, 4.0);
+        float specular = clamp(triangle.SubtractRgb.w, 0.0, 1.0);
         vec3 albedo = surface.rgb;
         vec3 emission = triangle.Flags.z > 0.5 && bounce == 0 ? vec3(0.0) : SampleEmission(triangle, uv);
 #if NUXT_SURFACE_GRAPHS
@@ -1150,24 +1151,29 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
             metallic = graphSurface.metallic;
             roughness = graphSurface.roughness;
             transmission = graphSurface.transmission * (1.0 - metallic);
+            reflection = graphSurface.reflection;
             ior = graphSurface.ior;
+            specular = graphSurface.specular;
             emission = triangle.Flags.z > 0.5 && bounce == 0 ? vec3(0.0) : GraphEmissionToLinear(graphSurface.emission);
         }
 #endif
+        float cosine = clamp(dot(-direction, normal), 0.0, 1.0);
+        float f0 = pow((ior - 1.0) / (ior + 1.0), 2.0) * specular * 2.0;
+        float fresnel = f0 + (1.0 - f0) * pow(1.0 - cosine, 5.0);
+        float specularReflection = reflection > 0.0 ? mix(fresnel, 1.0, reflection) : 0.0;
+        float reflectionProbability = clamp(metallic + (1.0 - metallic) * specularReflection, 0.0, 1.0);
         if (triangle.Flags.y > 0.5)
             return radiance + throughput * (emission + albedo);
-        radiance += throughput * (emission + albedo * (1.0 - metallic) * (1.0 - transmission) *
+        radiance += throughput * (emission + albedo * (1.0 - metallic) * (1.0 - transmission) * (1.0 - specularReflection) *
             (uAmbient + EvaluateDirectLighting(position, normal)));
         if (bounce == uMaxBounces)
             return radiance;
 
         vec3 nextDirection;
         bool refracted = false;
-#if NUXT_SURFACE_GRAPHS
         if (transmission > 0.0 && RandomFloat() < transmission)
         {
             // Glass: reflect with the Fresnel probability, otherwise refract through the surface.
-            float fresnel = graphFresnelDielectric(dot(-direction, normal), backfacing ? 1.0 / ior : ior);
             vec3 refractedDirection = refract(direction, normal, backfacing ? ior : 1.0 / ior);
             if (dot(refractedDirection, refractedDirection) <= 0.0 || RandomFloat() < fresnel)
                 nextDirection = reflect(direction, normal);
@@ -1181,15 +1187,13 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
                     refracted ? -normal : normal);
             throughput *= albedo;
         }
-        else if (metallic > 0.0 && RandomFloat() < metallic)
-#else
-        if (metallic > 0.0 && RandomFloat() < metallic)
-#endif
+        else if (RandomFloat() < reflectionProbability)
         {
             nextDirection = reflect(direction, normal);
             if (roughness > 0.001)
                 nextDirection = SafeNormalize(nextDirection + RandomInUnitSphere() * roughness * roughness, normal);
-            throughput *= albedo;
+            if (metallic > 0.0)
+                throughput *= albedo;
         }
         else
         {

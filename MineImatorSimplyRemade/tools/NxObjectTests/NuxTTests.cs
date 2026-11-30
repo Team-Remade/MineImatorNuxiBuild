@@ -47,6 +47,40 @@ internal static partial class Program
         NuxTAssert(Vector3.Distance(unlitColor, new Vector3(0.2f, 0.4f, 0.6f)) < 1e-5f,
             "Unlit surfaces must preserve their base color without direct or ambient shading.");
 
+        var reflectiveScene = new NuxTScene(
+        [
+            NuxTTriangleAtZ(0f, new NuxTMaterial(Vector3.One, Vector3.Zero, Roughness: 0f, Reflection: 1f)),
+            NuxTTriangleAtZ(2f, new NuxTMaterial(Vector3.Zero, new Vector3(3f), Unlit: true))
+        ], Vector3.Zero);
+        Vector3 reflectedRadiance = reflectiveScene.TraceRay(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, 1, 17);
+        NuxTAssert(Vector3.Distance(reflectedRadiance, new Vector3(3f)) < 1e-5f,
+            "A fully reflective surface must trace a reflected ray to scene-wide geometry.");
+
+        var refractiveScene = new NuxTScene(
+        [
+            NuxTTriangleAtZ(0f, new NuxTMaterial(Vector3.One, Vector3.Zero, Roughness: 0f,
+                Ior: 1f, Transmission: 1f)),
+            NuxTTriangleAtZ(-2f, new NuxTMaterial(Vector3.Zero, new Vector3(4f), Unlit: true))
+        ], Vector3.Zero);
+        Vector3 refractedRadiance = refractiveScene.TraceRay(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, 1, 19);
+        NuxTAssert(Vector3.Distance(refractedRadiance, new Vector3(4f)) < 1e-5f,
+            "A fully transmissive IOR-1 surface must refract through to the next scene surface.");
+
+        NuxTTriangle totalInternalReflector = NuxTTriangleAtZ(0f,
+            new NuxTMaterial(Vector3.One, Vector3.Zero, Roughness: 0f, Ior: 1.5f, Transmission: 1f));
+        NuxTTriangle reflectedTarget = NuxTTriangleAtZ(-1f,
+            new NuxTMaterial(Vector3.Zero, new Vector3(5f), Unlit: true)) with
+        {
+            A = new Vector3(-0.2f, -2f, -1f),
+            B = new Vector3(3.8f, -2f, -1f),
+            C = new Vector3(1.8f, 2f, -1f)
+        };
+        var totalInternalReflectionScene = new NuxTScene([totalInternalReflector, reflectedTarget], Vector3.Zero);
+        Vector3 totalInternalRadiance = totalInternalReflectionScene.TraceRay(
+            new Vector3(-1.95f, 0f, -1.5f), Vector3.Normalize(new Vector3(1.3f, 0f, 1f)), 1, 23);
+        NuxTAssert(Vector3.Distance(totalInternalRadiance, new Vector3(5f)) < 1e-5f,
+            "Refraction must reflect internally when the incident angle exceeds the IOR critical angle.");
+
         NuxTTriangle[] layeredTriangles = Enumerable.Range(0, 96)
             .Select(index => NuxTTriangleAtZ(index, new NuxTMaterial(Vector3.One, new Vector3(index + 1f))))
             .ToArray();
@@ -1026,6 +1060,77 @@ internal static partial class Program
                 gl.BindTexture(Silk.NET.OpenGL.GLEnum.Texture2D, 0);
                 return pixels;
             }
+        }
+        finally
+        {
+            if (window != null)
+                glfw.DestroyWindow(window);
+            glfw.Terminate();
+        }
+    }
+
+    private static unsafe void RunNuxTOpticsGraphicsTests()
+    {
+        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
+        NuxTAssert(glfw.Init(), "GLFW initialization failed.");
+        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
+        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 4);
+        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
+        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
+        var window = glfw.CreateWindow(8, 8, "NuxT optics regression", null, null);
+        try
+        {
+            NuxTAssert(window != null, "OpenGL 4.3 compute context creation failed.");
+            glfw.MakeContextCurrent(window);
+            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            NuxTAssert(NuxTComputeRenderer.IsSupported(gl), "The optics regression requires OpenGL 4.3 compute support.");
+
+            var camera = new NuxTCamera(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, Vector3.UnitY, 0.1f);
+            var settings = new NuxTSettings(Samples: 1, MaxBounces: 1, ResolutionScale: 1f, Seed: 17);
+            using var renderer = new NuxTComputeRenderer(gl);
+            void CompareGpuAndCpu(NuxTScene scene, string path, NuxTCamera? customCamera = null)
+            {
+                NuxTCamera renderCamera = customCamera ?? camera;
+                NuxTAssert(renderer.Render(scene, renderCamera, 1, 1, settings, completeImmediately: true),
+                    $"GPU {path} scene must render: {renderer.Status}.");
+                byte[] actual = new byte[4];
+                gl.BindTexture(Silk.NET.OpenGL.GLEnum.Texture2D, renderer.OutputTexture);
+                fixed (byte* pointer = actual)
+                    gl.GetTexImage(Silk.NET.OpenGL.GLEnum.Texture2D, 0, Silk.NET.OpenGL.GLEnum.Rgba,
+                        Silk.NET.OpenGL.GLEnum.UnsignedByte, pointer);
+                gl.BindTexture(Silk.NET.OpenGL.GLEnum.Texture2D, 0);
+                byte[] expected = scene.RenderSample(renderCamera, 1, 1, 0, settings.Seed, settings);
+                for (int i = 0; i < actual.Length; i++)
+                    NuxTAssert(Math.Abs(actual[i] - expected[i]) <= 1,
+                        $"GPU {path} output must match CPU pixels (byte {i}: {actual[i]} vs {expected[i]}).");
+            }
+
+            CompareGpuAndCpu(new NuxTScene(
+            [
+                NuxTTriangleAtZ(0f, new NuxTMaterial(Vector3.One, Vector3.Zero, Roughness: 0f, Reflection: 1f)),
+                NuxTTriangleAtZ(2f, new NuxTMaterial(Vector3.Zero, new Vector3(3f), Unlit: true))
+            ], Vector3.Zero), "reflection");
+            CompareGpuAndCpu(new NuxTScene(
+            [
+                NuxTTriangleAtZ(0f, new NuxTMaterial(Vector3.One, Vector3.Zero, Roughness: 0f,
+                    Ior: 1f, Transmission: 1f)),
+                NuxTTriangleAtZ(-2f, new NuxTMaterial(Vector3.Zero, new Vector3(4f), Unlit: true))
+            ], Vector3.Zero), "refraction");
+            NuxTTriangle totalInternalReflector = NuxTTriangleAtZ(0f,
+                new NuxTMaterial(Vector3.One, Vector3.Zero, Roughness: 0f, Ior: 1.5f, Transmission: 1f));
+            NuxTTriangle reflectedTarget = NuxTTriangleAtZ(-1f,
+                new NuxTMaterial(Vector3.Zero, new Vector3(5f), Unlit: true)) with
+            {
+                A = new Vector3(-0.2f, -2f, -1f),
+                B = new Vector3(3.8f, -2f, -1f),
+                C = new Vector3(1.8f, 2f, -1f)
+            };
+            var totalInternalReflectionScene = new NuxTScene([totalInternalReflector, reflectedTarget], Vector3.Zero);
+            var totalInternalCamera = new NuxTCamera(new Vector3(-1.95f, 0f, -1.5f),
+                Vector3.Normalize(new Vector3(1.3f, 0f, 1f)), Vector3.UnitY, 0.1f);
+            CompareGpuAndCpu(totalInternalReflectionScene, "total internal reflection", totalInternalCamera);
+            NuxTAssert(gl.GetError() == Silk.NET.OpenGL.GLEnum.NoError,
+                "NuxT optical compute dispatches must leave OpenGL error-free.");
         }
         finally
         {

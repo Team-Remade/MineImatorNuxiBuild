@@ -36,6 +36,11 @@ uniform float uEmissionEnergy;
 uniform bool  uEmissionIndirectOnly;
 uniform float uMetallic;
 uniform float uRoughness;
+uniform float uReflection;
+uniform float uTransmission;
+uniform float uIor;
+uniform float uSpecular;
+uniform float uRefractionDepth;
 uniform bool  uPbrEnabled;
 uniform float uNormalStrength;
 uniform float uOcclusionStrength;
@@ -139,6 +144,7 @@ layout(location = 3) out vec4 OutlineNormal;
 // Copy of the scene drawn so far, captured before transmissive custom-shader surfaces.
 #ifndef NX_VELDRID_NO_SHADER_GRAPH
 uniform sampler2D uShaderGraphSceneColor;
+uniform mat4 uViewProj;
 #endif
 uniform bool uShaderGraphSceneColorAvailable;
 // Fog volumes: the range pass records near/far surface distances, the march pass uses them with the scene depth.
@@ -874,7 +880,7 @@ void main() {
     float metallic = clamp(uMetallic * surface.b, 0.0, 1.0);
     float occlusion = pbr ? mix(1.0, clamp(surface.r, 0.0, 1.0), clamp(uOcclusionStrength, 0.0, 1.0)) : 1.0;
     vec3 graphEmission = vec3(0.0);
-    float graphTransmission = 0.0, graphIor = 1.45, graphRefractionDepth = 0.0;
+    float graphTransmission = 0.0, graphIor = 1.45, graphRefractionDepth = 0.0, graphReflection = 0.0;
 #ifndef NX_VELDRID_NO_SHADER_GRAPH
     if (custom) {
         vec3 facingNormal = gl_FrontFacing ? vertexNormal : -vertexNormal;
@@ -891,10 +897,21 @@ void main() {
         gDiffuseWeight = 1.0 - graphTransmission;
         graphIor = material.ior;
         graphRefractionDepth = material.refractionDepth;
+        graphReflection = material.reflection;
         if (pbr && (uShaderGraphFlags & GRAPH_BUMP_LINKED) != 0)
             vertexNormal = graphBump(vertexNormal, vFragPos, material.height * material.bumpStrength);
     }
 #endif
+    float opticalTransmission = custom ? graphTransmission : clamp(uTransmission, 0.0, 1.0) * (1.0 - metallic);
+    float opticalIor = custom ? graphIor : clamp(uIor, 1.0, 4.0);
+    float opticalDepth = custom ? graphRefractionDepth : clamp(uRefractionDepth, 0.0, 16.0);
+    float opticalReflection = custom ? graphReflection : clamp(uReflection, 0.0, 1.0);
+    if (!custom) {
+        float dielectricRatio = (opticalIor - 1.0) / (opticalIor + 1.0);
+        gDielectricF0 = (uIor == 1.45 && uSpecular == 0.5) ? 0.04 :
+            clamp(dielectricRatio * dielectricRatio * 2.0 * clamp(uSpecular, 0.0, 1.0), 0.0, 1.0);
+        gDiffuseWeight = 1.0 - opticalTransmission;
+    }
 
     // Modelbench discards only completely transparent fragments. Even very low
     // non-zero alpha must survive so it can write depth for render-depth masks.
@@ -1054,6 +1071,8 @@ void main() {
         }
         directionalLight += scatter;
     }
+    if (!pbr)
+        pointSpecularSum *= 2.0 * clamp(uSpecular, 0.0, 1.0);
     result = pbr ? max(uAmbient, vec3(0.0)) * linearAlbedo * (1.0 - metallic) * occlusion * gDiffuseWeight + directionalLight + pointLightSum
                  : (uAmbient + directionalLight * sssDirectTint + pointLightSum) * baseColor + pointSpecularSum;
     // GI transports outgoing diffuse light, not ambient, fog or post-processing.
@@ -1065,16 +1084,16 @@ void main() {
     }
     }
 #ifndef NX_VELDRID_NO_SHADER_GRAPH
-    if (custom && graphTransmission > 0.0) {
-        // Transmission replaces the diffuse lobe with the refracted, base-colour-tinted scene behind.
+    if (opticalTransmission > 0.0 || opticalReflection > 0.0) {
+        if (!pbr && opticalTransmission > 0.0) result *= 1.0 - opticalTransmission;
         vec3 n = gl_FrontFacing ? vertexNormal : -vertexNormal;
         vec3 v = safeDirection(uCameraPosition - vFragPos, n);
-        float transmitted = graphTransmission *
-            (1.0 - graphFresnelDielectric(dot(v, n), gl_FrontFacing ? graphIor : 1.0 / graphIor));
+        float fresnel = graphFresnelDielectric(dot(v, n), gl_FrontFacing ? opticalIor : 1.0 / opticalIor);
+        float transmitted = opticalTransmission * (1.0 - fresnel);
         if (uShaderGraphSceneColorAvailable) {
-            vec3 direction = refract(-v, n, gl_FrontFacing ? 1.0 / graphIor : graphIor);
+            vec3 direction = refract(-v, n, gl_FrontFacing ? 1.0 / opticalIor : opticalIor);
             if (dot(direction, direction) <= 0.0) direction = reflect(-v, n);
-            vec4 clip = uShaderGraphViewProj * vec4(vFragPos + direction * graphRefractionDepth, 1.0);
+            vec4 clip = (custom ? uShaderGraphViewProj : uViewProj) * vec4(vFragPos + direction * opticalDepth, 1.0);
             vec2 size = vec2(textureSize(uShaderGraphSceneColor, 0));
             vec2 target = clip.w > 1e-6 ? clip.xy / clip.w * 0.5 + 0.5 : gl_FragCoord.xy / size;
             // Rough surfaces blur the backdrop.
@@ -1085,10 +1104,24 @@ void main() {
             behind += texture(uShaderGraphSceneColor, clamp(target + vec2(0.0, radius.y), 0.0, 1.0));
             behind += texture(uShaderGraphSceneColor, clamp(target - vec2(0.0, radius.y), 0.0, 1.0));
             behind /= 6.0;
-            result += (pbr ? toLinear(behind.rgb) : behind.rgb) * baseColor * transmitted;
-            alpha *= 1.0 - transmitted * (1.0 - clamp(behind.a, 0.0, 1.0));
+            if (opticalTransmission > 0.0) {
+                result += (pbr ? toLinear(behind.rgb) : behind.rgb) * baseColor * transmitted;
+                alpha *= 1.0 - transmitted * (1.0 - clamp(behind.a, 0.0, 1.0));
+            }
+            if (opticalReflection > 0.0) {
+                vec3 reflectedDirection = reflect(-v, n);
+                vec4 reflectedClip = (custom ? uShaderGraphViewProj : uViewProj) *
+                    vec4(vFragPos + reflectedDirection * opticalDepth, 1.0);
+                vec2 reflectedUv = reflectedClip.w > 1e-6
+                    ? reflectedClip.xy / reflectedClip.w * 0.5 + 0.5 : gl_FragCoord.xy / size;
+                vec4 reflected = texture(uShaderGraphSceneColor, clamp(reflectedUv, 0.0, 1.0));
+                float reflectionFresnel = mix(gDielectricF0, 1.0, pow(1.0 - clamp(dot(v, n), 0.0, 1.0), 5.0));
+                float reflectionWeight = opticalReflection * reflectionFresnel;
+                vec3 reflectedColor = pbr ? toLinear(reflected.rgb) : reflected.rgb;
+                result = mix(result, reflectedColor, reflectionWeight);
+            }
         } else {
-            alpha *= 1.0 - transmitted;
+            if (opticalTransmission > 0.0) alpha *= 1.0 - transmitted;
         }
     }
 #endif

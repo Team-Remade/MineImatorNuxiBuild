@@ -36,14 +36,29 @@ internal static partial class Program
 
         var obj = new SceneObject();
         obj.SetExplicitMaterialSettings();
+        obj.MaterialSettings.Reflection = 0.65f;
+        obj.MaterialSettings.Ior = 1.33f;
+        obj.MaterialSettings.Transmission = 0.8f;
+        obj.MaterialSettings.Specular = 0.7f;
+        obj.MaterialSettings.RefractionDepth = 2.5f;
         obj.MaterialSettings.CustomShader = graph;
         var snapshot = ProjectSceneSerializer.SerializeObjectForLibrary(obj);
         var (archive, _) = fixture.Roundtrip(obj);
         var loaded = archive.Root.CustomShader!;
         Check(loaded.Enabled && graph.Nodes.SequenceEqual(loaded.Nodes) && graph.Links.SequenceEqual(loaded.Links),
             "Archive keeps graph mode, node parameters, positions and links");
+        Check(archive.Root.Reflection == 0.65f && archive.Root.Ior == 1.33f &&
+              archive.Root.Transmission == 0.8f && archive.Root.Specular == 0.7f &&
+              archive.Root.RefractionDepth == 2.5f,
+            "Archive keeps base material reflection and refraction settings");
         var legacy = JsonSerializer.Deserialize("{}", AppJsonContext.Default.ProjectSceneObjectEntry)!;
-        Check(legacy.CustomShader == null, "Old projects use the standard material");
+        Check(legacy.CustomShader == null && legacy.PrimitivePlaneSubdivisions == 1,
+            "Old projects use the standard material and retain the default plane tessellation");
+        var planeEntry = new ProjectSceneObjectEntry { PrimitivePlaneSubdivisions = 7 };
+        var planeRoundtrip = JsonSerializer.Deserialize(JsonSerializer.Serialize(planeEntry,
+            AppJsonContext.Default.ProjectSceneObjectEntry), AppJsonContext.Default.ProjectSceneObjectEntry)!;
+        Check(planeRoundtrip.PrimitivePlaneSubdivisions == 7,
+            "Project snapshots persist plane subdivisions");
 
         const BindingFlags statics = BindingFlags.Static | BindingFlags.NonPublic;
         var apply = typeof(ProjectSceneSerializer).GetMethod("ApplyEntryToObject", statics)!;
@@ -51,13 +66,36 @@ internal static partial class Program
         var library = (ProjectSceneObjectEntry)libraryClone.Invoke(null, [archive.Root])!;
         var copy = new SceneObject();
         apply.Invoke(null, [copy, library, null]);
+        Check(copy.MaterialSettings.Reflection == 0.65f && copy.MaterialSettings.Ior == 1.33f &&
+              copy.MaterialSettings.Transmission == 0.8f && copy.MaterialSettings.Specular == 0.7f &&
+              copy.MaterialSettings.RefractionDepth == 2.5f,
+            "Library copies preserve base optical properties");
         var duplicate = new SceneObject();
         duplicate.CopyMaterialSettingsFrom(copy);
+        Check(duplicate.MaterialSettings.Reflection == copy.MaterialSettings.Reflection &&
+              duplicate.MaterialSettings.Ior == copy.MaterialSettings.Ior &&
+              duplicate.MaterialSettings.Transmission == copy.MaterialSettings.Transmission &&
+              duplicate.MaterialSettings.Specular == copy.MaterialSettings.Specular &&
+              duplicate.MaterialSettings.RefractionDepth == copy.MaterialSettings.RefractionDepth,
+            "Duplicating a scene object copies base optical properties");
         duplicate.MaterialSettings.CustomShader = loaded with { Enabled = false };
         Check(copy.MaterialSettings.CustomShader?.Enabled == true, "Editing a duplicate does not change the original");
         apply.Invoke(null, [duplicate, snapshot, null]);
         Check(duplicate.MaterialSettings.CustomShader?.Links.SequenceEqual(graph.Links) == true &&
             duplicate.MaterialSettings.CustomShader.Enabled, "Snapshot application restores graph and mode");
+
+        Type fingerprintType = typeof(ProjectSceneSerializer).Assembly.GetType(
+            "MineImatorSimplyRemade.core.project.SceneObjectFingerprint")!;
+        MethodInfo fingerprint = fingerprintType.GetMethod("Compute", BindingFlags.Public | BindingFlags.Static)!;
+        var fingerprintObject = new SceneObject { SpawnCategory = "Primitives", ObjectType = "Plane" };
+        fingerprintObject.SetExplicitMaterialSettings();
+        ulong fingerprintBefore = (ulong)fingerprint.Invoke(null, [new[] { fingerprintObject }])!;
+        fingerprintObject.MaterialSettings.Reflection = 0.5f;
+        ulong opticalFingerprint = (ulong)fingerprint.Invoke(null, [new[] { fingerprintObject }])!;
+        fingerprintObject.PrimitivePlaneSubdivisions = 4;
+        ulong subdivisionsFingerprint = (ulong)fingerprint.Invoke(null, [new[] { fingerprintObject }])!;
+        Check(fingerprintBefore != opticalFingerprint && opticalFingerprint != subdivisionsFingerprint,
+            "Snapshot fingerprints include optical properties and plane subdivisions");
 
         // Socket values, dropdowns, toggles and multi-output links survive saving.
         var time = ShaderGraph.CreateNode(2, ShaderNodeKind.Time, 0, 0);
@@ -82,8 +120,40 @@ internal static partial class Program
             "Archive keeps the Principled IOR value");
         Check(rich.Program.Transmissive && rich.Program.Translucent, "Transmission routes the surface through refraction");
         Check((rich with { Links = [] }).Program.Transmissive, "Unlinked transmission value still transmits");
+        Check(WithOutput(rich, "Reflection", 0.6f).Program.Reflective,
+            "A non-zero graph reflection output captures and shades the scene backdrop");
+        Check(ShaderGraph.OutputInput("Reflection") == 12 && ShaderGraph.OutputInput("Displacement") == 13,
+            "Reflection and displacement append after the legacy output sockets");
+        var displacedGraph = new ShaderGraph
+        {
+            Enabled = true,
+            Nodes = [ShaderGraph.CreateNode(1, ShaderNodeKind.Output, 0, 0),
+                ShaderGraph.CreateNode(2, ShaderNodeKind.UV, 0, 0)],
+            Links = [new(2, 1, ShaderGraph.OutputInput("Displacement"))]
+        };
+        Check(displacedGraph.ValidationError == null && displacedGraph.Program.Displaced &&
+              (displacedGraph.Program.Flags & ShaderGraphProgram.DisplacementLinked) != 0,
+            "Linked displacement is marked for vertex-stage geometry evaluation");
         var opaque = new ShaderGraph { Enabled = true, Nodes = [ShaderGraph.CreateNode(1, ShaderNodeKind.Output, 0, 0)] };
         Check(!opaque.Program.Translucent, "Default Principled output is opaque");
+        var displacedValue = WithOutput(opaque, "Displacement", 0.25f, -0.5f, 0.75f);
+        Check(displacedValue.Program.Displaced, "Non-zero unlinked displacement values are enabled");
+
+        var defaultPlane = PlaneMesh.CreateGeometry(2f, 4f, PlaneOrientation.XY, 1);
+        var xyGrid = PlaneMesh.CreateGeometry(2f, 4f, PlaneOrientation.XY, 3);
+        var xzGrid = PlaneMesh.CreateGeometry(2f, 4f, PlaneOrientation.XZ, 3);
+        Check(defaultPlane.Vertices.Length == 4 && defaultPlane.Indices.Length == 6 &&
+              xyGrid.Vertices.Length == 16 && xyGrid.Normals.Length == 16 && xyGrid.Indices.Length == 54 &&
+              xyGrid.Vertices[0] == new vec3(1f, 2f, 0f) && xyGrid.TexCoords[0] == new vec2(1f, 1f),
+            "Plane subdivisions create bounded grids while preserving the original default corners and UV orientation");
+        vec3 xyEdgeA = xyGrid.Vertices[(int)xyGrid.Indices[1]] - xyGrid.Vertices[(int)xyGrid.Indices[0]];
+        vec3 xyEdgeB = xyGrid.Vertices[(int)xyGrid.Indices[2]] - xyGrid.Vertices[(int)xyGrid.Indices[0]];
+        vec3 xzEdgeA = xzGrid.Vertices[(int)xzGrid.Indices[1]] - xzGrid.Vertices[(int)xzGrid.Indices[0]];
+        vec3 xzEdgeB = xzGrid.Vertices[(int)xzGrid.Indices[2]] - xzGrid.Vertices[(int)xzGrid.Indices[0]];
+        Check(xyEdgeA.x * xyEdgeB.y - xyEdgeA.y * xyEdgeB.x > 0f &&
+              xzEdgeA.z * xzEdgeB.x - xzEdgeA.x * xzEdgeB.z > 0f &&
+              PlaneMesh.CreateGeometry(2f, 2f, PlaneOrientation.XY, 1000).Vertices.Length == 66049,
+            "XY/XZ plane grids retain front-face winding and clamp subdivisions to prevent runaway allocation");
         Check((rich with { Links = rich.Links.Add(new ShaderLink(2, 1, ShaderGraph.OutputInput("Alpha"), 2)) }).ValidationError != null,
             "Reject links from output sockets a node does not have");
 
@@ -327,6 +397,14 @@ internal static partial class Program
 
     private static unsafe void ShaderGraphGraphics(string? contactSheet)
     {
+        Assembly shaderAssembly = typeof(ShaderGraph).Assembly;
+        string? vertexResource = shaderAssembly.GetManifestResourceNames()
+            .SingleOrDefault(name => name.EndsWith("assets.shaders.simple.vert", StringComparison.Ordinal));
+        Check(vertexResource != null, "The application embeds its simple vertex shader");
+        using (var stream = shaderAssembly.GetManifestResourceStream(vertexResource!)!)
+        using (var reader = new StreamReader(stream))
+            Check(reader.ReadToEnd().Contains("evaluateShaderGraphDisplacement(aPos", StringComparison.Ordinal),
+                "The application embeds the graph-displacement vertex shader source");
         using var glfw = Glfw.GetApi();
         Check(glfw.Init(), "GLFW initialization");
         glfw.WindowHint(WindowHintBool.Visible, false);
@@ -521,6 +599,27 @@ internal static partial class Program
             viewport.SceneObjects.Insert(0, backdrop);
             try
             {
+                var displacementGraph = WithOutput(plain, "Displacement", 2.5f, 0f, 0f);
+                byte[] undisplacedPixels = Render(null);
+                byte[] displacedPixels = Render(displacementGraph);
+                var vertexShader = (MineImatorSimplyRemade.core.mdl.Shader)typeof(MineImatorSimplyRemade.core.mdl.Mesh)
+                    .GetField("_shader", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(sphere)!;
+                int graphFlagsLocation = gl.GetUniformLocation(vertexShader.ShaderProgram, "uShaderGraphFlags");
+                gl.GetUniform(vertexShader.ShaderProgram, graphFlagsLocation, out int graphFlags);
+                Check(graphFlags == displacementGraph.Program.Flags,
+                    $"Vertex shader receives graph displacement flags ({graphFlags})");
+                int graphEnabledLocation = gl.GetUniformLocation(vertexShader.ShaderProgram, "uShaderGraphEnabled");
+                gl.GetUniform(vertexShader.ShaderProgram, graphEnabledLocation, out int graphEnabled);
+                Check(graphEnabled == 1, $"Vertex shader graph execution is enabled ({graphEnabled})");
+                int displacedPixelsChanged = Differing(displacedPixels, undisplacedPixels, 40);
+                Check(displacementGraph.Program.Displaced && displacementGraph.ValidationError == null &&
+                      displacedPixelsChanged > interior.Length / 8,
+                    $"Displacement output changes the rendered geometry ({displacedPixelsChanged} changed pixels)");
+                Check(displacedPixels.SequenceEqual(Render(displacementGraph)),
+                    "Graph-driven displacement is reproducible between renders");
+                Check(undisplacedPixels.SequenceEqual(Render(displacementGraph with { Enabled = false })),
+                    "Disabling graph displacement restores the original geometry");
+
                 var clear = WithOutput(WithOutput(WithOutput(WithOutput(WithOutput(plain, "Transmission", 1), "IOR", 1),
                     "Specular", 0), "Roughness", 0.045f), "Base Color", 1);
                 viewport.SceneObjects.Remove(obj);
@@ -538,6 +637,32 @@ internal static partial class Program
                     interior.Length * 3 / 4, "Base Color tints transmitted light");
                 byte[] solid = Render(WithOutput(clear, "Transmission", 0));
                 Check(Differing(solid, passThrough, 40) > interior.Length / 2, "Transmission 0 restores an opaque surface");
+                byte[] graphReflective = Render(WithOutput(WithOutput(clear, "Transmission", 0), "Reflection", 1));
+                Check(Differing(graphReflective, solid, 40) > interior.Length / 10,
+                    "Graph reflection samples the scene backdrop and changes pixels");
+
+                obj.MaterialSettings.CustomShader = null;
+                obj.MaterialSettings.Reflection = 0f;
+                obj.MaterialSettings.Transmission = 0f;
+                obj.ApplyMaterialSettingsToMeshes();
+                byte[] standard = Render(null);
+                obj.MaterialSettings.Reflection = 1f;
+                obj.ApplyMaterialSettingsToMeshes();
+                byte[] standardReflective = Render(null);
+                Check(Differing(standardReflective, standard, 40) > interior.Length / 10,
+                    "Base-material reflection samples the scene backdrop");
+                obj.MaterialSettings.Reflection = 0f;
+                obj.MaterialSettings.Transmission = 1f;
+                obj.MaterialSettings.Ior = 1f;
+                obj.MaterialSettings.Specular = 0f;
+                obj.ApplyMaterialSettingsToMeshes();
+                byte[] standardRefractive = Render(null);
+                Check(Differing(standardRefractive, standard, 40) > interior.Length / 10,
+                    "Base-material transmission refracts the scene backdrop");
+                obj.MaterialSettings.Transmission = 0f;
+                obj.MaterialSettings.Ior = 1.45f;
+                obj.MaterialSettings.Specular = 0.5f;
+                obj.ApplyMaterialSettingsToMeshes();
             }
             finally
             {

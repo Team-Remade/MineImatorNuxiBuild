@@ -6,7 +6,9 @@
 uniform int uShaderGraphEnabled, uShaderGraphCount, uShaderGraphOutputStart, uShaderGraphFlags;
 uniform sampler2D uShaderGraphData;
 uniform float uShaderGraphFrame;
+#ifndef GRAPH_VERTEX
 uniform mat4 uModel;
+#endif
 uniform mat4 uShaderGraphView, uShaderGraphViewProj;
 uniform vec3 uShaderGraphBoundsMin, uShaderGraphBoundsSize;
 #else
@@ -30,6 +32,7 @@ float uAlpha = 1.0;
 #define GRAPH_PI 3.14159265359
 #define GRAPH_BUMP_LINKED 1
 #define GRAPH_VOLUME 2
+#define GRAPH_DISPLACEMENT_LINKED 4
 #define GRAPH_PATH_SAMPLES 64
 // Extinction per block of a fully dense (100%) fog volume with Scattering plus Absorption of 1.
 #define GRAPH_VOLUME_DENSITY 4.0
@@ -46,6 +49,8 @@ struct NodeSurface {
     float specular;
     float bumpStrength;
     float refractionDepth;
+    float reflection;
+    vec3 displacement;
 };
 
 vec3 gGraphRegs[GRAPH_REGISTERS];
@@ -132,6 +137,25 @@ vec3 graphPath(int slot, vec3 world, float radius, float falloff, float start, f
     }
     float visibility = falloff > 0.0 ? 1.0 - smoothstep(radius, radius + falloff, best) : (best <= radius ? 1.0 : 0.0);
     return vec3(visibility, min(best, 65536.0), bestProgress);
+}
+#elif defined(GRAPH_VERTEX)
+vec3 graphViewSpace(vec3 world) { return (uShaderGraphView * vec4(world, 1.0)).xyz; }
+
+vec3 graphWindow(vec3 world) {
+    vec4 clip = uShaderGraphViewProj * vec4(world, 1.0);
+    return vec3(clip.xy / max(abs(clip.w), 1e-6) * sign(clip.w) * 0.5 + 0.5, 0.0);
+}
+
+vec4 graphImage(vec2 coordinate, int mode) {
+    bool outside = any(lessThan(coordinate, vec2(0.0))) || any(greaterThan(coordinate, vec2(1.0)));
+    coordinate = mode == 0 ? fract(coordinate) : clamp(coordinate, vec2(0.0), vec2(1.0));
+    vec4 texel = uUseTexture ? textureLod(uTexture, coordinate, 0.0) : vec4(1.0, 0.0, 1.0, 1.0);
+    if (mode == 2 && outside) texel = vec4(0.0);
+    return texel;
+}
+
+vec3 graphPath(int slot, vec3 world, float radius, float falloff, float start, float end) {
+    return vec3(1.0, 0.0, 0.0);
 }
 #else
 vec3 graphViewSpace(vec3 world) { return (uShaderGraphView * vec4(world, 1.0)).xyz; }
@@ -786,7 +810,9 @@ NodeSurface readShaderGraphSurface() {
         clamp(graphInput(o + 7).x, 0.0, 1.0),
         clamp(graphInput(o + 8).x, 0.0, 1.0),
         graphInput(o + 10).x,
-        max(graphInput(o + 11).x, 0.0));
+        max(graphInput(o + 11).x, 0.0),
+        clamp(graphInput(o + 12).x, 0.0, 1.0),
+        clamp(graphInput(o + 13), vec3(-65536.0), vec3(65536.0)));
 }
 
 // A Fog Volume Output: a participating medium instead of a surface.
@@ -831,14 +857,14 @@ NodeVolume readShaderGraphVolume() {
     return v;
 }
 
-#ifndef GRAPH_COMPUTE
+#if !defined(GRAPH_COMPUTE) && !defined(GRAPH_VERTEX)
 // Fallback for draws that cannot march (simple.frag marches fog volumes when the viewport supplies the range and
 // scene depth inputs): a fog volume draws as a translucent shell. Opacity assumes half a block of medium.
 NodeSurface graphVolumePreview(NodeVolume v) {
     float optical = v.density * (v.scattering + v.absorption) * GRAPH_VOLUME_DENSITY * 0.5;
     float alpha = (1.0 - exp(-optical)) * v.pathVisibility;
     vec3 emission = clamp(v.emission * v.emissionStrength * v.density, 0.0, 1024.0);
-    return NodeSurface(v.color, 1.0, 0.0, emission, 0.0, alpha, 1.0, 0.0, 0.0, 0.0, 0.0);
+    return NodeSurface(v.color, 1.0, 0.0, emission, 0.0, alpha, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, vec3(0.0));
 }
 
 NodeSurface evaluateShaderGraph(vec3 position, vec2 uv, vec3 world, vec3 normal, vec3 incoming,
@@ -856,6 +882,11 @@ vec3 graphBump(vec3 normal, vec3 position, float height) {
     vec3 gradient = (dFdx(height) * u + dFdy(height) * v) * sign(determinant);
     vec3 bumped = abs(determinant) * normal - 0.025 * gradient;
     return dot(bumped, bumped) > 1e-20 ? normalize(bumped) : normal;
+}
+#elif defined(GRAPH_VERTEX)
+vec3 evaluateShaderGraphDisplacement(vec3 position, vec2 uv, vec3 world, vec3 normal, float time) {
+    runShaderGraph(position, uv, world, normal, normal, false, time);
+    return clamp(graphInput(uShaderGraphOutputStart + 13), vec3(-65536.0), vec3(65536.0));
 }
 
 #endif

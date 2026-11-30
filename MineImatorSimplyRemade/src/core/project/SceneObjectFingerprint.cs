@@ -272,13 +272,16 @@ internal static class SceneObjectFingerprint
         if (obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane")
         {
             var orientation = PlaneOrientation.XY;
+            int subdivisions = Math.Clamp(obj.PrimitivePlaneSubdivisions, 1, 256);
             for (int i = 0; i < obj.Visuals.Count; i++)
             {
                 if (obj.Visuals[i] is not PlaneMesh plane) continue;
                 orientation = plane.Orientation;
+                subdivisions = plane.Subdivisions;
                 break;
             }
             hash.Add(orientation);
+            hash.Add(subdivisions);
             hash.Add(obj.PrimitivePlaneFaceCamera);
         }
         if (obj.SpawnCategory == "Primitives" && obj.ObjectType == "Cube")
@@ -377,6 +380,11 @@ internal static class SceneObjectFingerprint
             hash.Add(material.Metallic);
             hash.Add(material.Roughness);
             hash.Add(material.PbrEnabled);
+            hash.Add(material.Reflection);
+            hash.Add(material.Ior);
+            hash.Add(material.Transmission);
+            hash.Add(material.Specular);
+            hash.Add(material.RefractionDepth);
             hash.Add(material.NormalStrength);
             hash.Add(material.OcclusionStrength);
             hash.Add(material.HeightScale);

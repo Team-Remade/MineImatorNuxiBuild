@@ -528,6 +528,7 @@ public class ProjectSceneObjectEntry
 
     // Primitive plane orientation. Only used for Primitives/Plane objects.
     public PlaneOrientation PrimitivePlaneOrientation { get; set; } = PlaneOrientation.XY;
+    public int PrimitivePlaneSubdivisions { get; set; } = 1;
 
     // Primitive plane billboard option. Only used for Primitives/Plane objects.
     public bool PrimitivePlaneFaceCamera { get; set; } = false;
@@ -637,6 +638,11 @@ public class ProjectSceneObjectEntry
     public float Metallic { get; set; } = 0f;
     public float Roughness { get; set; } = 0.5f;
     public bool PbrEnabled { get; set; } = false;
+    public float Reflection { get; set; } = 0f;
+    public float Ior { get; set; } = 1.45f;
+    public float Transmission { get; set; } = 0f;
+    public float Specular { get; set; } = 0.5f;
+    public float RefractionDepth { get; set; } = 0.2f;
     public float NormalStrength { get; set; } = 1f;
     public float OcclusionStrength { get; set; } = 1f;
     public float HeightScale { get; set; } = 0f;

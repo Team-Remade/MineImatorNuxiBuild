@@ -40,6 +40,15 @@ uniform bool  uBendInvert;
 uniform bool  uBendSharp;
 uniform bool  uBendPlane;
 uniform bool  uBendExtrudedPlane;
+uniform sampler2D uTexture;
+uniform bool uUseTexture;
+uniform vec3 uAlbedo;
+uniform float uAlpha;
+
+#ifndef NX_VELDRID_NO_SHADER_GRAPH
+#define GRAPH_VERTEX
+#include "shader_graph.glsl"
+#endif
 
 layout(std140) uniform SceneData {
     mat4  uLightSpaceMatrix;
@@ -146,6 +155,30 @@ void main() {
     vec3 bentPosition = aPos;
     vec3 bentNormal = aNormal;
     applyBend(bentPosition, bentNormal);
+    vec2 baseUv = vec2(aTexCoord.x, aTexCoord.y * uTexScaleV + uTexOffset.y);
+    vec2 transformedUv = applyUvTransform(baseUv);
+#ifndef NX_VELDRID_NO_SHADER_GRAPH
+    if (uShaderGraphEnabled != 0 && (uShaderGraphFlags & GRAPH_DISPLACEMENT_LINKED) != 0) {
+        vec3 world = (modelMat * vec4(bentPosition, 1.0)).xyz;
+        vec3 displacement = evaluateShaderGraphDisplacement(aPos, transformedUv, world,
+            normalize(bentNormal), uShaderGraphFrame);
+        const float epsilon = 0.001;
+        mat3 modelLinear = mat3(modelMat);
+        vec3 dx = vec3(1.0, 0.0, 0.0) +
+            (evaluateShaderGraphDisplacement(aPos + vec3(epsilon, 0.0, 0.0), transformedUv,
+                world + modelLinear[0] * epsilon, bentNormal, uShaderGraphFrame) - displacement) / epsilon;
+        vec3 dy = vec3(0.0, 1.0, 0.0) +
+            (evaluateShaderGraphDisplacement(aPos + vec3(0.0, epsilon, 0.0), transformedUv,
+                world + modelLinear[1] * epsilon, bentNormal, uShaderGraphFrame) - displacement) / epsilon;
+        vec3 dz = vec3(0.0, 0.0, 1.0) +
+            (evaluateShaderGraphDisplacement(aPos + vec3(0.0, 0.0, epsilon), transformedUv,
+                world + modelLinear[2] * epsilon, bentNormal, uShaderGraphFrame) - displacement) / epsilon;
+        mat3 deformation = mat3(dx, dy, dz);
+        if (abs(determinant(deformation)) > 1e-6)
+            bentNormal = normalize(transpose(inverse(deformation)) * bentNormal);
+        bentPosition += displacement;
+    }
+#endif
     vec4 pos;
     vec3 normal;
 
@@ -168,8 +201,7 @@ void main() {
     vec4 worldPos   = modelMat * pos;
     vFragPos        = worldPos.xyz;
     vNormal         = normalize(mat3(transpose(inverse(modelMat))) * normal);
-    vec2 baseUv     = vec2(aTexCoord.x, aTexCoord.y * uTexScaleV + uTexOffset.y);
-    vTexCoord       = applyUvTransform(baseUv);
+    vTexCoord       = transformedUv;
     vShadowCoord    = uLightSpaceMatrix * worldPos;
     gl_Position     = uUseInstancing ? uViewProj * worldPos : uMVP * pos;
 }

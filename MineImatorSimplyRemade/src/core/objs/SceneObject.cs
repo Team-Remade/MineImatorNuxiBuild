@@ -50,6 +50,11 @@ public class MaterialSettings
     public float Metallic = 0f;
     public float Roughness = 0.5f;
     public bool PbrEnabled = false;
+    public float Reflection = 0f;
+    public float Ior = 1.45f;
+    public float Transmission = 0f;
+    public float Specular = 0.5f;
+    public float RefractionDepth = 0.2f;
     public float NormalStrength = 1f;
     public float OcclusionStrength = 1f;
     public float HeightScale = 0f;
@@ -118,6 +123,11 @@ public class MaterialSettings
             Metallic = this.Metallic,
             Roughness = this.Roughness,
             PbrEnabled = this.PbrEnabled,
+            Reflection = this.Reflection,
+            Ior = this.Ior,
+            Transmission = this.Transmission,
+            Specular = this.Specular,
+            RefractionDepth = this.RefractionDepth,
             NormalStrength = this.NormalStrength,
             OcclusionStrength = this.OcclusionStrength,
             HeightScale = this.HeightScale,
@@ -323,6 +333,8 @@ public class SceneObject
     /// true = use a 3x2 cubemap unwrap layout.
     /// </summary>
     public bool PrimitiveCubeMapped = false;
+
+    public int PrimitivePlaneSubdivisions = 1;
 
     public bool PrimitiveSphereSmooth = true;
     public int PrimitiveSphereSegments = 32;
@@ -899,6 +911,11 @@ public class SceneObject
             if (surface)
             {
                 resolved.PbrEnabled |= parent.PbrEnabled;
+                resolved.Reflection = 1f - (1f - resolved.Reflection) * (1f - parent.Reflection);
+                resolved.Ior = parent.Ior != 1.45f ? parent.Ior : resolved.Ior;
+                resolved.Transmission = 1f - (1f - resolved.Transmission) * (1f - parent.Transmission);
+                resolved.Specular = parent.Specular != 0.5f ? parent.Specular : resolved.Specular;
+                resolved.RefractionDepth = Math.Max(resolved.RefractionDepth, parent.RefractionDepth);
                 resolved.NormalStrength *= parent.NormalStrength;
                 resolved.OcclusionStrength *= parent.OcclusionStrength;
                 resolved.HeightScale = Math.Max(resolved.HeightScale, parent.HeightScale);
@@ -1171,6 +1188,11 @@ public class SceneObject
                 material.Metallic = settings.Metallic;
                 material.Roughness = settings.Roughness;
                 material.PbrEnabled = settings.PbrEnabled;
+                material.Reflection = settings.Reflection;
+                material.Ior = settings.Ior;
+                material.Transmission = settings.Transmission;
+                material.Specular = settings.Specular;
+                material.RefractionDepth = settings.RefractionDepth;
                 material.NormalStrength = settings.NormalStrength;
                 material.OcclusionStrength = settings.OcclusionStrength;
                 material.HeightScale = settings.HeightScale;

@@ -409,6 +409,9 @@ public static class ProjectSceneSerializer
             PrimitivePlaneOrientation = obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane"
                 ? obj.Visuals.OfType<PlaneMesh>().FirstOrDefault()?.Orientation ?? PlaneOrientation.XY
                 : PlaneOrientation.XY,
+            PrimitivePlaneSubdivisions = obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane"
+                ? obj.Visuals.OfType<PlaneMesh>().FirstOrDefault()?.Subdivisions ?? Math.Clamp(obj.PrimitivePlaneSubdivisions, 1, 256)
+                : 1,
             PrimitivePlaneFaceCamera = obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane"
                 ? obj.PrimitivePlaneFaceCamera
                 : false,
@@ -452,6 +455,11 @@ public static class ProjectSceneSerializer
             entry.Metallic = obj.MaterialSettings.Metallic;
             entry.Roughness = obj.MaterialSettings.Roughness;
             entry.PbrEnabled = obj.MaterialSettings.PbrEnabled;
+            entry.Reflection = obj.MaterialSettings.Reflection;
+            entry.Ior = obj.MaterialSettings.Ior;
+            entry.Transmission = obj.MaterialSettings.Transmission;
+            entry.Specular = obj.MaterialSettings.Specular;
+            entry.RefractionDepth = obj.MaterialSettings.RefractionDepth;
             entry.NormalStrength = obj.MaterialSettings.NormalStrength;
             entry.OcclusionStrength = obj.MaterialSettings.OcclusionStrength;
             entry.HeightScale = obj.MaterialSettings.HeightScale;
@@ -1142,9 +1150,13 @@ public static class ProjectSceneSerializer
 
         if (obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane")
         {
+            obj.PrimitivePlaneSubdivisions = Math.Clamp(entry.PrimitivePlaneSubdivisions, 1, 256);
             var planeMesh = obj.Visuals.OfType<PlaneMesh>().FirstOrDefault();
             if (planeMesh != null)
+            {
                 planeMesh.SetOrientation(entry.PrimitivePlaneOrientation);
+                planeMesh.SetSubdivisions(obj.PrimitivePlaneSubdivisions);
+            }
             obj.PrimitivePlaneFaceCamera = entry.PrimitivePlaneFaceCamera;
         }
 
@@ -1231,6 +1243,11 @@ public static class ProjectSceneSerializer
             material.Metallic = entry.Metallic;
             material.Roughness = entry.Roughness;
             material.PbrEnabled = entry.PbrEnabled;
+            material.Reflection = float.IsFinite(entry.Reflection) ? Math.Clamp(entry.Reflection, 0f, 1f) : 0f;
+            material.Ior = float.IsFinite(entry.Ior) ? Math.Clamp(entry.Ior, 1f, 4f) : 1.45f;
+            material.Transmission = float.IsFinite(entry.Transmission) ? Math.Clamp(entry.Transmission, 0f, 1f) : 0f;
+            material.Specular = float.IsFinite(entry.Specular) ? Math.Clamp(entry.Specular, 0f, 1f) : 0.5f;
+            material.RefractionDepth = float.IsFinite(entry.RefractionDepth) ? Math.Clamp(entry.RefractionDepth, 0f, 16f) : 0.2f;
             material.NormalStrength = Math.Clamp(entry.NormalStrength, 0f, 2f);
             material.OcclusionStrength = Math.Clamp(entry.OcclusionStrength, 0f, 1f);
             material.HeightScale = Math.Clamp(entry.HeightScale, 0f, 0.1f);

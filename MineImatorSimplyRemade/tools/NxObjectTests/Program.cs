@@ -88,6 +88,20 @@ internal static partial class Program
                 return 1;
             }
         }
+        if (args.Contains("--nuxt-optics-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                RunNuxTOpticsGraphicsTests();
+                Console.WriteLine("PASS NuxT GPU reflection and refraction match the CPU scene reference");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
         int perfProject = Array.IndexOf(args, "--perf-project");
         if (perfProject >= 0)
         {

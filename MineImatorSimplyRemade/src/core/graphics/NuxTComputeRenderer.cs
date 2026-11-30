@@ -632,11 +632,11 @@ public sealed class NuxTComputeRenderer : IDisposable
                 material.MirrorU ? 1f : 0f, material.MirrorV ? 1f : 0f),
             5 => new Vector4(material.AlphaClip ? 1f : 0f, material.Unlit ? 1f : 0f,
                 material.EmissionIndirectOnly ? 1f : 0f, material.HasColorAdjustments ? 1f : 0f),
-            6 => new Vector4(material.MultiplyHsv, 0f),
-            7 => new Vector4(material.AddRgb, 0f),
-            8 => new Vector4(material.AddHsv, 0f),
-            9 => new Vector4(material.SubtractRgb, 0f),
-            _ => new Vector4(material.SubtractHsv, 0f)
+            6 => new Vector4(material.MultiplyHsv, material.Reflection),
+            7 => new Vector4(material.AddRgb, material.Transmission),
+            8 => new Vector4(material.AddHsv, material.Ior),
+            9 => new Vector4(material.SubtractRgb, material.Specular),
+            _ => new Vector4(material.SubtractHsv, material.RefractionDepth)
         };
     }
 

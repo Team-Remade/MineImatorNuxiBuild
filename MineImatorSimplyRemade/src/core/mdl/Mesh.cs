@@ -248,7 +248,7 @@ public partial class Mesh : IDisposable
     /// </summary>
     public bool IsTranslucent = false;
 
-    internal bool RequiresTranslucentPass => (IsTranslucent || ShaderGraphTranslucent) &&
+    internal bool RequiresTranslucentPass => (IsTranslucent || ShaderGraphTranslucent || DefaultMaterial.Transmission > 0f) &&
         AlphaMode is not (MaterialAlphaMode.Clip or MaterialAlphaMode.Hashed);
 
     internal (bool ignoresDepth, bool translucent, float depth, float distance, int index) GetRenderSortKey(
@@ -598,6 +598,36 @@ public partial class Mesh : IDisposable
     {
         get => DefaultMaterial.Roughness;
         set => DefaultMaterial.Roughness = Math.Clamp(value, 0f, 1f);
+    }
+
+    public float Reflection
+    {
+        get => DefaultMaterial.Reflection;
+        set => DefaultMaterial.Reflection = float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0f;
+    }
+
+    public float Ior
+    {
+        get => DefaultMaterial.Ior;
+        set => DefaultMaterial.Ior = Math.Clamp(float.IsFinite(value) ? value : 1.45f, 1f, 4f);
+    }
+
+    public float Transmission
+    {
+        get => DefaultMaterial.Transmission;
+        set => DefaultMaterial.Transmission = float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0f;
+    }
+
+    public float Specular
+    {
+        get => DefaultMaterial.Specular;
+        set => DefaultMaterial.Specular = float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0.5f;
+    }
+
+    public float RefractionDepth
+    {
+        get => DefaultMaterial.RefractionDepth;
+        set => DefaultMaterial.RefractionDepth = Math.Clamp(float.IsFinite(value) ? value : 0.2f, 0f, 16f);
     }
 
     public float NormalStrength
@@ -1001,6 +1031,11 @@ public partial class Mesh : IDisposable
         dstMat.Metallic                 = srcMat.Metallic;
         dstMat.Roughness                = srcMat.Roughness;
         dstMat.PbrEnabled               = srcMat.PbrEnabled;
+        dstMat.Reflection               = srcMat.Reflection;
+        dstMat.Ior                      = srcMat.Ior;
+        dstMat.Transmission             = srcMat.Transmission;
+        dstMat.Specular                 = srcMat.Specular;
+        dstMat.RefractionDepth          = srcMat.RefractionDepth;
         dstMat.SurfaceTexture           = srcMat.SurfaceTexture;
         dstMat.NormalStrength           = srcMat.NormalStrength;
         dstMat.OcclusionStrength        = srcMat.OcclusionStrength;
@@ -1521,6 +1556,10 @@ public partial class Mesh : IDisposable
     internal bool UsesShaderGraphTransmission =>
         CustomShader is { Enabled: true } graph && graph.Program is { Error: null, Transmissive: true };
 
+    internal bool UsesScreenSpaceOptics => UsesShaderGraphTransmission || DefaultMaterial.Reflection > 0f ||
+        DefaultMaterial.Transmission > 0f || CustomShader is { Enabled: true } graph &&
+        graph.Program is { Error: null } program && (program.Reflective || program.Volume);
+
     private bool ShaderGraphTranslucent =>
         CustomShader is { Enabled: true } graph && graph.Program is { Error: null, Translucent: true };
 
@@ -1540,12 +1579,6 @@ public partial class Mesh : IDisposable
             _graphTextureProgram = graph;
         }
         SetUniformInt("uShaderGraphData", ShaderGraphDataUnit);
-        bool sceneColor = ShaderGraphSceneColorTexture != 0 && (graph.Transmissive || graph.Volume);
-        _gl.ActiveTexture(GLEnum.Texture0 + ShaderGraphSceneColorUnit);
-        _gl.BindTexture(GLEnum.Texture2D, sceneColor ? ShaderGraphSceneColorTexture : 0);
-        _gl.ActiveTexture(GLEnum.Texture0);
-        SetUniformInt("uShaderGraphSceneColor", ShaderGraphSceneColorUnit);
-        SetUniformBool("uShaderGraphSceneColorAvailable", sceneColor);
         bool fogInputs = graph.Volume && FogVolumeDraw;
         SetUniformBool("uFogVolumeRangePass", fogInputs && FogVolumeRangePass);
         SetUniformBool("uFogVolumeMarch", fogInputs && !FogVolumeRangePass);
@@ -1571,6 +1604,16 @@ public partial class Mesh : IDisposable
         SetUniformMat4("uShaderGraphViewProj", proj * view);
         SetUniformVec3("uShaderGraphBoundsMin", BoundsMin);
         SetUniformVec3("uShaderGraphBoundsSize", BoundsMax - BoundsMin);
+    }
+
+    private void ApplyShaderGraphSceneColor()
+    {
+        bool available = ShaderGraphSceneColorTexture != 0 && UsesScreenSpaceOptics;
+        _gl.ActiveTexture(GLEnum.Texture0 + ShaderGraphSceneColorUnit);
+        _gl.BindTexture(GLEnum.Texture2D, available ? ShaderGraphSceneColorTexture : 0);
+        _gl.ActiveTexture(GLEnum.Texture0);
+        SetUniformInt("uShaderGraphSceneColor", ShaderGraphSceneColorUnit);
+        SetUniformBool("uShaderGraphSceneColorAvailable", available);
     }
 
     // ── Rendering ─────────────────────────────────────────────────────────────
@@ -1609,8 +1652,10 @@ public partial class Mesh : IDisposable
         var graph = CustomShader is { Enabled: true } custom ? custom.Program : null;
         bool useGraph = graph is { Error: null };
         SetUniformInt("uShaderGraphEnabled", useGraph ? 1 : 0);
+        SetUniformInt("uShaderGraphFlags", useGraph && graph != null ? graph.Flags : 0);
         if (useGraph && graph != null)
             ApplyShaderGraphUniforms(graph, view, proj);
+        ApplyShaderGraphSceneColor();
         ApplyWindUniforms(_shader, model);
         ApplyBendUniforms(_shader);
 
@@ -1635,17 +1680,17 @@ public partial class Mesh : IDisposable
         // GlmSharp mat4*mat4 and mat4*vec4 use column-vector convention (same as GLM).
         mat4 mvp = proj * view * model;
         SetUniformMat4("uMVP",   mvp);
+        SetUniformMat4("uViewProj", proj * view);
         SetUniformMat4("uModel", model);
         if (instances != null)
         {
-            SetUniformMat4("uViewProj", proj * view);
             SetUniformBool("uUseInstancing", true);
         }
 
         ApplySkinningUniforms(_shader);
 
         // Also drives the glint texture binding below, so it is evaluated outside the reusable block.
-        bool useGlintTexture = GlintMode != MaterialGlintMode.None && GlintTexture != 0 &&
+        bool useGlintTexture = !UsesScreenSpaceOptics && GlintMode != MaterialGlintMode.None && GlintTexture != 0 &&
                                TexCoords.Count == Vertices.Count;
         // Every uniform in ApplyMaterialUniforms is a function of the mesh's material state (compared by
         // MaterialStateEquals), the render-call inputs recorded below, or scene-wide statics that do not change
@@ -1882,10 +1927,13 @@ public partial class Mesh : IDisposable
         }
         SetUniformBool("uUseSurfaceTexture", false);
         SetUniformBool("uPbrEnabled", false);
-        if (useGraph)
+        if (useGraph || UsesScreenSpaceOptics)
         {
-            _gl.ActiveTexture(GLEnum.Texture0 + ShaderGraphDataUnit);
-            _gl.BindTexture(GLEnum.Texture2D, 0);
+            if (useGraph)
+            {
+                _gl.ActiveTexture(GLEnum.Texture0 + ShaderGraphDataUnit);
+                _gl.BindTexture(GLEnum.Texture2D, 0);
+            }
             _gl.ActiveTexture(GLEnum.Texture0 + ShaderGraphSceneColorUnit);
             _gl.BindTexture(GLEnum.Texture2D, 0);
             if (fogVolumeDraw)
@@ -1958,6 +2006,11 @@ public partial class Mesh : IDisposable
         SetUniformBool("uEmissionIndirectOnly", EmissionIndirectOnly);
         SetUniformFloat("uMetallic", Math.Clamp(DefaultMaterial.Metallic, 0f, 1f));
         SetUniformFloat("uRoughness", Math.Clamp(Roughness, 0f, 1f));
+        SetUniformFloat("uReflection", Math.Clamp(DefaultMaterial.Reflection, 0f, 1f));
+        SetUniformFloat("uTransmission", Math.Clamp(DefaultMaterial.Transmission, 0f, 1f));
+        SetUniformFloat("uIor", Math.Clamp(DefaultMaterial.Ior, 1f, 4f));
+        SetUniformFloat("uSpecular", Math.Clamp(DefaultMaterial.Specular, 0f, 1f));
+        SetUniformFloat("uRefractionDepth", Math.Clamp(DefaultMaterial.RefractionDepth, 0f, 16f));
         SetUniformFloat("uNormalStrength", Math.Max(NormalStrength, 0f));
         SetUniformFloat("uOcclusionStrength", Math.Clamp(OcclusionStrength, 0f, 1f));
         SetUniformFloat("uHeightScale", Math.Clamp(HeightScale, -0.1f, 0.1f));

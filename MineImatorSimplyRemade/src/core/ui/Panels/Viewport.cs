@@ -3584,6 +3584,9 @@ public partial class Viewport : UiPanel
         obj.Visuals.Any(mesh => mesh.CustomShader is { Enabled: true, ValidationError: null }) ||
         obj.GetChildrenObjects().Any(UsesShaderGraph);
 
+    private static bool UsesScreenSpaceOptics(SceneObject obj) =>
+        obj.Visuals.Any(mesh => mesh.UsesScreenSpaceOptics) || obj.GetChildrenObjects().Any(UsesScreenSpaceOptics);
+
     /// <summary>
     /// Why the main viewport must draw this frame with OpenGL instead of Veldrid, or null when Veldrid can render it.
     /// Anything listed here has no Veldrid implementation yet; falling back keeps the picture correct instead of
@@ -3592,6 +3595,7 @@ public partial class Viewport : UiPanel
     private string? GetVeldridFallbackReason(CameraSceneObject? camera)
     {
         if (SceneObjects.Any(UsesShaderGraph)) return "Custom shader materials";
+        if (SceneObjects.Any(UsesScreenSpaceOptics)) return "Screen-space reflection/refraction";
         if (_viewportRenderMode == ViewportRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined &&
             camera?.Effects.FirstOrDefault(effect => effect.Enabled && effect.Type == CameraEffectType.Outline) is { } unsupported)
             return $"{unsupported.Type} camera effect";
@@ -6017,8 +6021,8 @@ public partial class Viewport : UiPanel
         for (int orderIndex = 0; orderIndex < _renderOrder.Count; orderIndex++)
         {
             var (model, mesh, _, includeFog, blurTexture, textureMipmaps) = renderItems[_renderOrder[orderIndex].index];
-            // Each transmissive surface refracts everything drawn before it, including earlier glass.
-            if (mesh.UsesShaderGraphTransmission && !forceUnshaded)
+            // Optical surfaces sample the scene already drawn, never the active framebuffer attachment.
+            if (mesh.UsesScreenSpaceOptics && !forceUnshaded)
                 CaptureShaderGraphBackdrop();
             // A fog volume is ray marched against the scene drawn so far: it needs that colour (for coloured
             // extinction), the scene depth and the range of the volume along every camera ray.

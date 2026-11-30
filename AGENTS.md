@@ -146,6 +146,7 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --rigid-body
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt-optics-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-graph
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-graph-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --fluid
@@ -267,6 +268,9 @@ Coverage and prerequisites:
   surfaces and fog volumes (glow, absorption/tint, ambient and point-light scattering,
   anisotropy, top cutoff, voxel snapping, Path node windows and fog shadows) and
   compares real radiance values (`NuxTShaderGraphTests.cs`).
+- `--nuxt-optics-graphics`: OpenGL 4.3; focused Basic-variant GPU reflection and
+  IOR-1 refraction scenes whose pixels are compared with the CPU path tracer,
+  without running the long fog-heavy `--nuxt-graphics` suite.
   `--nuxt-project "path\to\project.nxProj"`
   restores a supplied project read-only, prepares its NuxT scene and reports one
   GPU sample or a device-limit fallback; run it with the harness output directed
