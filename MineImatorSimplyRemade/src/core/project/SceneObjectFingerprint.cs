@@ -400,6 +400,7 @@ internal static class SceneObjectFingerprint
                     hash.Add(node.Id); hash.Add((int)node.Kind);
                     hash.Add(node.X); hash.Add(node.Y);
                     hash.Add(node.A); hash.Add(node.B); hash.Add(node.C); hash.Add(node.D);
+                    hash.Add(node.Image?.Name); hash.Add(node.Image?.Png); hash.Add(node.OwnImageOnly);
                 }
                 hash.Add(graph.Links.AsSpan().Length);
                 foreach (var link in graph.Links.AsSpan())

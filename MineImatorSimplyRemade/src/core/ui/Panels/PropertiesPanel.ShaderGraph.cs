@@ -4,6 +4,7 @@ using MineImatorSimplyRemade.core.mdl.material;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
+using NativeFileDialogSharp;
 
 namespace MineImatorSimplyRemade.core.ui.Panels;
 
@@ -215,6 +216,7 @@ public partial class PropertiesPanel
             _shaderError = candidate.ValidationError;
             return graph;
         }
+        _shaderError = null;
         SetShaderGraph(obj, candidate);
         return candidate;
     }
@@ -913,6 +915,8 @@ public partial class PropertiesPanel
                 if (ImGui.MenuItem(Localization.DisplayText("Reset Values")))
                 {
                     var reset = ShaderGraph.CreateNode(node.Id, node.Kind, node.X, node.Y);
+                    if (node.Kind == ShaderNodeKind.ImageTexture)
+                        reset = reset with { Image = node.Image, OwnImageOnly = node.OwnImageOnly };
                     graph = ShaderReplaceNode(obj, graph, node, reset);
                 }
                 ImGui.Separator();
@@ -925,6 +929,12 @@ public partial class PropertiesPanel
     }
 
     // ── Inspector ─────────────────────────────────────────────────────────────
+
+    private void ReportShaderImageError(string message)
+    {
+        _shaderError = message;
+        Console.Error.WriteLine(message);
+    }
 
     private ShaderGraph DrawShaderNodeInspector(SceneObject obj, ShaderGraph graph)
     {
@@ -955,6 +965,37 @@ public partial class PropertiesPanel
 
         ImGui.PushItemWidth(-1);
         var edited = node;
+        bool changedNode = false;
+        if (node.Kind == ShaderNodeKind.ImageTexture)
+        {
+            UiText.Disabled(Localization.DisplayText("Image"));
+            ImGui.TextWrapped(node.Image?.Name ?? Localization.DisplayText(node.OwnImageOnly
+                ? "No image selected"
+                : "Using the object's Albedo Texture (legacy)"));
+            if (ImGui.Button(Localization.DisplayLabel("Load image...##shaderImage")))
+            {
+                try
+                {
+                    var result = Dialog.FileOpen(ProjectManager.ImageImportFilter);
+                    if (result.IsError)
+                        ReportShaderImageError(Localization.T("text.texture_sheet.dialog_failed"));
+                    else if (result.IsOk && !string.IsNullOrEmpty(result.Path))
+                        (edited, changedNode) = (edited with { Image = ShaderGraphImage.Import(result.Path), OwnImageOnly = true }, true);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or
+                    InvalidOperationException or ImageMagick.MagickException)
+                {
+                    ReportShaderImageError($"{Localization.DisplayText("Could not load shader image")}: {ex.Message}");
+                }
+            }
+            if (node.Image != null || !node.OwnImageOnly)
+            {
+                ImGui.SameLine();
+                if (ImGui.Button(Localization.DisplayLabel("Clear##shaderImage")))
+                    (edited, changedNode) = (edited with { Image = null, OwnImageOnly = true }, true);
+            }
+            ImGui.Spacing();
+        }
         bool Choice(ShaderNodeChoice? choice, string id, ref int value)
         {
             if (choice == null) return false;
@@ -974,7 +1015,6 @@ public partial class PropertiesPanel
             return changed;
         }
         int mode = node.Mode, option = node.Option, variant = node.Variant;
-        bool changedNode = false;
         if (Choice(spec.Mode, "shaderMode", ref mode)) (edited, changedNode) = (edited with { Mode = mode }, true);
         if (Choice(spec.Option, "shaderOption", ref option))
         {

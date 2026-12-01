@@ -226,7 +226,7 @@ internal static partial class Program
         return [..triangles];
     }
 
-    private static unsafe void NuxTShaderGraphGraphics(GL gl)
+    private static unsafe void NuxTShaderGraphGraphics(GL gl, bool imagesOnly = false)
     {
         const int width = 16, height = 16;
         int renderedScenes = 0;
@@ -280,6 +280,13 @@ internal static partial class Program
         ShaderNode Dense(ShaderNode node) => FogValue(FogValue(FogValue(FogValue(FogValue(node,
             "Color", 0f), "Extinction Color", 0f), "Density", 1f), "Scattering", 0f), "Absorption", 8f) with { C = 1f };
         ShaderNode Sharp(ShaderNode node) => FogValue(node, "Edge Softness", 0f);
+
+        byte[] imagePlane = Render([NuxTTriangleAtZ(0f, GraphMaterial(OwnedImageGraph()))]);
+        float expectedGreen = MathF.Pow((128f / 255f + 0.055f) / 1.055f, 2.4f);
+        float red = Channel(imagePlane, 8, 8, 0), green = Channel(imagePlane, 8, 8, 1), blue = Channel(imagePlane, 8, 8, 2);
+        NuxTAssert(Math.Abs(green - expectedGreen) < 0.02f && red < 0.02f && blue < 0.02f,
+            $"Expected owned image emission (0, {expectedGreen:F3}, 0) without albedo; got ({red:F3}, {green:F3}, {blue:F3}).");
+        if (imagesOnly) return;
 
         // A custom surface graph shades the path-traced hit: emissive green on a surface that is otherwise black.
         var surface = new ShaderGraph

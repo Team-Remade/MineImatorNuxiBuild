@@ -483,7 +483,7 @@ then type to search).
     Object Info, and **Time**.
   - **Texture**: Noise (with detail, roughness, distortion and a W input for
     animating), Wave, Voronoi, Checker, Gradient, Magic, Brick, White Noise, and
-    Image Texture (the object's material texture).
+    Image Texture.
   - **Color**: Color Ramp (2–4 stops), Mix Color (19 blend modes),
     Invert, Hue/Saturation/Value, Brightness/Contrast, Gamma, and Blackbody.
   - **Vector**: Mapping, Vector Math, and Vector Rotate.
@@ -496,6 +496,12 @@ then type to search).
 - Procedural textures use mesh-local coordinates unless you connect a different
   vector, such as UVs from Texture Coordinate. Rotation inputs (Mapping and
   Vector Rotate) are in degrees; Math trigonometry uses radians.
+- Select an **Image Texture** node and click **Load image...** in the inspector.
+  Each node can use a different image, saved with the graph. Connect **Color**
+  to **Base Color** on the output (or **Alpha** to an opacity input); the node
+  uses mesh UVs by default. Existing nodes that used the object's **Albedo
+  Texture** keep using it until you load an image or click **Clear**.
+  Images can be up to 2048 × 2048, with 4,194,304 image pixels total per graph.
 - The project saves the graph even when you turn **Use Custom Shader** off to
   return to the standard material. Existing opacity, texture alpha, and cutout
   settings still apply while the graph is active. Graphs saved by earlier

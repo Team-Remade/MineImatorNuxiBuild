@@ -74,12 +74,15 @@ internal static partial class Program
                 return 1;
             }
         }
-        if (args.Contains("--nuxt-graphics", StringComparer.Ordinal))
+        bool nuxtImagesOnly = args.Contains("--nuxt-images-graphics", StringComparer.Ordinal);
+        if (nuxtImagesOnly || args.Contains("--nuxt-graphics", StringComparer.Ordinal))
         {
             try
             {
-                RunNuxTGraphicsTests();
-                Console.WriteLine("PASS NuxT compute tracing, large-scene paging, CPU pixel parity, accumulation and reset");
+                RunNuxTGraphicsTests(nuxtImagesOnly);
+                Console.WriteLine(nuxtImagesOnly
+                    ? "PASS NuxT shader graph node-owned image RGB and alpha"
+                    : "PASS NuxT compute tracing, large-scene paging, CPU pixel parity, accumulation and reset");
                 return 0;
             }
             catch (Exception exception)

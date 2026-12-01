@@ -151,6 +151,7 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt-optics-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt-images-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-graph
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-graph-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --fluid
@@ -308,6 +309,10 @@ Coverage and prerequisites:
   thickness, density, emission, an opaque object inside the volume, a camera
   inside it, and noise-driven graphs). Pass a PNG path after the selector to
   write a contact sheet.
+- `--nuxt-images-graphics`: OpenGL 4.3; uses the SurfaceGraphs variant to check
+  independent Image Texture node RGB and alpha from real pixels. The same
+  scene is covered by the full NuxT graphics suite, and `--shader-graph-graphics`
+  checks the equivalent raster result.
 - `--shader-cache`: built-in shader catalog and include coverage, expanded-source
   fingerprints, driver/source mismatch rejection, malformed/truncated cache
   rejection, non-fatal cache I/O failures, separate variant cache entries, and
@@ -401,6 +406,13 @@ Shader graph nodes are described by `ShaderGraph.Spec`; their numeric kinds are
 saved in projects and match the instruction codes in `shader_graph.glsl`. Add
 new sockets at the end of a node's input list and keep existing kind values so
 saved links stay valid.
+
+Image Texture nodes embed compressed PNG data in the graph. The compiled node
+stores its image slot in the first parameter; negative slots distinguish legacy
+albedo sampling from a node with no image. Each image reference counts back
+from texel 1023 in its graph's program row. Raster stores two RGBA8 pixels per
+texel in the remaining rows of the same texture; NuxT references its existing
+scene texture pixel atlas instead.
 
 ### Camera outline regression checks
 

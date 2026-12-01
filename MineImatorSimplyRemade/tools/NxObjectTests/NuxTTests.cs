@@ -712,7 +712,7 @@ internal static partial class Program
         }
     }
 
-    private static unsafe void RunNuxTGraphicsTests()
+    private static unsafe void RunNuxTGraphicsTests(bool imagesOnly = false)
     {
         using var glfw = Silk.NET.GLFW.Glfw.GetApi();
         NuxTAssert(glfw.Init(), "GLFW initialization failed.");
@@ -727,6 +727,11 @@ internal static partial class Program
             glfw.MakeContextCurrent(window);
             using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
             NuxTAssert(NuxTComputeRenderer.IsSupported(gl), "The graphics regression requires OpenGL 4.3 compute support.");
+            if (imagesOnly)
+            {
+                NuxTShaderGraphGraphics(gl, imagesOnly: true);
+                return;
+            }
 
             const int width = 8;
             const int height = 8;

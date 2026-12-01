@@ -65,11 +65,16 @@ public sealed record ShaderNode(int Id, ShaderNodeKind Kind, float X, float Y,
     /// <summary>Scene object id a Path node follows; empty until a path is chosen.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Target { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ShaderGraphImage? Image { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OwnImageOnly { get; init; }
 
     public bool Equals(ShaderNode? other) => other is not null && Id == other.Id && Kind == other.Kind &&
         X.Equals(other.X) && Y.Equals(other.Y) && A.Equals(other.A) && B.Equals(other.B) &&
         C.Equals(other.C) && D.Equals(other.D) && Mode == other.Mode && Option == other.Option &&
         Variant == other.Variant && Clamp == other.Clamp && string.Equals(Target, other.Target, StringComparison.Ordinal) &&
+        Image == other.Image && OwnImageOnly == other.OwnImageOnly &&
         Defaults.AsSpan().SequenceEqual(other.Defaults.AsSpan());
 
     public override int GetHashCode()
@@ -77,6 +82,7 @@ public sealed record ShaderNode(int Id, ShaderNodeKind Kind, float X, float Y,
         var hash = new HashCode();
         hash.Add(Id); hash.Add(Kind); hash.Add(X); hash.Add(Y); hash.Add(A); hash.Add(B); hash.Add(C); hash.Add(D);
         hash.Add(Mode); hash.Add(Option); hash.Add(Variant); hash.Add(Clamp); hash.Add(Target);
+        hash.Add(Image); hash.Add(OwnImageOnly);
         foreach (float value in Defaults.AsSpan()) hash.Add(value);
         return hash.ToHashCode();
     }
@@ -364,6 +370,7 @@ public sealed record ShaderGraph
             ShaderNodeKind.Value => node with { A = 0.5f },
             ShaderNodeKind.Ramp => node with { A = 0, B = 1, C = 1, D = 1 },
             ShaderNodeKind.Brick => node with { A = 0.5f, B = 2 },
+            ShaderNodeKind.ImageTexture => node with { OwnImageOnly = true },
             ShaderNodeKind.FogVolumeOutput => node with { A = 0.5f, B = 0, C = 1 },
             _ => node
         };
@@ -452,12 +459,14 @@ public sealed record ShaderGraph
 internal sealed class ShaderGraphProgram
 {
     public const int BumpLinked = 1, VolumeOutput = 2, DisplacementLinked = 4;
+    public const int MaterialImage = -1, EmptyImage = -2;
 
     public string? Error { get; private init; }
     /// <summary>The output is a Fog Volume Output: the object renders as a medium, not a surface.</summary>
     public bool Volume { get; private init; }
     /// <summary>Scene object ids of the paths used by Path nodes; the slot is the index in this list.</summary>
     public string[] PathTargets { get; private init; } = [];
+    public ShaderGraphImage[] Images { get; private init; } = [];
     public float[] Data { get; private init; } = [];
     public int Count { get; private init; }
     public int OutputStart { get; private init; }
@@ -480,6 +489,8 @@ internal sealed class ShaderGraphProgram
             return Invalid($"A graph must have 1–{ShaderGraph.MaxNodes} nodes and a valid link list.");
 
         var nodes = new Dictionary<int, ShaderNode>();
+        var validatedImages = new HashSet<ShaderGraphImage>();
+        long imagePixels = 0;
         ShaderNode? output = null;
         foreach (var original in graph.Nodes)
         {
@@ -489,6 +500,21 @@ internal sealed class ShaderGraphProgram
                 !float.IsFinite(node.A) || !float.IsFinite(node.B) || !float.IsFinite(node.C) || !float.IsFinite(node.D) ||
                 node.Defaults.Any(value => !float.IsFinite(value)))
                 return Invalid("The graph contains an invalid node.");
+            if (node.Kind == ShaderNodeKind.ImageTexture && node.Image is { } image && validatedImages.Add(image))
+            {
+                try
+                {
+                    var texture = image.Texture;
+                    imagePixels += (long)texture.Width * texture.Height;
+                    if (imagePixels > ShaderGraphImage.MaxPixels)
+                        return Invalid("A graph can contain at most 4,194,304 image pixels in total.");
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or ArgumentException or
+                    FormatException or InvalidOperationException)
+                {
+                    return Invalid($"Could not decode shader image '{image.Name}': {ex.Message}");
+                }
+            }
             if (!ShaderGraph.IsOutput(node.Kind)) continue;
             if (output != null) return Invalid("Use exactly one Material Output.");
             output = node;
@@ -565,6 +591,7 @@ internal sealed class ShaderGraphProgram
         if (pathTargets.Count > ShaderGraph.MaxPaths)
             return Invalid($"A graph can follow at most {ShaderGraph.MaxPaths} different paths.");
 
+        var images = new List<ShaderGraphImage>();
         foreach (var node in order)
         {
             var spec = ShaderGraph.Spec(node.Kind);
@@ -585,6 +612,20 @@ internal sealed class ShaderGraphProgram
             }
             else if (node.Kind == ShaderNodeKind.Path)
                 a = string.IsNullOrEmpty(node.Target) ? -1 : pathTargets.IndexOf(node.Target);
+            else if (node.Kind == ShaderNodeKind.ImageTexture)
+            {
+                if (node.Image is { } image)
+                {
+                    int slot = images.IndexOf(image);
+                    if (slot < 0)
+                    {
+                        slot = images.Count;
+                        images.Add(image);
+                    }
+                    a = slot;
+                }
+                else a = node.OwnImageOnly ? EmptyImage : MaterialImage;
+            }
             data.AddRange([Math.Clamp(a, -1024, 1024), Math.Clamp(b, -1024, 1024),
                 Math.Clamp(c, -1024, 1024), Math.Clamp(d, -1024, 1024)]);
             Inputs(node);
@@ -595,7 +636,7 @@ internal sealed class ShaderGraphProgram
         if (volume)
             data.AddRange([Math.Clamp(output.A, 0, 16), Math.Clamp(output.B, 0, 1), Math.Clamp(output.C, 0, 1),
                 output.Clamp ? 1 : 0]);
-        if (data.Count / 4 > ShaderGraph.MaxDataTexels) return Invalid("The graph is too complex to render.");
+        if (data.Count / 4 + images.Count > ShaderGraph.MaxDataTexels) return Invalid("The graph is too complex to render.");
         if (volume)
         {
             data[1] = outputStart;
@@ -603,7 +644,7 @@ internal sealed class ShaderGraphProgram
             return new()
             {
                 Data = data.ToArray(), Count = order.Count, OutputStart = outputStart, Flags = VolumeOutput,
-                Translucent = true, Volume = true, PathTargets = [..pathTargets]
+                Translucent = true, Volume = true, PathTargets = [..pathTargets], Images = [..images]
             };
         }
 
@@ -624,7 +665,7 @@ internal sealed class ShaderGraphProgram
             Transmissive = transmissive, Reflective = reflective,
             Displaced = displaced,
             Translucent = transmissive || Linked("Alpha") || Value("Alpha") < 1,
-            PathTargets = [..pathTargets]
+            PathTargets = [..pathTargets], Images = [..images]
         };
     }
 }

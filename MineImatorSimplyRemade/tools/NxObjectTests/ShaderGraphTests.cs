@@ -20,6 +20,41 @@ internal static partial class Program
         var output = graph.Nodes.Single(n => n.Kind == ShaderNodeKind.Output);
         return graph with { Nodes = graph.Nodes.Replace(output, ShaderGraph.WithInputValue(output, input, x, y, z)) };
     }
+
+    private static ShaderGraphImage MakeGraphImage(string name, byte[] rgba, string? path = null)
+    {
+        using var image = new ImageMagick.MagickImage(rgba, new ImageMagick.MagickReadSettings
+        {
+            Width = (uint)(rgba.Length / 4), Height = 1, Format = ImageMagick.MagickFormat.Rgba, Depth = 8
+        });
+        if (path == null)
+            return new ShaderGraphImage(name, Convert.ToBase64String(image.ToByteArray(ImageMagick.MagickFormat.Png32)));
+        image.Write(path, ImageMagick.MagickFormat.Png32);
+        return ShaderGraphImage.Import(path);
+    }
+
+    private static ShaderGraph OwnedImageGraph(ShaderGraphImage? color = null)
+    {
+        var graph = WithOutput(new ShaderGraph { Enabled = true }, "Base Color", 0f, 0f, 0f);
+        return graph with
+        {
+            Nodes = [..graph.Nodes,
+                ShaderGraph.CreateNode(2, ShaderNodeKind.ImageTexture, 0, 0) with
+                {
+                    Image = color ?? MakeGraphImage("color.png", [255, 0, 0, 255, 0, 255, 0, 192, 0, 0, 255, 255]),
+                    Mode = 1
+                },
+                ShaderGraph.CreateNode(3, ShaderNodeKind.ImageTexture, 0, 0) with
+                {
+                    Image = MakeGraphImage("strength.png", [255, 255, 255, 128])
+                },
+                ShaderGraph.CreateNode(4, ShaderNodeKind.Color, 0, 0) with { A = 0.55f, B = 0f, C = 0f }
+            ],
+            Links = [new(4, 2, 0), new(2, 1, ShaderGraph.OutputInput("Emission")),
+                new(3, 1, ShaderGraph.OutputInput("Emission Strength"), 1)]
+        };
+    }
+
     private static void ShaderGraphPersistence(Fixture fixture)
     {
         var graph = ShaderGraphPresets.Create(ShaderGraphPreset.Magma);
@@ -96,6 +131,37 @@ internal static partial class Program
         ulong subdivisionsFingerprint = (ulong)fingerprint.Invoke(null, [new[] { fingerprintObject }])!;
         Check(fingerprintBefore != opticalFingerprint && opticalFingerprint != subdivisionsFingerprint,
             "Snapshot fingerprints include optical properties and plane subdivisions");
+
+        string imagePath = fixture.NewPath(".png");
+        byte[] sourcePixels = [255, 0, 0, 255, 0, 255, 0, 192, 0, 0, 255, 255];
+        var image = MakeGraphImage("pixels.png", sourcePixels, imagePath);
+        File.Delete(imagePath);
+        var imageGraph = OwnedImageGraph(image);
+        fingerprintObject.MaterialSettings.CustomShader = imageGraph;
+        ulong imageFingerprint = (ulong)fingerprint.Invoke(null, [new[] { fingerprintObject }])!;
+        var imageNode = imageGraph.Nodes[1];
+        var cleared = imageGraph with { Nodes = imageGraph.Nodes.Replace(imageNode, imageNode with { Image = null }) };
+        fingerprintObject.MaterialSettings.CustomShader = cleared;
+        Check(imageFingerprint != (ulong)fingerprint.Invoke(null, [new[] { fingerprintObject }])!,
+            "Clearing a node image changes the scene fingerprint");
+        obj.MaterialSettings.CustomShader = imageGraph;
+        var (imageArchive, _) = fixture.Roundtrip(obj);
+        var restoredImages = imageArchive.Root.CustomShader!;
+        Check(restoredImages.Nodes.SequenceEqual(imageGraph.Nodes) && restoredImages.ValidationError == null &&
+              restoredImages.Program.Images.Length == 2 &&
+              restoredImages.Nodes[1].Image!.Texture.Pixels.SequenceEqual(sourcePixels),
+            "Two independent images survive an archive round trip after deleting the source file");
+        foreach (string payload in new[] { "!", "" })
+        {
+            var badImage = imageGraph with { Nodes = imageGraph.Nodes.Replace(imageNode, imageNode with { Image = new("bad.png", payload) }) };
+            Check(badImage.ValidationError?.Contains("bad.png") == true, "Corrupt embedded images surface a validation error");
+        }
+        var legacyImage = JsonSerializer.Deserialize(
+            """{"Id":2,"Kind":24,"X":0,"Y":0}""", AppJsonContext.Default.ShaderNode)!;
+        var legacyImageGraph = imageGraph with { Nodes = imageGraph.Nodes.Replace(imageNode, legacyImage), Links = [imageGraph.Links[1]] };
+        Check(legacyImageGraph.Program.Data[16] == ShaderGraphProgram.MaterialImage &&
+              (cleared with { Links = [cleared.Links[1]] }).Program.Data[16] == ShaderGraphProgram.EmptyImage,
+            "Legacy image nodes still sample albedo, while cleared nodes do not");
 
         // Socket values, dropdowns, toggles and multi-output links survive saving.
         var time = ShaderGraph.CreateNode(2, ShaderNodeKind.Time, 0, 0);
@@ -456,6 +522,12 @@ internal static partial class Program
                 Equal(GLEnum.NoError, gl.GetError(), "Graph draw/readback GL status");
                 return pixels;
             }
+
+            var imageGraph = OwnedImageGraph();
+            var knownEmission = WithOutput(WithOutput(WithOutput(new ShaderGraph { Enabled = true }, "Base Color", 0, 0, 0),
+                "Emission", 0, 1, 0), "Emission Strength", 128f / 255f);
+            Check(Render(imageGraph).SequenceEqual(Render(knownEmission)),
+                "Raster graph reads the second pixel's RGB from one owned image and alpha from another, without any albedo texture");
 
             var presets = Enum.GetValues<ShaderGraphPreset>();
             const int columns = 4, rows = 2;

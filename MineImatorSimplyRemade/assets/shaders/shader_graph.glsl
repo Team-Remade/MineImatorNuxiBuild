@@ -34,6 +34,7 @@ float uAlpha = 1.0;
 #define GRAPH_VOLUME 2
 #define GRAPH_DISPLACEMENT_LINKED 4
 #define GRAPH_PATH_SAMPLES 64
+#define GRAPH_IMAGE_REF_END 1023
 // Extinction per block of a fully dense (100%) fog volume with Scattering plus Absorption of 1.
 #define GRAPH_VOLUME_DENSITY 4.0
 
@@ -75,6 +76,22 @@ vec4 graphFetch(int i) { return texelFetch(uShaderGraphData, ivec2(i, gGraphRow)
 vec4 graphFetch(int i) { return texelFetch(uShaderGraphData, ivec2(i, 0), 0); }
 #endif
 
+vec4 graphOwnedImage(vec2 uv, int slot) {
+    ivec4 imageRef = ivec4(graphFetch(GRAPH_IMAGE_REF_END - slot));
+    ivec2 size = imageRef.yz;
+    ivec2 xy = min(ivec2(uv * vec2(size)), size - 1);
+    int pixel = imageRef.x + xy.y * size.x + xy.x;
+#ifdef GRAPH_COMPUTE
+    pixel += imageRef.w << 16;
+    return texelFetch(uTexturePixels, TexelCoordinate(pixel, uTexturePixelsWidth), 0);
+#else
+    int width = textureSize(uShaderGraphData, 0).x;
+    vec4 pair = texelFetch(uShaderGraphData, ivec2((pixel / 2) % width, 1 + (pixel / 2) / width), 0);
+    ivec2 packedChannels = ivec2((pixel % 2 == 0) ? pair.xy : pair.zw);
+    return vec4(packedChannels.x & 255, packedChannels.x >> 8, packedChannels.y & 255, packedChannels.y >> 8) / 255.0;
+#endif
+}
+
 vec3 graphInput(int at) {
     vec4 t = graphFetch(at);
     int s = int(t.x);
@@ -104,12 +121,12 @@ vec3 graphWindow(vec3 world) {
     return vec3(v.x / (depth * halfHeight * aspect) * 0.5 + 0.5, v.y / (depth * halfHeight) * 0.5 + 0.5, 0.0);
 }
 
-vec4 graphImage(vec2 coordinate, int mode) {
+vec4 graphImage(vec2 coordinate, int mode, int slot) {
     bool outside = any(lessThan(coordinate, vec2(0.0))) || any(greaterThan(coordinate, vec2(1.0)));
+    if (mode == 2 && outside) return vec4(0.0);
+    if (slot >= 0) return graphOwnedImage(mode == 0 ? fract(coordinate) : clamp(coordinate, 0.0, 1.0), slot);
     coordinate = mode == 0 ? fract(coordinate) : clamp(coordinate, vec2(0.0), vec2(0.99999));
-    vec4 texel = gGraphTexture.x >= 0 ? SampleTexture(coordinate, gGraphTexture) : vec4(1.0, 0.0, 1.0, 1.0);
-    if (mode == 2 && outside) texel = vec4(0.0);
-    return texel;
+    return slot == -1 && gGraphTexture.x >= 0 ? SampleTexture(coordinate, gGraphTexture) : vec4(1.0, 0.0, 1.0, 1.0);
 }
 
 // Returns (visibility, distance, progress) for the part of the path between start and end. Each path is
@@ -146,12 +163,12 @@ vec3 graphWindow(vec3 world) {
     return vec3(clip.xy / max(abs(clip.w), 1e-6) * sign(clip.w) * 0.5 + 0.5, 0.0);
 }
 
-vec4 graphImage(vec2 coordinate, int mode) {
+vec4 graphImage(vec2 coordinate, int mode, int slot) {
     bool outside = any(lessThan(coordinate, vec2(0.0))) || any(greaterThan(coordinate, vec2(1.0)));
+    if (mode == 2 && outside) return vec4(0.0);
     coordinate = mode == 0 ? fract(coordinate) : clamp(coordinate, vec2(0.0), vec2(1.0));
-    vec4 texel = uUseTexture ? textureLod(uTexture, coordinate, 0.0) : vec4(1.0, 0.0, 1.0, 1.0);
-    if (mode == 2 && outside) texel = vec4(0.0);
-    return texel;
+    if (slot >= 0) return graphOwnedImage(coordinate, slot);
+    return slot == -1 && uUseTexture ? textureLod(uTexture, coordinate, 0.0) : vec4(1.0, 0.0, 1.0, 1.0);
 }
 
 vec3 graphPath(int slot, vec3 world, float radius, float falloff, float start, float end) {
@@ -165,13 +182,13 @@ vec3 graphWindow(vec3 world) {
     return vec3(clip.xy / max(abs(clip.w), 1e-6) * sign(clip.w) * 0.5 + 0.5, 0.0);
 }
 
-vec4 graphImage(vec2 coordinate, int mode) {
+vec4 graphImage(vec2 coordinate, int mode, int slot) {
     vec2 dx = dFdx(coordinate), dy = dFdy(coordinate);
     bool outside = any(lessThan(coordinate, vec2(0.0))) || any(greaterThan(coordinate, vec2(1.0)));
+    if (mode == 2 && outside) return vec4(0.0);
     coordinate = mode == 0 ? fract(coordinate) : clamp(coordinate, 0.0, 1.0);
-    vec4 texel = uUseTexture ? textureGrad(uTexture, coordinate, dx, dy) : vec4(1.0, 0.0, 1.0, 1.0);
-    if (mode == 2 && outside) texel = vec4(0.0);
-    return texel;
+    if (slot >= 0) return graphOwnedImage(coordinate, slot);
+    return slot == -1 && uUseTexture ? textureGrad(uTexture, coordinate, dx, dy) : vec4(1.0, 0.0, 1.0, 1.0);
 }
 
 // The viewport has no path data: every point counts as on the path.
@@ -728,7 +745,7 @@ void runShaderGraph(vec3 position, vec2 uv, vec3 world, vec3 normal, vec3 incomi
                 break;
             }
             case 24: {
-                vec4 texel = graphImage(IN(0).xy, mode);
+                vec4 texel = graphImage(IN(0).xy, mode, int(param.x));
                 r0 = texel.rgb; r1 = vec3(texel.a);
                 break;
             }

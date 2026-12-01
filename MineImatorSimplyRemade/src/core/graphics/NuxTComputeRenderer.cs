@@ -486,7 +486,7 @@ public sealed class NuxTComputeRenderer : IDisposable
                 : graphTexels[material * 4 + field - 11]);
         });
         CheckUploadError("materials");
-        UploadGraphTexture(graphPrograms, pathPolylines);
+        UploadGraphTexture(graphPrograms, pathPolylines, textureOffsets);
         CheckUploadError("shader graphs");
         UploadIntTexture(MaterialTextureReferences, checked(materials.Count * 3), 4, (index, row, offset) =>
             Array.Copy(materialTextureReferences, index * 4, row, offset, 4));
@@ -552,6 +552,9 @@ public sealed class NuxTComputeRenderer : IDisposable
             RegisterTexture(material.AlbedoTexture);
             RegisterTexture(material.EmissionTexture);
             RegisterTexture(material.AlphaTexture);
+            if (material.ShaderGraph is { } graph)
+                foreach (var image in graph.Program.Images)
+                    RegisterTexture(image.Texture);
             return materialId;
         }
     }
@@ -660,7 +663,8 @@ public sealed class NuxTComputeRenderer : IDisposable
         ];
     }
 
-    private unsafe void UploadGraphTexture(List<ShaderGraphProgram> programs, List<Vector3[]> paths)
+    private unsafe void UploadGraphTexture(List<ShaderGraphProgram> programs, List<Vector3[]> paths,
+        Dictionary<NuxTTexture, int> textureOffsets)
     {
         const int width = ShaderGraph.MaxDataTexels;
         int rows = Math.Max(1, programs.Count + paths.Count);
@@ -668,7 +672,18 @@ public sealed class NuxTComputeRenderer : IDisposable
             throw new InvalidOperationException("NuxT shader graphs exceed the GPU 2D texture dimensions.");
         float[] texels = new float[checked(width * rows * 4)];
         for (int row = 0; row < programs.Count; row++)
-            Array.Copy(programs[row].Data, 0, texels, row * width * 4, programs[row].Data.Length);
+        {
+            var program = programs[row];
+            Array.Copy(program.Data, 0, texels, row * width * 4, program.Data.Length);
+            for (int slot = 0; slot < program.Images.Length; slot++)
+            {
+                var texture = program.Images[slot].Texture;
+                int pixel = textureOffsets[texture];
+                int reference = (row * width + width - 1 - slot) * 4;
+                // Split the atlas offset so both halves remain exact in the float texture.
+                SetVector(texels, reference, new Vector4(pixel & 65535, texture.Width, texture.Height, pixel >> 16));
+            }
+        }
         for (int path = 0; path < paths.Count; path++)
         {
             int offset = (programs.Count + path) * width * 4;
