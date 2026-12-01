@@ -820,6 +820,8 @@ internal static partial class Program
             ("All 15 bundled particle presets, assets and finite simulation", ParticleBundled),
             ("Particle spawn menu selection, search and all provided presets", ParticleSpawnMenu),
             ("Particle per-minute rate, multi-type burst, restart and amount limit", ParticleEmission),
+            ("Particle terrain box coordinates and rigid burst layout", ParticleTerrainDebris),
+            ("Particle terrain outline and viewport handle input", ParticleTerrainDebrisHandles),
             ("Particle project performance caps, same-frame restart and authored amounts", ParticlePerformanceLimits),
             ("Particle random ranges, per-axis motion, color, alpha and scale", ParticleParameters),
             ("Particle regions, ground/custom/sphere bounds, bounce and destruction", ParticleCollisions),

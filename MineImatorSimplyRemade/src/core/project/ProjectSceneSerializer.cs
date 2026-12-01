@@ -405,6 +405,8 @@ public static class ProjectSceneSerializer
             TileY = obj.GetEffectiveTileY(),
             TileZ = obj.GetEffectiveTileZ(),
             SceneryRandomize = obj.SceneryRandomize,
+            SceneryCutout = obj.SceneryCutout,
+            DebrisSpawnerId = obj.DebrisSpawnerId,
             BlockMeshOriginVersion = 1,
             PrimitivePlaneOrientation = obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane"
                 ? obj.Visuals.OfType<PlaneMesh>().FirstOrDefault()?.Orientation ?? PlaneOrientation.XY
@@ -834,6 +836,8 @@ public static class ProjectSceneSerializer
         if (entry.SpawnCategory == "Scenery")
         {
             string resolved = ResolveSourcePath(entry);
+            if (entry.SceneryCutout is { } cutout)
+                return spawnMenu.SpawnSchematicCutout(resolved, entry.ResourcePackId, cutout);
             if (File.Exists(resolved))
                 return spawnMenu.SpawnSchematicFromPath(resolved, entry.ResourcePackId,
                     Math.Clamp(entry.TileX, 1, SceneObject.MaxTilesPerAxis),
@@ -923,6 +927,9 @@ public static class ProjectSceneSerializer
 
     private static void ApplyEntryToObject(SceneObject obj, ProjectSceneObjectEntry entry, SpawnMenu? spawnMenu)
     {
+        if (obj.SceneryCutout != null && entry.SceneryCutout is { } region && obj.SceneryCutout != region &&
+            spawnMenu?.Gl != null)
+            spawnMenu.RebuildTerrainCutout(obj, ResolveSourcePath(entry), entry.ResourcePackId, region);
         string resourcePackStack = MinecraftDataLoader.NormalizeResourcePackStack(entry.ResourcePackId);
         bool resourcePackChanged = !string.Equals(
             MinecraftDataLoader.NormalizeResourcePackStack(obj.ResourcePackId), resourcePackStack, StringComparison.Ordinal);
@@ -1079,6 +1086,8 @@ public static class ProjectSceneSerializer
         obj.TileY = entry.TileY;
         obj.TileZ = entry.TileZ;
         obj.SceneryRandomize = entry.SceneryRandomize;
+        obj.SceneryCutout = entry.SceneryCutout;
+        obj.DebrisSpawnerId = entry.DebrisSpawnerId;
         obj.ItemTileKey = entry.ItemTileKey;
         obj.ItemBounce = entry.ItemBounce;
         obj.ItemSpin = entry.ItemSpin;
@@ -1522,6 +1531,8 @@ public static class ProjectSceneSerializer
 
     internal static void RemapObjectReferences(SceneObject obj, IReadOnlyDictionary<string, string> objectIds)
     {
+        if (!string.IsNullOrEmpty(obj.DebrisSpawnerId))
+            obj.DebrisSpawnerId = objectIds.TryGetValue(obj.DebrisSpawnerId, out string? debrisId) ? debrisId : "";
         for (int i = 0; i < obj.Modifiers.Count; i++)
         {
             if (objectIds.TryGetValue(obj.Modifiers[i].PathObjectId, out string? modifierPathId))

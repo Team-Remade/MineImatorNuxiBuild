@@ -17,6 +17,11 @@ public partial class PropertiesPanel
     {
         if (!ImGui.CollapsingHeader(Localization.Label("text.panel.properties.particles", "Particles"),
                 ImGuiTreeNodeFlags.DefaultOpen)) return;
+        if (spawner.TerrainDebris is { } debris)
+        {
+            RenderTerrainDebrisSpawner(spawner, debris);
+            return;
+        }
         UiText.Wrapped(Localization.T("text.particles.units"));
         bool emitting = spawner.Emitting;
         bool freeze = spawner.Freeze;
@@ -114,7 +119,7 @@ public partial class PropertiesPanel
         JsonObject candidate = (JsonObject)spawner.Preset!.DeepClone();
         JsonObject settings = (JsonObject)candidate["particles"]!;
         bool parametersChanged = EditParticleParameters(settings,
-            targets.OfType<ParticleSpawnerSceneObject>().Where(obj => obj.Preset != null).ToArray());
+            targets.OfType<ParticleSpawnerSceneObject>().Where(obj => obj.Preset != null && obj.TerrainDebris == null).ToArray());
         if (parametersChanged)
         {
             try

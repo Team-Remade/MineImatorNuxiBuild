@@ -16,6 +16,7 @@ public sealed class ParticlePreset
     public JsonObject Document { get; }
     public JsonObject Settings => (JsonObject)Document["particles"]!;
     public JsonObject[] Types { get; }
+    internal TerrainDebris? Debris { get; }
 
     public ParticlePreset(JsonObject document)
     {
@@ -26,6 +27,9 @@ public sealed class ParticlePreset
         Types = types.Select(node => node as JsonObject ??
             throw new InvalidDataException("Particle types must be objects.")).ToArray();
         ValidateNumbers(Document);
+        Debris = TerrainDebris.Read(Document);
+        if (Debris != null && (Types.Length != 1 || Text(Types[0], "temp_type") != TerrainDebris.Source))
+            throw new InvalidDataException("Terrain debris requires a single block particle type.");
         if (Text(settings, "spawn_region_type", "box") is not ("sphere" or "cube" or "box" or "path"))
             throw new InvalidDataException("Unknown particle spawn region type.");
         if (Text(settings, "bounding_box_type", "none") is not ("none" or "ground" or "spawn" or "custom"))
@@ -42,7 +46,7 @@ public sealed class ParticlePreset
             string source = Text(type, "temp_type", "template");
             if (source == "template")
                 _ = Sprite(Text(type, "sprite_template", "generic"));
-            else if (source != "templateobj")
+            else if (source != "templateobj" && !(source == TerrainDebris.Source && Debris != null))
                 throw new InvalidDataException($"Particle source '{source}' is not supported.");
             if (Text(type, "sprite_template_tex", "default") != "default")
                 throw new InvalidDataException("External particle texture packs are not supported.");

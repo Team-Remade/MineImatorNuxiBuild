@@ -3224,7 +3224,7 @@ public partial class Timeline : UiPanel
         return pv + (nv - pv) * progress;
     }
 
-    private static bool TryConvertKeyframeValue(object? rawValue, out float value)
+    internal static bool TryConvertKeyframeValue(object? rawValue, out float value)
     {
         switch (rawValue)
         {

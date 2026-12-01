@@ -3365,11 +3365,13 @@ public partial class SpawnMenu : UiPanel
         => BuildSchematicFromPath(filePath, resourcePackId, addToScene: false) ??
            throw new InvalidDataException(_lastSchematicLoadError ?? "The terrain could not be meshed.");
 
-    private SceneObject? BuildSchematicFromPath(string filePath, string resourcePackId, bool addToScene)
+    private SceneObject? BuildSchematicFromPath(string filePath, string resourcePackId, bool addToScene,
+        SchematicDebrisRegion? cutout = null, List<TerrainDebrisCell>? debris = null)
     {
         if (Viewport == null || Gl == null) return null;
         _lastSchematicLoadError = null;
-        string? cachePath = MeshCacheData.IsCache(filePath) ? filePath : MeshCacheData.FindSidecar(filePath);
+        string? cachePath = cutout != null ? null :
+            MeshCacheData.IsCache(filePath) ? filePath : MeshCacheData.FindSidecar(filePath);
         if (cachePath != null)
         {
             try
@@ -3401,7 +3403,7 @@ public partial class SpawnMenu : UiPanel
             return null;
         }
         using var build = new SchematicPreviewBuild(this, filePath, resourcePackId,
-            Task.FromResult<SchematicData?>(schematic), CancellationToken.None);
+            Task.FromResult<SchematicData?>(schematic), CancellationToken.None, cutout, debris);
         while (!build.Advance())
             build.PendingTask?.GetAwaiter().GetResult();
         if (build.Error != null)
@@ -3449,13 +3451,14 @@ public partial class SpawnMenu : UiPanel
         internal string? Error { get; private set; }
 
         internal SchematicPreviewBuild(SpawnMenu owner, string path, string resourcePackId,
-            Task<SchematicData?> data, CancellationToken token)
+            Task<SchematicData?> data, CancellationToken token,
+            SchematicDebrisRegion? cutout = null, List<TerrainDebrisCell>? debris = null)
         {
             _owner = owner;
             _resourcePackId = MinecraftDataLoader.NormalizeResourcePackStack(resourcePackId);
             _cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
             _steps = owner.BuildSchematicSteps(path, _resourcePackId, data, _cancellation.Token,
-                root => _result = root, error => Error = error).GetEnumerator();
+                root => _result = root, error => Error = error, cutout, debris).GetEnumerator();
         }
 
         internal bool Advance()
@@ -3494,7 +3497,8 @@ public partial class SpawnMenu : UiPanel
     }
 
     private IEnumerable<Task> BuildSchematicSteps(string filePath, string normalizedResourcePackId,
-        Task<SchematicData?> data, CancellationToken token, Action<SceneObject> completed, Action<string> failed)
+        Task<SchematicData?> data, CancellationToken token, Action<SceneObject> completed, Action<string> failed,
+        SchematicDebrisRegion? cutout, List<TerrainDebrisCell>? debris)
     {
         yield return data;
         token.ThrowIfCancellationRequested();
@@ -3582,6 +3586,9 @@ public partial class SpawnMenu : UiPanel
             if (_sceneryRandomize)
                 RandomizeSceneryVariants(voxelInfos, width, length, normalizedResourcePackId, variantCache);
 
+            if (cutout != null)
+                ExtractTerrainDebris(cutout, schematic, voxelInfos, normalizedResourcePackId, debris);
+
             string baseName = Path.GetFileNameWithoutExtension(filePath);
             int nextNum = GetNextAvailableObjectNumber(baseName);
             string fullName = nextNum > 1 ? $"{baseName}{nextNum}" : baseName;
@@ -3594,6 +3601,7 @@ public partial class SpawnMenu : UiPanel
                 SchematicDimensions = new vec3(width, height, length),
                 ResourcePackId = normalizedResourcePackId,
                 SourceAssetPath = filePath,
+                SceneryCutout = cutout,
                 Position = vec3.Zero,
                 PivotOffset = vec3.Zero,
                 InheritPivotOffset = false
@@ -3626,7 +3634,7 @@ public partial class SpawnMenu : UiPanel
             yield return merge;
             var merged = merge.GetAwaiter().GetResult();
             token.ThrowIfCancellationRequested();
-            if (merged.Count == 0 && schematic.EmbeddedModels.Length == 0)
+            if (merged.Count == 0 && schematic.EmbeddedModels.Length == 0 && cutout == null)
             {
                 failed(Localization.T("text.panel.spawn.the_schematic_had_no_spawnable_blocks"));
                 yield break;
@@ -3680,7 +3688,7 @@ public partial class SpawnMenu : UiPanel
             }
             root.ApplyMaterialSettingsToMeshes();
 
-            if (root.Visuals.Count == 0)
+            if (root.Visuals.Count == 0 && cutout == null)
             {
                 failed(Localization.T("text.panel.spawn.the_schematic_produced_no_renderable_geometry"));
                 yield break;
@@ -7380,8 +7388,10 @@ public partial class SpawnMenu : UiPanel
             if (string.IsNullOrWhiteSpace(target.SourceAssetPath) || !File.Exists(target.SourceAssetPath))
                 return false;
 
-            var temp = SpawnSchematicFromPath(target.SourceAssetPath, normalizedResourcePackId,
-                target.GetEffectiveTileX(), target.GetEffectiveTileY(), target.GetEffectiveTileZ(), target.SceneryRandomize);
+            var temp = target.SceneryCutout is { } cutout
+                ? SpawnSchematicCutout(target.SourceAssetPath, normalizedResourcePackId, cutout)
+                : SpawnSchematicFromPath(target.SourceAssetPath, normalizedResourcePackId,
+                    target.GetEffectiveTileX(), target.GetEffectiveTileY(), target.GetEffectiveTileZ(), target.SceneryRandomize);
             return temp != null && ReplaceObjectMeshesFromTempSpawn(target, temp, normalizedResourcePackId);
         }
 
@@ -7488,7 +7498,7 @@ public partial class SpawnMenu : UiPanel
 
     private bool ReplaceObjectMeshesFromTempSpawn(SceneObject target, SceneObject temp, string normalizedResourcePackId)
     {
-        if (temp.Visuals.Count == 0)
+        if (temp.Visuals.Count == 0 && temp.SceneryCutout == null)
         {
             Viewport?.SceneObjects.Remove(temp);
             return false;
@@ -7509,7 +7519,7 @@ public partial class SpawnMenu : UiPanel
         Viewport?.SceneObjects.Remove(temp);
         target.ResourcePackId = normalizedResourcePackId;
         target.ApplyMaterialSettingsToMeshes();
-        return target.Visuals.Count > 0;
+        return true;
     }
 
     /// <summary>

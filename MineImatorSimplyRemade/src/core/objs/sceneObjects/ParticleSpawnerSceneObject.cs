@@ -36,8 +36,24 @@ public class ParticleSpawnerSceneObject : SceneObject
     private ParticlePresetSimulation? _presetSimulation;
     private readonly Dictionary<ParticlePresetSimulation.Particle, SceneObject> _presetObjects = new();
     private int _maxParticles = ParticlePresetSimulation.SafetyLimit;
+    private int? _simulatedDebrisImpact;
 
     public JsonObject? Preset => _preset?.Document;
+    internal TerrainDebris? TerrainDebris => _preset?.Debris;
+    internal int? TerrainDebrisImpact
+    {
+        get
+        {
+            if (!Keyframes.TryGetValue("particle.emitting", out var track) || track.Count == 0)
+                return Emitting ? 0 : null;
+            int? first = null;
+            foreach (var key in track)
+                if (Timeline.TryConvertKeyframeValue(key.Value, out float value) && value >= 0.5f &&
+                    (first == null || key.Frame < first.Value))
+                    first = key.Frame;
+            return first;
+        }
+    }
     public int Seed = 0;
     public bool Freeze = false;
     public string AttractorObjectId = "";
@@ -158,7 +174,7 @@ public class ParticleSpawnerSceneObject : SceneObject
     public void SimulateToTime(float timelineSeconds, Viewport viewport, SpawnMenu spawnMenu)
     {
         ApplyPerformanceLimit();
-        if (IsRuntimeTransient || RuntimeError != null)
+        if (IsRuntimeTransient || (RuntimeError != null && TerrainDebris == null))
             return;
 
         _runtimeViewport = viewport;
@@ -167,10 +183,15 @@ public class ParticleSpawnerSceneObject : SceneObject
         float target = Math.Max(0f, timelineSeconds);
         if (target + 0.0001f < _simulatedTimeSeconds)
             ResetRuntime();
+        if (RuntimeError != null) return;
+
+        if (TerrainDebris != null)
+            AdvancePreset(0, viewport);
 
         float remaining = target - _simulatedTimeSeconds;
-        while (remaining > 0.0001f)
+        while (remaining > 0.0001f && RuntimeError == null)
         {
+            if (TerrainDebris != null && _presetSimulation is { FinishedDebris: true }) break;
             float chunk = MathF.Min(remaining, 1f / 120f);
             StepInternal(chunk, viewport, spawnMenu);
             _simulatedTimeSeconds += chunk;
@@ -179,6 +200,19 @@ public class ParticleSpawnerSceneObject : SceneObject
 
         _simulatedTimeSeconds = target;
         if (_preset != null) SyncPresetObjects(viewport, spawnMenu);
+    }
+
+    internal void SimulateTerrainDebris(int frame, float fps, Viewport viewport, SpawnMenu spawnMenu)
+    {
+        if (TerrainDebris == null) return;
+        int? impact = TerrainDebrisImpact;
+        if (_simulatedDebrisImpact != impact || impact == null || frame < impact.Value)
+        {
+            if (_presetSimulation != null || RuntimeError != null) ResetRuntime();
+            _simulatedDebrisImpact = impact;
+        }
+        if (impact is { } start && frame >= start)
+            SimulateToTime((frame - start) / fps, viewport, spawnMenu);
     }
 
     internal void ApplyPerformanceLimit()
@@ -297,7 +331,10 @@ public class ParticleSpawnerSceneObject : SceneObject
         rotation.m30 = rotation.m31 = rotation.m32 = 0;
         try
         {
-            _presetSimulation.Advance(dt, Emitting, GetWorldPosition(), rotation);
+            _presetSimulation.DebrisScale = scale.x;
+            mat4 placement = TerrainDebris != null ? GetWorldMatrix() : world;
+            _presetSimulation.Advance(dt, TerrainDebris != null || Emitting,
+                new vec3(placement.m30, placement.m31, placement.m32), rotation);
         }
         catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
         {
@@ -328,7 +365,18 @@ public class ParticleSpawnerSceneObject : SceneObject
         {
             if (!_presetObjects.TryGetValue(particle, out SceneObject? root))
             {
-                root = spawnMenu.CreatePresetParticle(particle.Preset, particle.TypeIndex);
+                if (particle.DebrisCell is { } cell)
+                {
+                    try { root = spawnMenu.CreateTerrainDebrisParticle(cell, particle.Preset.Debris!.ResourcePack); }
+                    catch (InvalidDataException ex)
+                    {
+                        ResetRuntime();
+                        RuntimeError = ex.Message;
+                        Console.Error.WriteLine($"Particle simulation '{Name}' stopped: {ex.Message}");
+                        return;
+                    }
+                }
+                else root = spawnMenu.CreatePresetParticle(particle.Preset, particle.TypeIndex);
                 MarkRuntimeNode(root);
                 viewport.SceneObjects.Add(root);
                 _presetObjects.Add(particle, root);

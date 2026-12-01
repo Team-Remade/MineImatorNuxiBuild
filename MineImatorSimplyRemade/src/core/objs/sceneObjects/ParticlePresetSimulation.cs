@@ -29,6 +29,7 @@ public sealed class ParticlePresetSimulation : IDisposable
         public ParticlePreset Preset => Source.Preset;
         public mat4? RigidRotation;
         public int TypeIndex;
+        internal TerrainDebrisCell? DebrisCell;
         public vec3 Position, Velocity, Acceleration, VelocityMultiplier;
         public vec3 Rotation, AngularVelocity, AngularAcceleration, AngularMultiplier;
         public vec3 Direction, StartColor, Color, MixColor;
@@ -52,12 +53,14 @@ public sealed class ParticlePresetSimulation : IDisposable
     private ParticleRigidBodyWorld? _physics;
     private double _remainder;
     public List<Particle> Particles { get; } = [];
+    internal bool FinishedDebris => _root.Fired && Particles.Count == 0 && _followUps.Count == 0;
     public vec3? AttractorPosition { get; set; }
     public float AttractorForce { get; set; }
     public ParticlePathRegion? PathRegion { get; set; }
     internal Func<string, ParticlePreset?>? ResolveFollowUp { get; set; }
     internal Func<IReadOnlyList<ClothTriangle>>? SceneColliders { get; set; }
     internal vec3 Gravity { get; set; } = new(0, -9.81f, 0);
+    internal float DebrisScale { get; set; } = 1f;
 
     public ParticlePresetSimulation(ParticlePreset preset, int seed, int maxParticles = SafetyLimit)
     {
@@ -72,6 +75,15 @@ public sealed class ParticlePresetSimulation : IDisposable
     {
         if (!float.IsFinite(seconds) || seconds < 0)
             throw new ArgumentOutOfRangeException(nameof(seconds));
+        if (emitting && _root.Preset.Debris is { } debris && !_root.Fired)
+        {
+            if (debris.Cells.Length > _maxParticles)
+                throw new InvalidDataException("The terrain debris burst exceeds the project's particle limit.");
+            foreach (var cell in debris.Cells)
+                Particles.Add(Spawn(_root, 0, origin, rotation, null, cell));
+            _root.Count = Particles.Count;
+            _root.Fired = true;
+        }
         _remainder += seconds;
         const double fixedStep = 1d / 60d;
         while (_remainder + 1e-7 >= fixedStep)
@@ -83,7 +95,7 @@ public sealed class ParticlePresetSimulation : IDisposable
 
     private void Tick(bool emitting, vec3 origin, mat4 rotation)
     {
-        if (emitting) Emit(_root, origin, rotation);
+        if (emitting && _root.Preset.Debris == null) Emit(_root, origin, rotation);
         for (int i = 0; i < _followUps.Count;)
         {
             Emitter emitter = _followUps[i];
@@ -212,7 +224,7 @@ public sealed class ParticlePresetSimulation : IDisposable
             ResolveFollowUp == null) return;
         string target = Text(type, DeathSpawnerKey);
         if (target.Length == 0) return;
-        if (ResolveFollowUp(target) is not { } preset)
+        if (ResolveFollowUp(target) is not { Debris: null } preset)
         {
             if (_missingFollowUps.Add(target))
                 Console.Error.WriteLine($"Particle follow-up spawner '{target}' is missing or has no preset.");
@@ -234,7 +246,8 @@ public sealed class ParticlePresetSimulation : IDisposable
         Particles.RemoveAt(index);
     }
 
-    private Particle Spawn(Emitter emitter, int typeIndex, vec3 origin, mat4 rotation, float? burstFraction)
+    private Particle Spawn(Emitter emitter, int typeIndex, vec3 origin, mat4 rotation, float? burstFraction,
+        TerrainDebrisCell? cell = null)
     {
         JsonObject type = emitter.Preset.Types[typeIndex];
         JsonObject settings = emitter.Preset.Settings;
@@ -277,6 +290,21 @@ public sealed class ParticlePresetSimulation : IDisposable
             Text(settings, "spawn_region_type") == "path" && PathRegion is { } region)
             p.Position = PathPoint(settings, random, region, burstFraction);
         p.Color = p.StartColor;
+        if (cell != null)
+        {
+            var debris = emitter.Preset.Debris!;
+            vec3 outward = cell.Center - debris.Center;
+            outward.y = 0;
+            if (outward.Length > 0) outward = outward.Normalized;
+            p.DebrisCell = cell;
+            p.Position = origin + (rotation * new vec4(cell.Center * DebrisScale, 0)).xyz;
+            p.Velocity += (rotation * new vec4(outward + vec3.UnitY * (0.6f + random.NextSingle() * 0.4f), 0)).xyz *
+                debris.Speed;
+            p.RotationPrefix = rotation;
+            p.AngularVelocity += new vec3(random.NextSingle() - 0.5f, random.NextSingle() - 0.5f,
+                random.NextSingle() - 0.5f) * debris.Speed * 20f;
+            p.Scale *= DebrisScale;
+        }
         if (Text(type, "temp_type", "template") == "template")
         {
             int frames = Sprite(Text(type, "sprite_template", "generic")).Frames;
@@ -285,7 +313,7 @@ public sealed class ParticlePresetSimulation : IDisposable
         if (Flag(type, RigidBodyKey) && p.Scale > 0 && p.Alpha > 0)
         {
             _physics ??= new ParticleRigidBodyWorld(_maxParticles);
-            bool box = Text(type, "temp_type", "template") == "templateobj";
+            bool box = cell != null || Text(type, "temp_type", "template") == "templateobj";
             float size = box ? 1f : Sprite(Text(type, "sprite_template", "generic")).Size;
             p.Body = _physics.AddParticle(p.Position, p.RotationPrefix * DegreesRotation(p.Rotation),
                 p.Velocity + p.Direction * p.DirectionSpeed, p.AngularVelocity,

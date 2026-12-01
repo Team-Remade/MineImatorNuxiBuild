@@ -1,7 +1,9 @@
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Cyotek.Data.Nbt;
 using GlmSharp;
+using Hexa.NET.ImGui;
 using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.history;
 using MineImatorSimplyRemade.core.mdl;
@@ -160,6 +162,136 @@ internal static partial class Program
             libraryEmitter.ResetRuntime();
             manager.Manifest.ObjectLibrary.Remove(source);
             manager.Manifest.Settings.MaxParticlesPerSpawner = originalLimit;
+        }
+    }
+
+    private static void ParticleTerrainDebris(Fixture f)
+    {
+        var cells = new SchematicDebrisRegion(0, 1, 2, 1, 1, 2).Cells(4, 3, 5).ToArray();
+        Equal(28, cells[0].Index, "Schematic offset uses Y/Z/X storage order");
+        Equal(new vec3(-1.5f, 1.5f, 0), cells[0].Center, "Schematic block center in local space");
+        Equal(new vec3(-0.5f, 1.5f, 0), cells[1].Center, "End coordinate is inclusive");
+        try
+        {
+            _ = new SchematicDebrisRegion(0, 0, 0, 4, 0, 0).Cells(4, 3, 5).ToArray();
+            throw new Exception("Out-of-range debris box should fail");
+        }
+        catch (InvalidDataException) { }
+
+        var box = new SchematicDebrisRegion(0, 0, 0, 4, 4, 4);
+        var cylinder = box with { Shape = SchematicDebrisShape.Cylinder };
+        var ellipsoid = box with { Shape = SchematicDebrisShape.Ellipsoid };
+        bool Includes(SchematicDebrisRegion region, int index) => region.Cells(5, 5, 5).Any(cell => cell.Index == index);
+        Check(Includes(box, 0) && !Includes(cylinder, 0) && !Includes(ellipsoid, 0),
+            "Curved bounds exclude voxels in the box's corners");
+        Check(Includes(cylinder, 10) && !Includes(ellipsoid, 10) && Includes(ellipsoid, 12),
+            "Cylinder keeps its radius at the ends; ellipsoid narrows there");
+        var offsetBox = new SchematicDebrisRegion(1, 1, 1, 3, 3, 3) { Shape = SchematicDebrisShape.Ellipsoid };
+        var dimensions = new vec3(5);
+        Equal(offsetBox with { MinX = 0 }, Viewport.MoveDebrisBounds(offsetBox, dimensions, 0, new vec3(-2, 1, 0)),
+            "Dragging a face only changes its own edge and clamps to the schematic");
+        Equal(offsetBox with { MaxY = 1 }, Viewport.MoveDebrisBounds(offsetBox, dimensions, 3, new vec3(0, -8, 0)),
+            "Dragging the opposite face cannot invert the box");
+        Equal(offsetBox with { MinX = 2, MaxX = 4, MinZ = 0, MaxZ = 2 },
+            Viewport.MoveDebrisBounds(offsetBox, dimensions, 6, new vec3(8, 0.4f, -0.8f)),
+            "Moving snaps and clamps each axis without resizing or changing the shape");
+
+        var preset = new ParticlePreset(new TerrainDebris(5, "",
+            [new("stone", "", cells[0].Center), new("stone", "", cells[1].Center)]).CreatePreset());
+        using var sim = new ParticlePresetSimulation(preset, 12) { DebrisScale = 2 };
+        var origin = new vec3(5, 6, 7);
+        var rotation = mat4.RotateY(MathF.PI / 2);
+        sim.Advance(0, true, origin, rotation);
+        Equal(2, sim.Particles.Count, "One particle per occupied cell, already present at impact");
+        var left = sim.Particles[0];
+        Check(left.Body != null, "Debris uses a rigid body");
+        Near(5, left.Position.x, "Rotated start X");
+        Near(9, left.Position.y, "Scaled start Y");
+        Near(10, left.Position.z, "Rotated start Z");
+        sim.Advance(ParticlePresetSimulation.TimeStep, true, origin, rotation);
+        Equal(2, sim.Particles.Count, "Burst fires once");
+        Check(left.Position.y > 9 && left.Position.z > 10, "Debris launches upward and outward");
+        using var limited = new ParticlePresetSimulation(preset, 12, 1);
+        try
+        {
+            limited.Advance(0, true, origin, rotation);
+            throw new Exception("A capped burst must not truncate the selected terrain");
+        }
+        catch (InvalidDataException) { Equal(0, limited.Particles.Count, "Over-limit creation is atomic"); }
+    }
+
+    private static unsafe void ParticleTerrainDebrisHandles(Fixture f)
+    {
+        var previous = ImGui.GetCurrentContext();
+        var context = ImGui.CreateContext();
+        var selection = SelectionManager.Instance!;
+        selection.ClearSelection();
+        try
+        {
+            var io = ImGui.GetIO();
+            io.IniFilename = null;
+            io.LogFilename = null;
+            io.DisplaySize = new(800, 800);
+            io.DeltaTime = 1f / 60;
+            io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures;
+
+            var viewport = new Viewport { PropertiesPanel = new PropertiesPanel() };
+            var terrain = new SceneObject { SchematicDimensions = new vec3(7), PivotOffset = vec3.Zero };
+            terrain.SetLocalPosition(new vec3(3, 0, 0));
+            terrain.SetLocalRotation(new vec3(0, 0.3f, 0));
+            terrain.AssignObjectId();
+            viewport.SceneObjects.Add(terrain);
+            selection.SelectObject(terrain);
+            var initial = new SchematicDebrisRegion(1, 1, 1, 3, 3, 3) { Shape = SchematicDebrisShape.Ellipsoid };
+            var editor = new PropertiesPanel.DebrisBoundsEditor(terrain, terrain, initial) { ShowHandles = true };
+            typeof(PropertiesPanel).GetProperty("TerrainDebrisEditor", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(viewport.PropertiesPanel, editor);
+            const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+            var input = typeof(Viewport).GetMethod("HandleTerrainDebrisInput", privateInstance)!;
+            var overlay = typeof(Viewport).GetMethod("RenderTerrainDebrisOverlay", privateInstance)!;
+            var min = new System.Numerics.Vector2(20, 40);
+            var size = new System.Numerics.Vector2(600);
+            var camera = viewport.Camera;
+            camera.Target = (terrain.GetWorldMatrix() * new vec4(-1, 2.5f, -1, 1)).xyz;
+            camera.Distance = 8;
+
+            System.Numerics.Vector2 Screen(vec3 local) =>
+                camera.UnprojectPosition((terrain.GetWorldMatrix() * new vec4(local, 1)).xyz, min, size);
+            (bool Captured, int Vertices) Frame(System.Numerics.Vector2 mouse, bool down = false)
+            {
+                io.AddMousePosEvent(mouse.X, mouse.Y);
+                io.AddMouseButtonEvent(0, down);
+                ImGui.NewFrame();
+                ImGui.SetNextWindowPos(new(10, 10), ImGuiCond.Always);
+                ImGui.SetNextWindowSize(new(700, 750), ImGuiCond.Always);
+                ImGui.Begin("Debris bounds");
+                bool captured = (bool)input.Invoke(viewport, [camera, min, size, false])!;
+                var draw = ImGui.GetWindowDrawList();
+                int before = draw.VtxBuffer.Size;
+                overlay.Invoke(viewport, [camera, min, size]);
+                int vertices = draw.VtxBuffer.Size - before;
+                ImGui.End();
+                ImGui.Render();
+                return (captured, vertices);
+            }
+
+            var face = new vec3(0.5f, 2.5f, -1);
+            var start = Screen(face);
+            var end = Screen(face + vec3.UnitX);
+            Frame(start);
+            Check(Frame(start).Vertices > 100, "Ellipsoid outline and handles render in the viewport draw list");
+            Check(Frame(start, true).Captured, "Clicking projected face handle captures viewport input");
+            Check(Frame(end, true).Captured, "Face drag keeps input capture");
+            Frame(end);
+            Equal(initial with { MaxX = 4 }, editor.Region, "Mouse drag resizes the rotated schematic by one block");
+            editor.ShowHandles = false;
+            Equal(0, Frame(end).Vertices, "Closing bounds edit removes its overlay");
+        }
+        finally
+        {
+            selection.ClearSelection();
+            ImGui.DestroyContext(context);
+            ImGui.SetCurrentContext(previous);
         }
     }
 
@@ -686,7 +818,10 @@ internal static partial class Program
             using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
             MineImatorLoader.Instance.Initialize(gl);
             versionRoot.SetValue(null, Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3"));
-            foreach (string block in new[] { "cake", "grass_block" })
+            var registeredBlocks = (List<string>)typeof(BlockRegistry)
+                .GetField("_blocks", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            registeredBlocks.Add("stone");
+            foreach (string block in new[] { "cake", "grass_block", "stone" })
             {
                 typeof(BlockRegistry).GetMethod("ParseBlockstate", BindingFlags.Static | BindingFlags.NonPublic,
                     [typeof(string), typeof(string)])!
@@ -791,6 +926,7 @@ internal static partial class Program
                 foreach (Mesh pick in blockEmitter.Visuals) pick.Dispose();
                 viewport.SceneObjects.Remove(blockEmitter);
             }
+            TerrainDebrisGraphics(viewport, spawn);
             Equal(Silk.NET.OpenGL.GLEnum.NoError, gl.GetError(), "Particle OpenGL errors");
             Console.WriteLine($"PASS Particle graphics: {changed} visible pixels");
 
@@ -803,6 +939,99 @@ internal static partial class Program
                         Silk.NET.OpenGL.GLEnum.UnsignedByte, pointer);
                 gl.BindTexture(Silk.NET.OpenGL.GLEnum.Texture2D, 0);
                 return pixels;
+            }
+
+            static void TerrainDebrisGraphics(Viewport viewport, SpawnMenu spawn)
+            {
+                using var fixture = new Fixture();
+                var root = new TagCompound("Schematic");
+                root.Value.Add(new TagShort("Width", 5));
+                root.Value.Add(new TagShort("Height", 1));
+                root.Value.Add(new TagShort("Length", 5));
+                root.Value.Add(new TagInt("Version", 2));
+                var palette = new TagCompound("Palette");
+                palette.Value.Add(new TagInt("minecraft:air", 0));
+                palette.Value.Add(new TagInt("minecraft:stone", 1));
+                root.Value.Add(palette);
+                byte[] blocks = new byte[25];
+                blocks[0] = blocks[11] = blocks[12] = blocks[13] = 1;
+                root.Value.Add(new TagByteArray("BlockData", blocks));
+                string path = fixture.File("debris.schem", "");
+                using (var stream = File.Create(path)) new NbtDocument(root).Save(stream);
+                byte[] sourceBytes = File.ReadAllBytes(path);
+                var original = spawn.SpawnSchematicFromPath(path) ?? throw new Exception("Could not load test schematic");
+                original.SetLocalPosition(new vec3(4, 2, 6));
+                var timeline = new Timeline { Viewport = viewport };
+                timeline.SetCurrentFrame(12);
+                var region = new SchematicDebrisRegion(2, 0, 2, 2, 0, 2);
+                var emitter = spawn.CreateTerrainDebris(original, region, 5, timeline);
+                var cut = viewport.SceneObjects.Single(obj => obj.SceneryCutout != null);
+                Equal(120, original.Visuals.Sum(mesh => mesh.Vertices.Count), "Original three joined cubes and a corner cube");
+                Equal(108, cut.Visuals.Sum(mesh => mesh.Vertices.Count), "Cutout remeshes both newly exposed faces");
+                Check(sourceBytes.SequenceEqual(File.ReadAllBytes(path)), "Extraction leaves the source file untouched");
+                timeline.SetCurrentFrame(11);
+                emitter.SimulateTerrainDebris(11, 30, viewport, spawn);
+                Check(original.GetEffectiveVisibility() && !cut.GetEffectiveVisibility() && emitter.ActiveParticleCount == 0,
+                    "The frame before impact shows only intact terrain");
+                Equal(40, viewport.GetParticleColliders().Count, "Before impact only intact terrain collides");
+                timeline.SetCurrentFrame(12);
+                emitter.SimulateTerrainDebris(12, 30, viewport, spawn);
+                var particle = viewport.SceneObjects.Single(obj => obj.IsRuntimeTransient);
+                Check(!original.GetEffectiveVisibility() && cut.GetEffectiveVisibility(), "Impact replaces the intact terrain");
+                Equal(36, viewport.GetParticleColliders().Count, "At impact only the cutout collides");
+                Equal(new vec3(4, 2.5f, 6), particle.GetWorldPosition(), "Particle starts at the removed block center");
+                Check(particle.Visuals.Any(mesh => mesh.TextureId != 0), "Debris uses the removed block's texture");
+                emitter.SimulateTerrainDebris(15, 30, viewport, spawn);
+                Check(particle.GetWorldPosition().y > 2.5f, "Particle moves after impact");
+                timeline.SetCurrentFrame(11);
+                emitter.SimulateTerrainDebris(11, 30, viewport, spawn);
+                Check(!viewport.SceneObjects.Any(obj => obj.IsRuntimeTransient) && original.GetEffectiveVisibility(),
+                    "Backward seeking removes runtime debris and restores terrain");
+
+                cut.DebrisSpawnerId = "";
+                Equal(cut, spawn.FindTerrainDebrisCutout(emitter), "Legacy generated names still match their cutout");
+                var beforeCut = ProjectSceneSerializer.CaptureObjectState(cut);
+                var beforeEmitter = ProjectSceneSerializer.CaptureObjectState(emitter);
+                var reshaped = new SchematicDebrisRegion(0, 0, 0, 4, 0, 4) { Shape = SchematicDebrisShape.Cylinder };
+                spawn.UpdateTerrainDebris(emitter, cut, reshaped);
+                Equal(36, cut.Visuals.Sum(mesh => mesh.Vertices.Count), "Reshaping leaves the cube outside the cylinder");
+                Equal(3, emitter.TerrainDebris!.Cells.Length, "Reshaping updates the debris layout too");
+                Equal<int?>(12, emitter.TerrainDebrisImpact, "Reshaping preserves the impact animation");
+                emitter.Name = "Meteor damage";
+                Equal(cut, spawn.FindTerrainDebrisCutout(emitter), "Linked cutout survives emitter rename");
+                try
+                {
+                    spawn.UpdateTerrainDebris(emitter, cut, new SchematicDebrisRegion(4, 0, 4, 4, 0, 4));
+                    throw new Exception("Applying empty bounds should fail");
+                }
+                catch (InvalidDataException) { }
+                Equal(reshaped, cut.SceneryCutout, "A rejected edit preserves the cutout");
+                Equal(3, emitter.TerrainDebris!.Cells.Length, "A rejected edit preserves particles");
+                var afterCut = ProjectSceneSerializer.CaptureObjectState(cut);
+                var afterEmitter = ProjectSceneSerializer.CaptureObjectState(emitter);
+                var properties = new PropertiesPanel { SpawnMenu = spawn };
+                ProjectSceneSerializer.ApplyObjectStates(properties, [(cut, beforeCut), (emitter, beforeEmitter)]);
+                Equal(108, cut.Visuals.Sum(mesh => mesh.Vertices.Count), "Undo restores old cutout geometry");
+                Equal(1, emitter.TerrainDebris!.Cells.Length, "Undo restores old particle layout");
+                ProjectSceneSerializer.ApplyObjectStates(properties, [(cut, afterCut), (emitter, afterEmitter)]);
+                Equal(36, cut.Visuals.Sum(mesh => mesh.Vertices.Count), "Redo restores reshaped cutout geometry");
+
+                var manifest = new ProjectManifest();
+                ProjectSceneSerializer.WriteSceneToManifest(manifest, viewport);
+                var saved = JsonSerializer.Deserialize(JsonSerializer.Serialize(manifest, AppJsonContext.Default.ProjectManifest),
+                    AppJsonContext.Default.ProjectManifest)!;
+                var loaded = new Viewport();
+                var loadedSpawn = new SpawnMenu { Viewport = loaded, Gl = spawn.Gl };
+                ProjectSceneSerializer.LoadSceneFromManifest(saved, loaded, loadedSpawn);
+                var loadedCut = loaded.SceneObjects.Single(obj => obj.SceneryCutout != null);
+                Equal(reshaped, loadedCut.SceneryCutout, "Cutout bounds and shape survive project round trip");
+                Equal(36, loadedCut.Visuals.Sum(mesh => mesh.Vertices.Count), "Cutout geometry survives project reload");
+                var loadedEmitter = loaded.SceneObjects.OfType<ParticleSpawnerSceneObject>().Single();
+                Equal<int?>(12, loadedEmitter.TerrainDebrisImpact, "Impact frame survives project round trip");
+                Equal(loadedCut, loadedSpawn.FindTerrainDebrisCutout(loadedEmitter), "Cutout linkage survives project reload");
+                foreach (var obj in viewport.SceneObjects.Concat(loaded.SceneObjects))
+                    foreach (var mesh in obj.Visuals) mesh.Dispose();
+                Console.WriteLine("PASS Terrain debris: cutout, impact, backward seek and project reload");
             }
         }
         finally

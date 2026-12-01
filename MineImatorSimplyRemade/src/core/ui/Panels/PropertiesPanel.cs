@@ -4085,6 +4085,7 @@ public partial class PropertiesPanel : UiPanel
         // ── Scenery (schematic / meshcache) Tiling ─────────────────────────────
         if (string.Equals(_currentObject.SpawnCategory, "Scenery", StringComparison.Ordinal) &&
             !string.IsNullOrWhiteSpace(_currentObject.SourceAssetPath) &&
+            _currentObject.SceneryCutout == null &&
             ImGui.CollapsingHeader(Localization.Label("text.panel.properties.schematic_tiling", "Schematic Tiling")))
         {
             UiText.Wrapped(Localization.T("text.panel.properties.repeat_the_block_along_each_axis_each_axis_is_limited_to_1_1000"));
@@ -4114,6 +4115,9 @@ public partial class PropertiesPanel : UiPanel
             ImGui.Spacing();
             UiText.Disabled(Localization.Format("text.panel.properties.total_blocks", _currentObject.GetEffectiveTileX() * _currentObject.GetEffectiveTileY() * _currentObject.GetEffectiveTileZ()));
         }
+
+        if (_currentObject.SpawnCategory == "Scenery")
+            RenderTerrainDebrisProperties(_currentObject);
 
         if (string.Equals(_currentObject.SpawnCategory, "Items", StringComparison.OrdinalIgnoreCase) &&
             ImGui.CollapsingHeader(Localization.Label("text.panel.properties.item", "Item")))

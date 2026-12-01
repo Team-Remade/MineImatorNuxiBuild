@@ -299,6 +299,34 @@ if the spawner reports that the limit was exceeded.
 Rigid particles use the scene pose evaluated for each update; jumping directly
 to a time does not replay intermediate poses of animated colliders.
 
+### Terrain debris bursts
+
+1. Select an imported voxel schematic and move the playhead to the impact
+   frame. Open **Properties > Terrain Debris**.
+2. Choose **Box**, **Ellipsoid** (equal extents make a sphere), or **Cylinder**
+   (along the schematic's Y axis). Enable **Edit Bounds in Viewport**, then
+   drag the white center handle to move the area or the colored face handles
+   to resize it. Handles snap to blocks. You can also enter the first and
+   last block coordinates directly, starting at `(0, 0, 0)` at the minimum
+   corner. Curved shapes select blocks whose centers lie inside the outline.
+3. Set the launch speed and click **Create Debris Burst**. At the impact frame,
+   the intact terrain is hidden, the cutout takes its place, and the selected
+   blocks fly up and outward. The source schematic file is not changed.
+
+The effect uses one rigid particle per selected non-air block, up to 256 or the
+project's per-spawner limit, whichever is lower. Debris lasts ten seconds and
+collides with visible terrain, not with other particles. Use an unanimated,
+untiled schematic at the scene root with positive uniform scale. Create one
+burst per schematic instance. Mesh caches,
+embedded models, and blocks without a supported single-block model (including
+liquids) cannot be extracted. The burst and its keyframes are saved with the
+project. To retime it, move the spawner's **Emitting** impact key and both
+terrain **Visible** impact keys together. Select the spawner to adjust its
+launch speed after creation. To reshape an existing burst, select its spawner,
+choose **Edit Bounds in Viewport**, then **Apply Bounds**. This rebuilds both
+the cutout and the particle layout without changing the impact keys; **Cancel**
+leaves the burst as it was.
+
 ## Rigid body physics
 
 Rigid bodies are simulated with [Jolt Physics](https://github.com/jrouwe/JoltPhysics)

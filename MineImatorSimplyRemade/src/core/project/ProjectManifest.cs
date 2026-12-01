@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.material;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.mdl.mineImator;
@@ -532,6 +533,8 @@ public class ProjectSceneObjectEntry
     public int TileY { get; set; } = 1;
     public int TileZ { get; set; } = 1;
     public bool SceneryRandomize { get; set; }
+    public SchematicDebrisRegion? SceneryCutout { get; set; }
+    public string DebrisSpawnerId { get; set; } = "";
 
     // 0 (including absent) uses centered generated block meshes; 1 uses native coordinates.
     public int BlockMeshOriginVersion { get; set; }

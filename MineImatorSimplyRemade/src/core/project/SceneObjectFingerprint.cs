@@ -278,6 +278,18 @@ internal static class SceneObjectFingerprint
         hash.Add(obj.GetEffectiveTileY());
         hash.Add(obj.GetEffectiveTileZ());
         hash.Add(obj.SceneryRandomize);
+        hash.Add(obj.SceneryCutout != null);
+        if (obj.SceneryCutout is { } cutout)
+        {
+            hash.Add(cutout.MinX);
+            hash.Add(cutout.MinY);
+            hash.Add(cutout.MinZ);
+            hash.Add(cutout.MaxX);
+            hash.Add(cutout.MaxY);
+            hash.Add(cutout.MaxZ);
+            hash.Add((int)cutout.Shape);
+            hash.Add(obj.DebrisSpawnerId);
+        }
 
         if (obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane")
         {

@@ -3265,6 +3265,7 @@ public partial class Viewport : UiPanel
         if (OverlaysEnabled)
             RenderPathOverlay(BuildPreparedCamera(activeCamera, activeCamObj), imageMin, imageSize);
         RenderClothVertexOverlay(BuildPreparedCamera(activeCamera, activeCamObj), imageMin, imageSize);
+        RenderTerrainDebrisOverlay(BuildPreparedCamera(activeCamera, activeCamObj), imageMin, imageSize);
 
         // ── Gizmo overlay (rotation arc drawn on the ImGui draw list) ─────────
         if (OverlaysEnabled)
@@ -6649,7 +6650,10 @@ public partial class Viewport : UiPanel
                                        selection != null &&
                                        selection.IsSelected(spawner);
 
-                if (timelinePlaying || !previewSelected && spawner.Preset != null)
+                if (spawner.TerrainDebris != null)
+                    spawner.SimulateTerrainDebris(Timeline.Instance?.CurrentFrame ?? 0,
+                        MathF.Max(1f, Timeline.Instance?.Framerate ?? 30f), this, SpawnMenu);
+                else if (timelinePlaying || !previewSelected && spawner.Preset != null)
                     spawner.SimulateToTime(timelineSeconds, this, SpawnMenu);
                 else if (previewSelected)
                     spawner.Step(deltaTime, this, SpawnMenu);
@@ -8924,6 +8928,8 @@ public partial class Viewport : UiPanel
         if (keyboardBlocked || !ImGui.IsMouseDown(ImGuiMouseButton.Right))
             _input.StopFreeFly();
         if (HandleClothVertexInput(BuildPreparedCamera(camera, sceneObj), imageMin, imageSize, transformToolbarHovered))
+            return;
+        if (HandleTerrainDebrisInput(BuildPreparedCamera(camera, sceneObj), imageMin, imageSize, transformToolbarHovered))
             return;
 
         bool sceneInputCaptured = _input.HasLeftPressCapture || _input.IsDragging || _input.IsGizmoDragging ||
