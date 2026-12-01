@@ -536,8 +536,7 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
         string? invalid = SelectionError();
         if (invalid != null) UiText.Wrapped(Localization.DisplayText(invalid));
         else if (Selection.Count > LargeSelectionWarningThreshold)
-            UiText.Wrapped(Localization.Label("text.panel.world_importer.large_selection_warning",
-                "Large selections use substantial memory and may take a long time to import and build."));
+            UiText.Wrapped(Localization.T("text.panel.world_importer.large_selection_warning"));
         if (ImGui.Button(Localization.Label("text.panel.world_importer.done", "Done"))) ImGui.CloseCurrentPopup();
         ImGui.EndPopup();
     }
@@ -629,8 +628,7 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
         if (ImGui.Button(Localization.Label("text.panel.world_importer.import_selected_area", "Import selected area"), new Vector2(240, 42))) StartRead(preview: false);
         ImGui.EndDisabled();
         if (SelectionError() == null && Selection.Count > LargeSelectionWarningThreshold && ImGui.IsItemHovered())
-            UiText.Tooltip(Localization.Label("text.panel.world_importer.large_selection_warning",
-                "Large selections use substantial memory and may take a long time to import and build."));
+            UiText.Tooltip(Localization.T("text.panel.world_importer.large_selection_warning"));
         if (!ProjectManager.Instance.HasProject)
             ImGui.TextUnformatted(Localization.T("text.panel.world_importer.open_a_project_before_importing"));
         else if (_unknown.Length > 0 && !_allowUnknown)

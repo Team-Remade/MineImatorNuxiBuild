@@ -3149,52 +3149,54 @@ public partial class PropertiesPanel : UiPanel
 
         // The renderer is an app preference, not a project setting, so it stays the same in every project.
         bool pathTracer = Viewport?.UseNuxTRenderer ?? false;
-        if (ImGui.BeginCombo("Renderer##appRenderer", pathTracer ? "NuxT Path Tracer" : "OpenGL"))
+        const string pathTracerKey = "text.panel.properties.nuxt.path_tracer";
+        if (ImGui.BeginCombo(Localization.Label("text.panel.properties.nuxt.renderer", "Renderer##appRenderer"),
+                pathTracer ? Localization.T(pathTracerKey) : "OpenGL"))
         {
             if (ImGui.Selectable("OpenGL", !pathTracer))
                 Viewport?.SetNuxTRenderer(false);
-            if (ImGui.Selectable("NuxT Path Tracer", pathTracer))
+            if (ImGui.Selectable(Localization.Label(pathTracerKey, "NuxT Path Tracer"), pathTracer))
                 Viewport?.SetNuxTRenderer(true);
             ImGui.EndCombo();
         }
         if (ImGui.IsItemHovered())
-            ImGui.SetTooltip("Saved with your app preferences, so it applies to every project. The path tracer only replaces the Rendered viewport mode.");
+            UiText.Tooltip(Localization.T("text.panel.properties.nuxt.renderer_tooltip"));
 
-        if (ImGui.TreeNode("NuxT Path Tracer"))
+        if (ImGui.TreeNode(Localization.Label(pathTracerKey, "NuxT Path Tracer")))
         {
-            ImGui.TextWrapped("Progressive path-tracing quality and output settings. Changes restart the accumulated render.");
-            changed |= ImGui.SliderInt("Samples##nuxt", ref NuxTSamples, 1, 4096);
+            UiText.Wrapped(Localization.T("text.panel.properties.nuxt.description"));
+            changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.samples", "Samples##nuxt"), ref NuxTSamples, 1, 4096);
             RegisterProjectPropertyContext(nameof(NuxTSamples), 1, 4096);
-            changed |= ImGui.SliderInt("Max bounces##nuxt", ref NuxTMaxBounces, 0, 16);
+            changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.nuxt.max_bounces", "Max bounces##nuxt"), ref NuxTMaxBounces, 0, 16);
             RegisterProjectPropertyContext(nameof(NuxTMaxBounces), 0, 16);
-            changed |= ImGui.SliderFloat("Render scale##nuxt", ref NuxTResolutionScale, 0.1f, 1f, "%.2f");
+            changed |= ImGui.SliderFloat(Localization.Label("text.panel.properties.nuxt.render_scale", "Render scale##nuxt"), ref NuxTResolutionScale, 0.1f, 1f, "%.2f");
             RegisterProjectPropertyContext(nameof(NuxTResolutionScale), 0.1f, 1f);
-            changed |= ImGui.SliderFloat("Exposure##nuxt", ref NuxTExposure, 0.05f, 8f, "%.2f");
+            changed |= ImGui.SliderFloat(Localization.Label("text.panel.properties.nuxt.exposure", "Exposure##nuxt"), ref NuxTExposure, 0.05f, 8f, "%.2f");
             RegisterProjectPropertyContext(nameof(NuxTExposure), 0.05f, 8f);
-            changed |= ImGui.InputInt("Seed##nuxt", ref NuxTSeed);
+            changed |= ImGui.InputInt(Localization.Label("text.panel.properties.nuxt.seed", "Seed##nuxt"), ref NuxTSeed);
             RegisterProjectPropertyContext(nameof(NuxTSeed));
-            changed |= ImGui.Checkbox("Denoiser (Intel Open Image Denoise)##nuxt", ref NuxTDenoiserEnabled);
+            changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.nuxt.denoiser", "Denoiser (Intel Open Image Denoise)##nuxt"), ref NuxTDenoiserEnabled);
             RegisterProjectPropertyContext(nameof(NuxTDenoiserEnabled));
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Filters completed NuxT samples on the CPU; intermediate samples remain noisy.");
-            ImGui.SeparatorText("Fog Volumes");
-            changed |= ImGui.SliderFloat("Step size##nuxtFog", ref NuxTVolumeStepSize, 0.02f, 2f, "%.2f blocks",
+                UiText.Tooltip(Localization.T("text.panel.properties.nuxt.denoiser_tooltip"));
+            ImGui.SeparatorText(Localization.T("text.panel.properties.nuxt.fog_volumes"));
+            changed |= ImGui.SliderFloat(Localization.Label("text.panel.properties.nuxt.fog_step_size", "Step size##nuxtFog"), ref NuxTVolumeStepSize, 0.02f, 2f, "%.2f blocks",
                 ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp);
             RegisterProjectPropertyContext(nameof(NuxTVolumeStepSize), 0.02f, 2f);
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Distance between samples while marching through a fog volume. Smaller steps are smoother but slower.");
-            changed |= ImGui.SliderInt("Max steps##nuxtFog", ref NuxTVolumeMaxSteps, 8, 512);
+                UiText.Tooltip(Localization.T("text.panel.properties.nuxt.fog_step_size_tooltip"));
+            changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.nuxt.fog_max_steps", "Max steps##nuxtFog"), ref NuxTVolumeMaxSteps, 8, 512);
             RegisterProjectPropertyContext(nameof(NuxTVolumeMaxSteps), 8, 512);
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Most samples one ray takes through a fog volume; larger volumes use bigger steps instead.");
-            changed |= ImGui.SliderInt("Light samples##nuxtFog", ref NuxTVolumeLightSamples, 0, 32);
+                UiText.Tooltip(Localization.T("text.panel.properties.nuxt.fog_max_steps_tooltip"));
+            changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.nuxt.fog_light_samples", "Light samples##nuxtFog"), ref NuxTVolumeLightSamples, 0, 32);
             RegisterProjectPropertyContext(nameof(NuxTVolumeLightSamples), 0, 32);
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Steps per pass through fog that sample a light. More samples reduce noise in lit fog; 0 lights it with ambient only.");
-            changed |= ImGui.Checkbox("Fog shadows##nuxtFog", ref NuxTVolumeShadows);
+                UiText.Tooltip(Localization.T("text.panel.properties.nuxt.fog_light_samples_tooltip"));
+            changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.nuxt.fog_shadows", "Fog shadows##nuxtFog"), ref NuxTVolumeShadows);
             RegisterProjectPropertyContext(nameof(NuxTVolumeShadows));
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Fog dims the light that reaches surfaces and other fog behind it. Off ignores fog when tracing shadows.");
+                UiText.Tooltip(Localization.T("text.panel.properties.nuxt.fog_shadows_tooltip"));
             ImGui.TreePop();
         }
 
@@ -5304,9 +5306,9 @@ public partial class PropertiesPanel : UiPanel
                 {
                     int alphaMode = (int)(mat?.AlphaMode ?? MaterialAlphaMode.Blend);
                     string[] alphaModes = [
-                        Localization.Label("text.panel.properties.alpha_blend", "Alpha Blend"),
-                        Localization.Label("text.panel.properties.alpha_clip", "Alpha Clip"),
-                        Localization.Label("text.panel.properties.alpha_hashed", "Alpha Hashed")
+                        Localization.T("text.panel.properties.alpha_blend"),
+                        Localization.T("text.panel.properties.alpha_clip"),
+                        Localization.T("text.panel.properties.alpha_hashed")
                     ];
                     if (ImGui.Combo(Localization.Label("text.panel.properties.alpha_mode", "Alpha Mode"), ref alphaMode,
                             alphaModes, alphaModes.Length))

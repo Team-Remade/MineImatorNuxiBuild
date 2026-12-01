@@ -516,6 +516,14 @@ build output or modify the supplied project to make this check pass.
 
 ## Implementation notes
 
+### UI localization
+
+Add English fallback text for new `text.*` keys to
+[en_us.json](MineImatorSimplyRemade/data/languages/en_us.json). Other language
+catalogs can omit entries and fall back to English. Use `Localization.Label`
+for ImGui widget labels with stable IDs, and `Localization.T` for plain display
+text such as tooltips and combo previews.
+
 ### Meshcache scenery
 
 `MeshCacheData` reads big-endian QDataStream scalars and little-endian raw
