@@ -150,6 +150,16 @@ public class OutlineSettings
 
     public OutlineSettings Clone() => (OutlineSettings)MemberwiseClone();
 
+    internal void Validate()
+    {
+        foreach (var control in Controls)
+        {
+            float value = GetValue(control.Key);
+            if (!float.IsFinite(value) || value < control.Min || value > control.Max)
+                throw new InvalidDataException($"Outline {control.Key} is outside its supported range.");
+        }
+    }
+
     public static readonly (string Key, string Label, float Min, float Max)[] Controls =
     [
         ("color.r", "Color R", 0f, 1f),

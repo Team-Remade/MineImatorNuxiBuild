@@ -6,6 +6,7 @@ using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.ui;
+using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 using GL = Silk.NET.OpenGL.GL;
 using GLEnum = Silk.NET.OpenGL.GLEnum;
@@ -54,7 +55,7 @@ internal static partial class Program
             Panel = new PropertiesPanel
             {
                 TransparentBackground = false, ShadowsEnabled = false, FogEnabled = false,
-                ColorManagementEnabled = false, AntiAliasingEnabled = false
+                ColorManagementEnabled = false, AntiAliasingEnabled = false, IndirectLightingEnabled = false
             };
             Viewport = new PanelViewport { Gl = Gl, OverlaysEnabled = false, PropertiesPanel = Panel };
             Viewport.InitFramebuffer(width, height);
@@ -213,10 +214,9 @@ internal static partial class Program
     /// Draws a red quad in the upper-left corner through the OpenGL preview renderer and the Veldrid scene
     /// renderer. Both images must put red in the same place, which a centre-pixel check cannot prove.
     /// </summary>
-    private static void VeldridSceneOrientation(VeldridPostHarness harness, GlPostOracle oracle)
+    private static void VeldridSceneOrientation(VeldridSceneRenderer renderer, GlPostOracle oracle)
     {
         var gl = oracle.Gl;
-        using var renderer = new VeldridSceneRenderer(harness.Device, gl);
         using var preview = new PreviewRenderer(gl, 64) { AutoRotateSpeed = 0 };
         var camera = new Camera { Target = vec3.Zero, Pitch = 0, Yaw = 0, Distance = 4 };
         using var quad = new PlaneMesh(gl, 3, 3, PlaneOrientation.XY)
@@ -412,14 +412,178 @@ internal static partial class Program
         }
     }
 
+    private static List<string> VeldridScenePassParity(VeldridSceneRenderer renderer, VeldridPostHarness harness, GlPostOracle oracle)
+    {
+        const uint width = 94, height = 62;
+        var panel = new PropertiesPanel
+        {
+            TransparentBackground = true, UseSky = false, FogEnabled = false, ShadowsEnabled = false,
+            AntiAliasingEnabled = false, IndirectLightingEnabled = false, AmbientOcclusionEnabled = false,
+            AmbientOcclusionRadius = 9f, AmbientOcclusionStrength = 2f, AmbientOcclusionRatioBalance = 0.8f,
+            AmbientOcclusionSampleCount = 64, SunShadowBufferSize = 256, PointShadowBufferSize = 256, SpotShadowBufferSize = 256
+        };
+        var viewport = new PanelViewport { Gl = oracle.Gl, PropertiesPanel = panel, OverlaysEnabled = false, UseNuxTRenderer = false };
+        viewport.InitFramebuffer(width, height);
+        viewport.ToggleHighQualityPreview();
+        var preview = new PanelViewport { Gl = oracle.Gl, MainViewport = viewport, IsPreviewViewport = true, OverlaysEnabled = false };
+        preview.InitPreviewViewport(width, height);
+        using var floor = new PlaneMesh(oracle.Gl, 4, 4, PlaneOrientation.XZ);
+        using var block = new CubeMesh(oracle.Gl);
+        var floorObj = new SceneObject { CastShadow = false, MaterialSettings = new MaterialSettings { DoubleSided = true } };
+        floorObj.SetLocalPosition(new vec3(0, -0.5f, 0));
+        floorObj.Visuals.Add(floor);
+        var caster = new SceneObject { MaterialSettings = new MaterialSettings { AlbedoColor = new vec4(0.7f, 0.4f, 0.3f, 1f) } };
+        caster.Visuals.Add(block);
+        viewport.SceneObjects.AddRange([floorObj, caster]);
+        var camera = new Camera { Target = vec3.Zero, Pitch = 0.4f, Yaw = 0.55f, Distance = 3.5f };
+        var sceneCamera = new CameraSceneObject { Near = 0.1f, Far = 30f, Fov = 48f };
+        var flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        uint target = (uint)typeof(PanelViewport).GetField("_colorTex", flags)!.GetValue(viewport)!;
+        var failures = new List<string>();
+        void Require(bool condition, string message)
+        {
+            if (!condition) failures.Add(message);
+        }
+        byte[] Native()
+        {
+            viewport.RenderVeldridScene(renderer, harness.Processor, camera, sceneCamera, width, height,
+                System.Numerics.Vector2.Zero, new System.Numerics.Vector2(width, height));
+            return oracle.Read(target, width, height);
+        }
+        byte[] Compare(string label, int tolerance = 2, double outlierFraction = 0.002)
+        {
+            preview.RenderScenePublic(camera, sceneCamera, width, height, highQuality: true);
+            var expected = oracle.Read(preview.ColorTexture, width, height);
+            var actual = Native();
+            var (max, mean, _, outliers) = ComparePixels(expected, actual, tolerance);
+            if (outliers > width * height * outlierFraction)
+            {
+                int p = Enumerable.Range(0, actual.Length).First(i => Math.Abs(actual[i] - expected[i]) == max) & ~3;
+                Console.WriteLine($"    pixel ({p / 4 % width}, {p / 4 / width}): GL {string.Join(',', expected[p..(p + 4)])}, native {string.Join(',', actual[p..(p + 4)])}");
+            }
+            Require(outliers <= width * height * outlierFraction && mean < 1.0,
+                $"{label}: {outliers} pixels differ from OpenGL by more than {tolerance}, max {max}, mean {mean:F3}");
+            Console.WriteLine($"  {label}: max {max}, mean {mean:F3}, {outliers} outliers");
+            return actual;
+        }
+        try
+        {
+            var plain = Compare("Scene without screen-space passes");
+            panel.ShadowsEnabled = true;
+            var shadow = Compare("Directional shadow map");
+            Require(ComparePixels(plain, shadow, 8).Outliers > 20, "The caster shadows the floor");
+            caster.CastShadow = false;
+            var noCaster = Compare("Disabled caster invalidates directional shadow");
+            Require(ComparePixels(plain, noCaster, 2).Outliers == 0, "Disabling Cast Shadow restores the unshadowed floor");
+            caster.CastShadow = true;
+            panel.TransparentShadows = true;
+            caster.MaterialSettings!.Transparency = 0.45f;
+            // Stochastic channel coverage rounds differently in HLSL. Bound its outliers as well as mean error.
+            var colored = Compare("Tinted directional shadows", 8, 0.025);
+            panel.TransparentShadows = false;
+            var opaque = Compare("Return to depth-only shadows");
+            Require(ComparePixels(colored, opaque, 4).Outliers > 10, "Colored shadow visibility differs from depth-only");
+            caster.MaterialSettings.Transparency = 0f;
+            panel.FillLightCastsShadows = false;
+            var point = new LightSceneObject { LightRange = 7f, LightShadowEnabled = false };
+            point.SetLocalPosition(new vec3(-1.5f, 1.5f, 1f));
+            viewport.SceneObjects.Add(point);
+            var pointLit = Compare("Point light without a shadow cube");
+            point.LightShadowEnabled = true;
+            var pointShadow = Compare("Point light radial shadow cube");
+            Require(ComparePixels(pointLit, pointShadow, 5).Outliers > 20, "A point shadow changes the receiver");
+            panel.TransparentShadows = true;
+            caster.MaterialSettings.Transparency = 0.45f;
+            Compare("Tinted point shadow cube", 8, 0.025);
+            point.Type = LightType.Spot;
+            point.SetLocalPosition(new vec3(0, 0.8f, -2f));
+            point.LightSpotAngle = 110f;
+            point.LightShadowEnabled = false;
+            var spotLit = Compare("Unshadowed spot cone");
+            point.LightShadowEnabled = true;
+            var spotShadow = Compare("Shadowed spot cone", 8, 0.025);
+            Require(ComparePixels(spotLit, spotShadow, 4).Outliers > 8, "A spot shadow changes lit pixels");
+            viewport.SceneObjects.Remove(point);
+            caster.MaterialSettings.Transparency = 0f;
+            panel.TransparentShadows = false;
+            var redFill = new LightSceneObject { Type = LightType.Fill, Rotation = new vec3(0.8f, -0.8f, 0),
+                LightColor = new vec4(1, 0, 0, 1), LightEnergy = 0.6f, FillLightShadowEnabled = true };
+            var blueFill = new LightSceneObject { Type = LightType.Fill, Rotation = new vec3(0.8f, 1.4f, 0),
+                LightColor = new vec4(0, 0, 1, 1), LightEnergy = 0.6f };
+            viewport.SceneObjects.AddRange([redFill, blueFill]);
+            var oneTile = Compare("One custom fill shadow tile");
+            blueFill.FillLightShadowEnabled = true;
+            var twoTiles = Compare("Two independent custom fill shadow tiles");
+            Require(ComparePixels(oneTile, twoTiles, 4).Outliers > 10, "The second tile shadows its own fill light");
+            viewport.SceneObjects.Remove(redFill);
+            viewport.SceneObjects.Remove(blueFill);
+            panel.ShadowsEnabled = panel.TransparentShadows = false;
+            panel.AmbientOcclusionEnabled = true;
+            var ambient = Compare("AO over opaque participants");
+            Require(ComparePixels(plain, ambient, 3).Outliers > 20, "Contact occlusion changes visible pixels");
+            caster.IncludeInAmbientOcclusion = false;
+            var excluded = Compare("AO-excluded caster drawn after occlusion");
+            Require(ComparePixels(ambient, excluded, 3).Outliers > 20, "Excluded caster no longer occludes the floor");
+            caster.IncludeInAmbientOcclusion = true;
+            var passMode = typeof(PanelViewport).GetField("_renderedPassMode", flags)!;
+            passMode.SetValue(viewport, Enum.Parse(passMode.FieldType, "AmbientOcclusion"));
+            var mask = Native();
+            Require(mask.Where((_, i) => i % 4 == 0).Count(value => value > 5) > 20, "AO-only shows the contact mask");
+            Require(Enumerable.Range(0, mask.Length / 4).All(i => mask[4 * i] == mask[4 * i + 1] &&
+                mask[4 * i] == mask[4 * i + 2] && mask[4 * i + 3] == 255), "AO-only is an opaque grayscale mask, not a shaded scene");
+            panel.AmbientOcclusionEnabled = false;
+            Require(Native().Where((_, i) => i % 4 != 3).All(value => value == 0), "Disabled AO-only is black");
+            passMode.SetValue(viewport, Enum.Parse(passMode.FieldType, "Combined"));
+            sceneCamera.AddEffect(CameraEffectType.Outline);
+            var outline = sceneCamera.Effects[0].Outline;
+            outline.ColorG = 1f;
+            outline.Radius = 2f;
+            var depthEdges = Compare("Depth outline");
+            outline.NormalPass = true;
+            outline.NormalThreshold = 0.05f;
+            var normals = Compare("Depth and normal outline");
+            Require(ComparePixels(plain, depthEdges, 10).Outliers > 40 &&
+                ComparePixels(depthEdges, normals, 10).Outliers > 10, "Depth silhouettes and interior normal edges are visible");
+            sceneCamera.Effects.Clear();
+
+            caster.MaterialSettings!.EmissionEnabled = true;
+            caster.MaterialSettings.EmissionColor = new vec4(1, 0, 0, 1);
+            caster.MaterialSettings.EmissionEnergy = 1f;
+            panel.IndirectLightingEnabled = true;
+            panel.IndirectLightingPrecision = 1f;
+            panel.IndirectLightingStrength = 0f;
+            var noBounce = Compare("Screen-space GI zero strength");
+            panel.IndirectLightingStrength = 1f;
+            panel.IndirectLightingResolutionDivisor = 4;
+            panel.IndirectLightingBounces = 2;
+            var indirect = Compare("Two-bounce quarter-resolution GI and denoising", 8, 0.025);
+            Require(ComparePixels(noBounce, indirect, 4).Outliers > 40, "Bounced light is visible on the receiver");
+            for (int i = 3; i < indirect.Length; i += 4)
+                Equal(noBounce[i], indirect[i], "GI preserves scene alpha");
+            panel.IndirectLightingEnabled = false;
+            panel.ColorManagementEnabled = true;
+            panel.ColorManagementExposure = -1f;
+            caster.MaterialSettings.EmissionEnergy = 3f;
+            var hdr = Compare("HDR scene and display transform");
+            caster.MaterialSettings.EmissionEnergy = 8f;
+            var brighter = Compare("HDR highlight above unit radiance");
+            Require(ComparePixels(hdr, brighter, 4).Outliers > 20, "HDR lighting reaches the display transform unclipped");
+            return failures;
+        }
+        finally
+        {
+            preview.DisposeFramebufferResources();
+            viewport.DisposeFramebufferResources();
+        }
+    }
+
     /// <summary>
     /// The sky and the background image must match the production OpenGL passes. Synthetic textures are injected into
     /// the viewport (as if the loaders had read them) so the test does not depend on installed game assets.
     /// </summary>
-    private static void VeldridBackdropParity(VeldridPostHarness harness, GlPostOracle oracle)
+    private static void VeldridBackdropParity(VeldridSceneRenderer renderer, VeldridPostHarness harness, GlPostOracle oracle)
     {
         uint width = oracle.Width, height = oracle.Height;
-        using var renderer = new VeldridSceneRenderer(harness.Device, oracle.Gl);
         uint target = oracle.CreateTexture(new byte[width * height * 4], (int)width, (int)height, false, false);
         var panel = oracle.Panel;
         float[] clear = [0.18f, 0.18f, 0.18f, 1f];

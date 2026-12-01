@@ -97,6 +97,5 @@ void main()
 
     float lightDistance = length(vWorldPos - uLightPos);
     gl_FragDepth = lightDistance / uFarPlane;
-    if (uTransparentShadows)
-        FragColor = vec4(vec3(lightDistance / uFarPlane), 1.0);
+    FragColor = vec4(vec3(gl_FragDepth), 1.0);
 }

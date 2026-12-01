@@ -42,7 +42,7 @@ public sealed partial class VeldridSceneRenderer
                 (uint)System.Runtime.CompilerServices.Unsafe.SizeOf<SceneUniformData>(),
                 BufferUsage.UniformBuffer | BufferUsage.Dynamic));
             _nativeEmptyCube = _device.ResourceFactory.CreateTexture(new TextureDescription(
-                1, 1, 1, 1, 6, PixelFormat.R8_G8_B8_A8_UNorm,
+                1, 1, 1, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm,
                 TextureUsage.Sampled | TextureUsage.Cubemap, TextureType.Texture2D));
             _nativeEmptyCubeView = _device.ResourceFactory.CreateTextureView(_nativeEmptyCube);
         }
@@ -63,7 +63,7 @@ public sealed partial class VeldridSceneRenderer
             Math.Clamp(color.x, 0f, 1f), Math.Clamp(color.y, 0f, 1f), Math.Clamp(color.z, 0f, 1f));
         var data = new SceneUniformData
         {
-            LightSpaceMatrix = Mesh.ShadowLightSpaceMatrix,
+            LightSpaceMatrix = _directionalShadow?.Matrix ?? mat4.Identity,
             Ambient = ClampColor(Mesh.GlobalAmbientColor) * Math.Clamp(Mesh.GlobalAmbientStrength, 0f, 5f),
             LightDir = new vec3(1f, 1f, 1f).Normalized,
             LightColor = ClampColor(Mesh.GlobalFillLightColor) * Math.Clamp(Mesh.GlobalFillLightStrength, 0f, 5f),
@@ -72,15 +72,18 @@ public sealed partial class VeldridSceneRenderer
             MoonFillLightDir = Mesh.GlobalMoonFillLightDirection,
             MoonFillLightColor = ClampColor(Mesh.GlobalMoonFillLightColor) * Math.Clamp(Mesh.GlobalMoonFillLightStrength, 0f, 5f),
             ShadowDebugMode = Mesh.ShadowDebugMode,
-            MainLightCastsShadows = Mesh.MainFillLightCastsShadows ? 1 : 0,
-            SunFillLightCastsShadows = Mesh.SunFillLightCastsShadows ? 1 : 0,
+            MainLightCastsShadows = Mesh.MainFillLightCastsShadows && !Mesh.SunFillLightCastsShadows && !Mesh.MoonFillLightCastsShadows ? 1 : 0,
+            SunFillLightCastsShadows = Mesh.SunFillLightCastsShadows && !Mesh.MoonFillLightCastsShadows ? 1 : 0,
             MoonFillLightCastsShadows = Mesh.MoonFillLightCastsShadows ? 1 : 0,
             FillLights = fillLights
         };
+        if (_fillShadow != null)
+            for (int slot = 1; slot <= fillLights.ShadowCount; slot++)
+                data.FillLights.SetShadowMatrix(slot, _fillShadowMatrices[slot - 1]);
         _device.UpdateBuffer(_nativeSceneDataBuffer!, 0, ref data);
     }
 
-    private void DrawNativeScene(Mesh mesh, mat4 model, bool forceUnshaded)
+    private VeldridMesh GetDrawGeometry(Mesh mesh)
     {
         bool cacheGeometry = CanCacheGeometry(mesh);
         VeldridMesh gpuMesh;
@@ -89,7 +92,7 @@ public sealed partial class VeldridSceneRenderer
             _seenStaticGeometry.Add(mesh);
             if (!_staticGeometry.TryGetValue(mesh, out var cached) || cached.Version != mesh.GeometryVersion)
             {
-                cached.Mesh?.Dispose();
+                if (cached.Mesh != null) _frameResources.Add(cached.Mesh);
                 gpuMesh = CreateGpuMesh(mesh, BuildVertices(mesh));
                 _staticGeometry[mesh] = (mesh.GeometryVersion, gpuMesh);
             }
@@ -100,7 +103,12 @@ public sealed partial class VeldridSceneRenderer
             gpuMesh = CreateGpuMesh(mesh, BuildVertices(mesh));
             _frameResources.Add(gpuMesh);
         }
+        return gpuMesh;
+    }
 
+    private void DrawNativeScene(Mesh mesh, mat4 model, bool forceUnshaded, Framebuffer? target = null)
+    {
+        var gpuMesh = GetDrawGeometry(mesh);
         bool hasUvs = mesh.TexCoords.Count == mesh.Vertices.Count;
         var texture = hasUvs ? ImportTexture(mesh.TextureId) : _white;
         var alphaMask = hasUvs ? ImportTexture(mesh.AlphaMaskTextureId) : _white;
@@ -110,6 +118,52 @@ public sealed partial class VeldridSceneRenderer
             ? ImportTexture(mesh.SurfaceTexture) : _white;
         var emissionTexture = hasUvs && mesh.EmissionTexture != 0 ? ImportTexture(mesh.EmissionTexture) : _white;
         var glintTexture = hasUvs && mesh.GlintTexture != 0 ? ImportTexture(mesh.GlintTexture) : _white;
+        var pass = _nativeScenePass!;
+        pass.ClearUniforms();
+        SetGeometryUniforms(pass, mesh, model);
+        pass.SetUniformBlock("SceneData", _nativeSceneDataBuffer!);
+        pass.Set("uMVP", _viewProjection * model);
+        pass.Set("uViewProj", _viewProjection);
+        pass.Set("uModel", model);
+        pass.Set("uUseInstancing", false);
+        SetMaterialColorUniforms(pass, mesh);
+        SetSurfaceUniforms(pass, mesh, forceUnshaded);
+
+        pass.SetTexture("uTexture", texture.TextureView, mesh.BlurTexture ? _linearSampler : _pointSampler);
+        pass.SetTexture("uNormalTexture", normalTexture.TextureView, _linearSampler);
+        pass.SetTexture("uEmissionTexture", emissionTexture.TextureView, _linearSampler);
+        pass.SetTexture("uSurfaceTexture", surfaceTexture.TextureView, _linearSampler);
+        pass.SetTexture("uAlphaMask", alphaMask.TextureView, mesh.BlurTexture ? _linearSampler : _pointSampler);
+        pass.SetTexture("uGlintTexture", glintTexture.TextureView, _linearSampler);
+        pass.SetTexture("uShadowMap", _directionalShadow?.View ?? _white.TextureView, _shadowSampler);
+        pass.SetTexture("uCustomFillShadowMap", _fillShadow?.View ?? _white.TextureView, _shadowSampler);
+        pass.SetTexture("uFogRange", _white.TextureView, _pointSampler);
+        pass.SetTexture("uFogSceneDepth", _white.TextureView, _pointSampler);
+        for (int i = 0; i < _pointShadows.Length; i++)
+            pass.SetTexture("uPointShadowMaps", i, _pointShadows[i]?.View ?? _nativeEmptyCubeView!, _pointSampler);
+
+        var blend = mesh.BlendMode switch
+        {
+            MaterialBlendMode.Add => VeldridFullscreenPass.BlendMode.AdditiveAlpha,
+            MaterialBlendMode.Subtract => VeldridFullscreenPass.BlendMode.Subtract,
+            MaterialBlendMode.Multiply => VeldridFullscreenPass.BlendMode.Multiply,
+            MaterialBlendMode.Screen => VeldridFullscreenPass.BlendMode.Screen,
+            _ => VeldridFullscreenPass.BlendMode.Alpha
+        };
+        pass.Draw(_commands, target ?? _target!.Framebuffer, blend, gpuMesh.VertexBuffer, gpuMesh.VertexCount,
+            depthTest: !mesh.DepthTestDisabled,
+            depthWrite: !mesh.DepthTestDisabled && !mesh.DepthWriteDisabled && !mesh.RequiresTranslucentPass,
+            cull: FaceCulling(mesh), fill: _wireframe ? PolygonFillMode.Wireframe : PolygonFillMode.Solid,
+            writeAuxiliaryAttachments: !mesh.RequiresTranslucentPass, issueDraw: false);
+        gpuMesh.Draw(_commands);
+        _hasDraws = true;
+    }
+
+    private static FaceCullMode FaceCulling(Mesh mesh) =>
+        mesh.DoubleSided ? FaceCullMode.None : mesh.CullFrontFaces ? FaceCullMode.Front : FaceCullMode.Back;
+
+    private void SetGeometryUniforms(VeldridFullscreenPass pass, Mesh mesh, mat4 model)
+    {
         float scaleV = 1f, offsetV = 0f;
         if (!string.IsNullOrEmpty(mesh.AnimationKey) &&
             TerrainAtlas.AnimatedTextures.TryGetValue(mesh.AnimationKey, out var animation) &&
@@ -122,19 +176,12 @@ public sealed partial class VeldridSceneRenderer
             offsetV = Mesh.GetAnimatedTextureFrameIndex(animation, animationTime) * scaleV;
         }
 
-        var pass = _nativeScenePass!;
-        pass.ClearUniforms();
-        pass.SetUniformBlock("SceneData", _nativeSceneDataBuffer!);
-        pass.Set("uMVP", _viewProjection * model);
-        pass.Set("uViewProj", _viewProjection);
-        pass.Set("uModel", model);
         pass.Set("uTexOffset", new vec2(0, offsetV));
         pass.Set("uTexScaleV", scaleV);
         pass.Set("uTexUvOffset", mesh.TextureOffset);
         pass.Set("uTexUvRepeat", mesh.TextureRepeat);
         pass.Set("uTexUvMirror", new vec2(mesh.TextureMirror.x ? 1 : 0, mesh.TextureMirror.y ? 1 : 0));
         pass.Set("uIsSkinned", false);
-        pass.Set("uUseInstancing", false);
         pass.Set("uBendEnabled", false);
         pass.Set("uBendHasSourceSegments", false);
         pass.Set("uWindEnabled", mesh.WindActive);
@@ -146,6 +193,10 @@ public sealed partial class VeldridSceneRenderer
             pass.Set("uWindModel", model);
             pass.Set("uWindInverseModel", MathF.Abs(model.Determinant) > 1e-12f ? model.Inverse : mat4.Identity);
         }
+    }
+
+    private static void SetMaterialColorUniforms(VeldridFullscreenPass pass, Mesh mesh)
+    {
         pass.Set("uAlbedo", mesh.RenderAlbedo);
         pass.Set("uBlendColor", mesh.BlendColor);
         pass.Set("uMixColor", mesh.MixColor);
@@ -155,10 +206,21 @@ public sealed partial class VeldridSceneRenderer
         pass.Set("uSubtractRgb", mesh.ColorAdjustments.SubtractRgb);
         pass.Set("uSubtractHsv", mesh.ColorAdjustments.SubtractHsv);
         pass.Set("uAlpha", mesh.Alpha);
-        pass.Set("uPremultiplyBlend", mesh.BlendMode is MaterialBlendMode.Multiply or MaterialBlendMode.Screen);
         pass.Set("uAlphaClipEnabled", mesh.AlphaMode is MaterialAlphaMode.Clip or MaterialAlphaMode.Hashed);
         pass.Set("uAlphaClipThreshold", mesh.AlphaClipThreshold);
         pass.Set("uAlphaHashed", mesh.AlphaMode == MaterialAlphaMode.Hashed);
+        bool hasUvs = mesh.TexCoords.Count == mesh.Vertices.Count;
+        pass.Set("uUseTexture", mesh.TextureId != 0 && hasUvs);
+        pass.Set("uUseAlphaMask", mesh.AlphaMaskTextureId != 0 && hasUvs);
+        pass.Set("uIsTextAlphaMask", mesh.IsTextAlphaMask);
+        pass.Set("uTextOutlineColor", mesh.TextMaskOutlineColor);
+        pass.Set("uPbrEnabled", mesh.PbrEnabled);
+        pass.Set("uTransmission", Math.Clamp(mesh.Transmission, 0f, 1f));
+    }
+
+    private void SetSurfaceUniforms(VeldridFullscreenPass pass, Mesh mesh, bool forceUnshaded)
+    {
+        pass.Set("uPremultiplyBlend", mesh.BlendMode is MaterialBlendMode.Multiply or MaterialBlendMode.Screen);
         pass.Set("uBendSharp", false);
         pass.Set("uEmissionEnabled", mesh.EmissionEnabled);
         pass.Set("uEmissionColor", mesh.EmissionColor);
@@ -166,10 +228,13 @@ public sealed partial class VeldridSceneRenderer
         pass.Set("uEmissionIndirectOnly", mesh.EmissionIndirectOnly);
         pass.Set("uMetallic", mesh.Metallic);
         pass.Set("uRoughness", mesh.UsesDefaultWaterMaterial ? Mesh.WaterSurface.Roughness : mesh.Roughness);
+        pass.Set("uReflection", Math.Clamp(mesh.Reflection, 0f, 1f));
+        pass.Set("uIor", Math.Clamp(mesh.Ior, 1f, 4f));
+        pass.Set("uSpecular", Math.Clamp(mesh.Specular, 0f, 1f));
+        pass.Set("uRefractionDepth", Math.Clamp(mesh.RefractionDepth, 0f, 16f));
         pass.Set("uDefaultWaterMaterial", mesh.UsesDefaultWaterMaterial);
         if (mesh.UsesDefaultWaterMaterial)
             pass.Set("uWaterWaves", Mesh.WaterSurface.Waves(Mesh.EffectTime));
-        pass.Set("uPbrEnabled", mesh.PbrEnabled);
         pass.Set("uNormalStrength", mesh.NormalStrength);
         pass.Set("uOcclusionStrength", mesh.OcclusionStrength);
         pass.Set("uHeightScale", mesh.HeightScale);
@@ -190,7 +255,10 @@ public sealed partial class VeldridSceneRenderer
         pass.Set("uSSSHighlightDesaturation", Mesh.SssHighlightDesaturation);
         pass.Set("uSSSHighlightColorThreshold", Mesh.SssHighlightColorThreshold);
         pass.Set("uSSSAbsorption", Mesh.SssAbsorption);
-        pass.Set("uUseShadowMap", false);
+        pass.Set("uUseShadowMap", _directionalShadow != null && !forceUnshaded && !mesh.Unlit);
+        pass.Set("uUseCustomFillShadows", _fillShadow != null && !forceUnshaded && !mesh.Unlit);
+        pass.Set("uTransparentShadows", _directionalShadow?.Transparent == true || _pointShadows[0]?.Transparent == true ||
+            _fillShadow?.Transparent == true);
         pass.Set("uShadowBlurStrength", Mesh.ShadowBlurStrength);
         pass.Set("uIsUnlit", forceUnshaded || mesh.Unlit);
         pass.Set("uEndPortalSurface", mesh.EndPortalSurface);
@@ -209,13 +277,10 @@ public sealed partial class VeldridSceneRenderer
         pass.Set("uFogHeight", Mesh.FogHeight);
         pass.Set("uHeightFogSize", Mesh.HeightFogSize);
         pass.Set("uHeightFogOffset", Mesh.HeightFogOffset);
-        pass.Set("uUseTexture", mesh.TextureId != 0 && hasUvs);
+        bool hasUvs = mesh.TexCoords.Count == mesh.Vertices.Count;
         pass.Set("uUseNormalTexture", mesh.NormalEnabled && mesh.NormalTexture != 0 && hasUvs);
         pass.Set("uUseEmissionTexture", mesh.EmissionTexture != 0 && hasUvs);
         pass.Set("uUseSurfaceTexture", mesh.PbrEnabled && mesh.SurfaceTexture != 0 && hasUvs);
-        pass.Set("uUseAlphaMask", mesh.AlphaMaskTextureId != 0 && hasUvs);
-        pass.Set("uIsTextAlphaMask", mesh.IsTextAlphaMask);
-        pass.Set("uTextOutlineColor", mesh.TextMaskOutlineColor);
 
         const int pointCount = NativePointLightCount;
         int lightCount = forceUnshaded || mesh.Unlit ? 0 : Math.Min(Mesh.PointLights.Count, pointCount);
@@ -227,6 +292,8 @@ public sealed partial class VeldridSceneRenderer
             _nativePointLightRanges[i] = light.range; _nativePointLightEnergies[i] = light.energy;
             _nativePointLightIndirectEnergies[i] = light.indirectEnergy; _nativePointLightSpeculars[i] = light.specular;
             _nativePointLightRealisticFalloffs[i] = light.realisticFalloff ? 1 : 0;
+            _nativePointLightShadowIndices[i] = (uint)light.shadowIndex < _pointShadows.Length && _pointShadows[light.shadowIndex] != null
+                ? light.shadowIndex : -1;
             _nativePointLightDirections[i * 3] = light.direction.x; _nativePointLightDirections[i * 3 + 1] = light.direction.y; _nativePointLightDirections[i * 3 + 2] = light.direction.z;
             _nativePointLightOuterAngles[i] = light.spotCosOuterAngle; _nativePointLightInnerAngles[i] = light.spotCosInnerAngle;
         }
@@ -251,45 +318,7 @@ public sealed partial class VeldridSceneRenderer
         pass.Set("uFogOrigin", vec2.Zero);
         pass.Set("uFogInverseViewProj", mat4.Identity);
 
-        pass.SetTexture("uTexture", texture.TextureView, mesh.BlurTexture ? _linearSampler : _pointSampler);
-        pass.SetTexture("uNormalTexture", normalTexture.TextureView, _linearSampler);
-        pass.SetTexture("uEmissionTexture", emissionTexture.TextureView, _linearSampler);
-        pass.SetTexture("uSurfaceTexture", surfaceTexture.TextureView, _linearSampler);
-        pass.SetTexture("uAlphaMask", alphaMask.TextureView, mesh.BlurTexture ? _linearSampler : _pointSampler);
-        pass.SetTexture("uGlintTexture", glintTexture.TextureView, _linearSampler);
-        pass.SetTexture("uShadowMap", _white.TextureView, _pointSampler);
-        pass.SetTexture("uCustomFillShadowMap", _white.TextureView, _pointSampler);
-        pass.SetTexture("uFogRange", _white.TextureView, _pointSampler);
-        pass.SetTexture("uFogSceneDepth", _white.TextureView, _pointSampler);
-        for (int i = 0; i < 8; i++)
-            pass.SetTexture("uPointShadowMaps", i, _nativeEmptyCubeView!, _linearSampler);
-
-        FaceCullMode cull = mesh.DoubleSided ? FaceCullMode.None : mesh.CullFrontFaces ? FaceCullMode.Front : FaceCullMode.Back;
-        bool alphaClip = mesh.AlphaMode is MaterialAlphaMode.Clip or MaterialAlphaMode.Hashed;
-        var blend = alphaClip || !mesh.RequiresTranslucentPass
-            ? VeldridFullscreenPass.BlendMode.Opaque
-            : mesh.BlendMode switch
-            {
-                MaterialBlendMode.Add => VeldridFullscreenPass.BlendMode.AdditiveAlpha,
-                MaterialBlendMode.Subtract => VeldridFullscreenPass.BlendMode.Subtract,
-                MaterialBlendMode.Multiply => VeldridFullscreenPass.BlendMode.Multiply,
-                MaterialBlendMode.Screen => VeldridFullscreenPass.BlendMode.Screen,
-                _ => VeldridFullscreenPass.BlendMode.Alpha
-            };
-        pass.Draw(_commands, _target!.Framebuffer, blend, gpuMesh.VertexBuffer, gpuMesh.VertexCount,
-            depthTest: !mesh.DepthTestDisabled,
-            depthWrite: !mesh.DepthTestDisabled && !mesh.DepthWriteDisabled && !mesh.RequiresTranslucentPass,
-            cull: cull, fill: _wireframe ? PolygonFillMode.Wireframe : PolygonFillMode.Solid,
-            writeAuxiliaryAttachments: !mesh.RequiresTranslucentPass, issueDraw: false);
-        if (gpuMesh.IndexBuffer != null)
-        {
-            _commands.SetIndexBuffer(gpuMesh.IndexBuffer, IndexFormat.UInt32);
-            _commands.DrawIndexed(gpuMesh.IndexCount, 1, 0, 0, 0);
-        }
-        else
-            _commands.Draw(gpuMesh.VertexCount, 1, 0, 0);
         FrameProfiler.Shared.Count(ProfileCounter.PointLightsUploaded, lightCount);
-        _hasDraws = true;
     }
 
     private void DisposeNativeScenePass()

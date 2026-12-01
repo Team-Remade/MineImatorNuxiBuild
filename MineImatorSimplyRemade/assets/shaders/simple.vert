@@ -78,7 +78,11 @@ layout(std140) uniform SceneData {
 
 out vec3 vNormal;
 out vec3 vFragPos;
+// Keep the graph-only varying out of both native stages: an unused VS output
+// between live TEXCOORDs shifts UV and shadow inputs on D3D11.
+#ifndef NX_VELDRID_NO_SHADER_GRAPH
 out vec3 vShaderPosition;
+#endif
 out vec2 vTexCoord;
 out vec4 vShadowCoord;
 
@@ -151,7 +155,9 @@ vec2 applyUvTransform(vec2 uv)
 #include "wind.glsl"
 
 void main() {
+#ifndef NX_VELDRID_NO_SHADER_GRAPH
     vShaderPosition = aPos;
+#endif
     mat4 modelMat = uUseInstancing
         ? mat4(aInstanceM0, aInstanceM1, aInstanceM2, aInstanceM3)
         : uModel;

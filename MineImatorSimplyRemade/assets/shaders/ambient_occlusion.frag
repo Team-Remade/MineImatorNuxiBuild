@@ -3,7 +3,6 @@
 out vec4 FragColor;
 
 uniform sampler2D uDepth;
-uniform vec2 uTexelSize;
 uniform float uNear;
 uniform float uFar;
 uniform float uRadius;
@@ -22,15 +21,26 @@ float linearDepth(float depth)
 
 void main()
 {
-    vec2 uv = gl_FragCoord.xy * uTexelSize;
-    float rawCenter = texture(uDepth, uv).r;
-    if (rawCenter >= 0.999999 || uRadius <= 0.0 || uStrength <= 0.0)
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    ivec2 lastPixel = textureSize(uDepth, 0) - 1;
+    float rawCenter = texelFetch(uDepth, pixel, 0).r;
+    if (rawCenter >= 0.999999 || uRadius <= 0.0 || uStrength <= 0.0) {
+        if (uOutputMode == 1) {
+            FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+            return;
+        }
         discard;
+    }
 
     float center = linearDepth(rawCenter);
     // Estimate local depth slope so flat/sloped surfaces do not self-occlude.
-    float dzdx = dFdx(center);
-    float dzdy = dFdy(center);
+    // Explicit 2x2 differences: helper lanes after a depth discard and the native
+    // rasterizer's quad orientation are not consistent across the graphics APIs.
+    ivec2 paired = min(pixel ^ ivec2(1), lastPixel);
+    float dzdx = (linearDepth(texelFetch(uDepth, ivec2(paired.x, pixel.y), 0).r) - center) *
+        ((pixel.x & 1) == 0 ? 1.0 : -1.0);
+    float dzdy = (linearDepth(texelFetch(uDepth, ivec2(pixel.x, paired.y), 0).r) - center) *
+        ((pixel.y & 1) == 0 ? 1.0 : -1.0);
     float occlusion = 0.0;
     float weightSum = 0.0;
     int sampleCount = clamp(uSampleCount, 1, 128);
@@ -46,7 +56,8 @@ void main()
         float sampleRadius = uRadius * mix(sqrt(t), t, uRatioBalance);
         vec2 direction = vec2(cos(float(i) * goldenAngle), sin(float(i) * goldenAngle));
         vec2 pixelOffset = direction * sampleRadius;
-        float rawSample = texture(uDepth, uv + pixelOffset * uTexelSize).r;
+        ivec2 samplePixel = clamp(pixel + ivec2(floor(pixelOffset + 0.5)), ivec2(0), lastPixel);
+        float rawSample = texelFetch(uDepth, samplePixel, 0).r;
         if (rawSample >= 0.999999)
             continue;
 

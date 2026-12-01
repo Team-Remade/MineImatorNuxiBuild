@@ -936,10 +936,6 @@ public partial class Viewport : UiPanel
         _sceneUBO = new SceneUniformBuffer(Gl);
         Mesh.SceneUBO = _sceneUBO;
 
-        // ── Export-quality shadow resources reused for viewport preview ───────
-        EnsureShadowResources();
-        EnsurePointShadowResources();
-
         // Apply persisted project background settings if available.
         if (PropertiesPanel != null)
             SetBackgroundImage(
@@ -2864,10 +2860,9 @@ public partial class Viewport : UiPanel
             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
         ImGui.PopStyleVar();
 
-        // The active camera decides which camera effects run, so resolve it before choosing the scene renderer.
         var (activeCamera, activeCamObj) = GetActiveRenderCamera();
         Mesh.WaterSurface = PropertiesPanel?.GetWaterSurface() ?? WaterSurfaceSettings.Default;
-        string? openGlSceneReason = VeldridContext.SceneRenderer == null ? null : GetVeldridFallbackReason(activeCamObj);
+        string? openGlSceneReason = VeldridContext.SceneRenderer == null ? null : GetVeldridFallbackReason();
         bool graphFallback = openGlSceneReason != null;
         if (graphFallback)
             UiText.Disabled($"OpenGL scene | {openGlSceneReason}");
@@ -2875,7 +2870,7 @@ public partial class Viewport : UiPanel
         {
             UiText.Disabled($"Experimental {VeldridContext.GraphicsDevice!.BackendType} scene | OpenGL UI and editor overlays");
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Veldrid draws the sky, background image and the production scene shader with ambient, directional, point and spot lighting, fog, PBR materials, wind, normal/emission maps, alpha masks, text outlines and glint. Native camera effects include colour management/correction, vignette, chromatic aberration, distort, heat distort, FXAA, film grain, pixelate, bloom, depth of field, lens dirt, watermark and cinematic bars. Directional/point shadows, SSS blur, ambient occlusion, indirect lighting, glow and Outline are not ported yet. Camera previews and exports use OpenGL; viewport presentation still uses GPU readback.");
+                ImGui.SetTooltip("Veldrid draws the sky, background and scene, including ambient occlusion, indirect lighting, glow and camera effects such as Outline. Camera previews, exports and editor overlays use OpenGL; viewport presentation still uses GPU readback.");
         }
 
         var size = ImGui.GetContentRegionAvail();
@@ -2934,7 +2929,7 @@ public partial class Viewport : UiPanel
         {
             try
             {
-                RenderVeldridScene(sceneRenderer, activeCamera, activeCamObj, w, h, imageMin, imageSize);
+                RenderVeldridScene(sceneRenderer, VeldridContext.PostProcessor!, activeCamera, activeCamObj, w, h, imageMin, imageSize);
                 renderedWithVeldrid = true;
             }
             catch (Exception ex)
@@ -3042,22 +3037,7 @@ public partial class Viewport : UiPanel
                 Mesh.TransparentShadowsEnabled = globalShadows && PropertiesPanel?.TransparentShadows == true;
                 if (!Mesh.TransparentShadowsEnabled)
                     ReleaseTransparentShadowTargets(preview: false);
-                Mesh.ShadowBlurStrength = Math.Clamp(PropertiesPanel?.ShadowBlurStrength ?? 1f, 0f, 4f);
-                Mesh.SssBlurSamples = Math.Clamp(PropertiesPanel?.SubsurfaceBlurSamples ?? 8, 0, 32);
-                Mesh.SssStrength = Math.Clamp(PropertiesPanel?.SubsurfaceStrength ?? 1f, 0f, 4f);
-                Mesh.SssDesaturation = Math.Clamp(PropertiesPanel?.SubsurfaceDesaturation ?? 0f, 0f, 1f);
-                Mesh.SssColorThreshold = Math.Clamp(PropertiesPanel?.SubsurfaceColorThreshold ?? 0f, 0f, 1f);
-                float[] sssRadius = PropertiesPanel?.SubsurfaceRadiusRgb ?? [1f, 1f, 1f];
-                Mesh.SssRadius = new vec3(
-                    Math.Clamp(sssRadius[0], 0f, 8f),
-                    Math.Clamp(sssRadius[1], 0f, 8f),
-                    Math.Clamp(sssRadius[2], 0f, 8f));
-                Mesh.SssHighlightSize = Math.Clamp(PropertiesPanel?.SubsurfaceHighlightSize ?? 1f, 0f, 8f);
-                Mesh.SssHighlightStrength = Math.Clamp(PropertiesPanel?.SubsurfaceHighlightStrength ?? 1f, 0f, 8f);
-                Mesh.SssHighlightSharpness = Math.Clamp(PropertiesPanel?.SubsurfaceHighlightSharpness ?? 2f, 0.01f, 16f);
-                Mesh.SssHighlightDesaturation = Math.Clamp(PropertiesPanel?.SubsurfaceHighlightDesaturation ?? 0f, 0f, 1f);
-                Mesh.SssHighlightColorThreshold = Math.Clamp(PropertiesPanel?.SubsurfaceHighlightColorThreshold ?? 0f, 0f, 1f);
-                Mesh.SssAbsorption = Math.Clamp(PropertiesPanel?.SubsurfaceAbsorption ?? 0.35f, -0.95f, 0.95f);
+                ConfigureShadowAndSubsurfaceProperties(PropertiesPanel);
                 Mesh.ShadowDebugMode = _renderedPassMode == RenderedPassMode.Shadow ? 1 : (_renderedPassMode == RenderedPassMode.SolidColors ? 2 : 0);
                 if (Mesh.DirectionalShadowEnabled)
                     RenderShadowMap();
@@ -3652,16 +3632,10 @@ public partial class Viewport : UiPanel
     /// Anything listed here has no Veldrid implementation yet; falling back keeps the picture correct instead of
     /// silently dropping the feature.
     /// </summary>
-    private string? GetVeldridFallbackReason(CameraSceneObject? camera)
+    private string? GetVeldridFallbackReason()
     {
         if (SceneObjects.Any(UsesShaderGraph)) return "Custom shader materials";
         if (SceneObjects.Any(UsesScreenSpaceOptics)) return "Screen-space reflection/refraction";
-        if (_viewportRenderMode == ViewportRenderMode.Rendered && (PropertiesPanel?.ShadowsEnabled ?? true) &&
-            CollectFillLights(SceneObjects, SceneRenderMode.Rendered, allowShadows: true).ShadowCount > 0)
-            return "Custom fill shadows";
-        if (_viewportRenderMode == ViewportRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined &&
-            camera?.Effects.FirstOrDefault(effect => effect.Enabled && effect.Type == CameraEffectType.Outline) is { } unsupported)
-            return $"{unsupported.Type} camera effect";
         return null;
     }
 
@@ -3780,6 +3754,8 @@ public partial class Viewport : UiPanel
             effects.Add(VeldridCameraEffects.AlphaResolve());
         if (renderedCombined)
         {
+            if (ScreenSpaceGiSettings.From(PropertiesPanel) is { } gi)
+                effects.Add(new VeldridSceneEffects.IndirectLighting(gi, sceneCamera.GetProjectionMatrix((float)width / height)));
             bool bloomActive = camera?.Effects.Any(effect => effect.Enabled && effect.Type == CameraEffectType.Bloom &&
                 effect.Bloom.Intensity != 0f) == true;
             bool glowActive = PropertiesPanel is { GlowEnabled: true } &&
@@ -3791,6 +3767,7 @@ public partial class Viewport : UiPanel
             bool captureBloom = bloomActive && dirtEffects.Any(effect => effect.LensDirt.AffectedByBloom);
             if (VeldridCameraEffects.Glow(PropertiesPanel, captureGlow) is { } glow)
                 effects.Add(glow);
+            effects.AddRange(VeldridCameraEffects.Outline(camera, sceneCamera.Near, sceneCamera.Far));
             effects.AddRange(VeldridCameraEffects.DepthOfField(camera, sceneCamera.Near, sceneCamera.Far));
             effects.AddRange(VeldridCameraEffects.Bloom(camera, TransparentBackground, captureBloom));
             float glowStrength = glowActive ? Math.Clamp(PropertiesPanel!.GlowStrength, 0f, 2f) : 0f;
@@ -3852,14 +3829,10 @@ public partial class Viewport : UiPanel
         return effects;
     }
 
-    private void RenderVeldridScene(
-        VeldridSceneRenderer renderer, Camera activeCamera, CameraSceneObject? activeCamObj,
+    internal void RenderVeldridScene(
+        VeldridSceneRenderer renderer, VeldridPostProcessor processor, Camera activeCamera, CameraSceneObject? activeCamObj,
         uint width, uint height, Vector2 imageMin, Vector2 imageSize)
     {
-        if (activeCamObj?.Effects.Any(effect => effect.Enabled && effect.Type == CameraEffectType.Outline &&
-            effect.Outline.Strength > 0f && effect.Outline.Radius > 0f) == true &&
-            _viewportRenderMode == ViewportRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined)
-            throw new NotSupportedException("Camera outlines require OpenGL depth and material-normal attachments.");
         using var mainSceneScope = FrameProfiler.Shared.Measure(ProfileStage.MainScene);
         FrameProfiler.Shared.Count(ProfileCounter.MainRenderInvocations);
         Camera camera = BuildPreparedCamera(activeCamera, activeCamObj);
@@ -3887,52 +3860,63 @@ public partial class Viewport : UiPanel
         _cachedRenderItems.Clear();
         _cachedRenderItemsNoAo.Clear();
         _cachedOverlays.Clear();
-        CollectRenderPairs(SceneObjects, camera.Position, renderMode, frustum,
-            _cachedRenderItems, _cachedRenderItemsNoAo, _cachedOverlays);
-        _cachedRenderItems.AddRange(_cachedRenderItemsNoAo);
-        _cachedAllPointLights.Clear();
-        if (renderMode == SceneRenderMode.Rendered)
-            CollectPointLights(SceneObjects, renderMode, new Dictionary<LightSceneObject, int>(),
-                screenSpaceIndirectFallback: false, _cachedAllPointLights);
+        bool rendered = renderMode == SceneRenderMode.Rendered;
+        bool screenSpaceGi = rendered && ScreenSpaceGiSettings.Enabled(PropertiesPanel);
+        Mesh.IndirectWorldEnabled = rendered && PropertiesPanel?.IndirectLightingEnabled == true && !screenSpaceGi;
+        Mesh.IndirectWorldStrength = Math.Clamp(PropertiesPanel?.IndirectLightingStrength ?? 1f, 0f, 4f);
+        Mesh.ShadowDebugMode = !rendered ? 0 : _renderedPassMode switch
+        {
+            RenderedPassMode.Shadow => 1,
+            RenderedPassMode.SolidColors => 2,
+            _ => 0
+        };
+        bool shadows = rendered && (PropertiesPanel?.ShadowsEnabled ?? true);
+        Mesh.SssEnabled = rendered && PropertiesPanel?.SubsurfaceEnabled == true;
+        if (rendered) ConfigureShadowAndSubsurfaceProperties(PropertiesPanel);
+        Dictionary<LightSceneObject, int> shadowIndices = new();
+        var fills = CollectFillLights(SceneObjects, renderMode, shadows);
 
         renderer.BeginFrame(width, height, view, projection,
             PropertiesPanel?.TransparentBackground == true ? Vector4.Zero :
                 new Vector4(background[0], background[1], background[2], background[3]), wireframe,
-            CollectFillLights(SceneObjects, renderMode));
-        if (VeldridContext.PostProcessor is { } backdropProcessor)
-            DrawVeldridBackdrop(renderer, backdropProcessor, camera, environment, width, height);
+            fills, shadows ? () => RecordVeldridShadows(renderer, camera.Position, fills, shadowIndices) : null,
+            hdr: rendered && _renderedPassMode == RenderedPassMode.Combined && ResolveColorManagementSettings(PropertiesPanel, activeCamObj).Enabled);
+        _cachedAllPointLights.Clear();
+        if (rendered)
+            CollectPointLights(SceneObjects, renderMode, shadowIndices, screenSpaceGi, _cachedAllPointLights);
+        CollectRenderPairs(SceneObjects, camera.Position, renderMode, frustum,
+            _cachedRenderItems, _cachedRenderItemsNoAo, _cachedOverlays);
+        DrawVeldridBackdrop(renderer, processor, camera, environment, width, height);
         if (_groundPlane != null && GroundPlaneVisible)
         {
             SelectPointLightsForMesh(vec3.Zero, _cachedAllPointLights);
             renderer.Draw(_groundPlane, _groundPlaneModel, forceUnshaded);
         }
-        foreach (var item in _cachedRenderItems.OrderBy(item =>
-                     item.mesh.GetRenderSortKey(item.model, camera.Position, item.sortDepth, 0)))
-        {
-            bool previousBlur = item.mesh.BlurTexture;
-            bool previousIncludeFog = item.mesh.IncludeInFog;
-            item.mesh.BlurTexture = item.blurTexture;
-            item.mesh.IncludeInFog = item.includeFog;
-            SelectPointLightsForMesh(new vec3(item.model.m30, item.model.m31, item.model.m32),
-                _cachedAllPointLights);
-            try { renderer.Draw(item.mesh, item.model, forceUnshaded); }
-            finally
-            {
-                item.mesh.BlurTexture = previousBlur;
-                item.mesh.IncludeInFog = previousIncludeFog;
-            }
-            FrameProfiler.Shared.Count(ProfileCounter.MeshesSubmitted);
-        }
-        if (OverlaysEnabled)
-            foreach (var (model, mesh) in _cachedOverlays)
-            {
-                SelectPointLightsForMesh(new vec3(model.m30, model.m31, model.m32), _cachedAllPointLights);
-                renderer.Draw(mesh, model, true);
-            }
         bool combinedPass = _renderedPassMode == RenderedPassMode.Combined;
+        bool aoOnly = rendered && _renderedPassMode == RenderedPassMode.AmbientOcclusion;
+        bool splitAo = rendered && PropertiesPanel?.AmbientOcclusionEnabled == true;
+        if (splitAo)
+        {
+            DrawItems(_cachedRenderItems, translucentOnly: false);
+            if (combinedPass || aoOnly)
+                renderer.ApplyAmbientOcclusion(processor, PropertiesPanel, camera.Near, camera.Far, aoOnly);
+            if (!aoOnly)
+            {
+                DrawItems(_cachedRenderItemsNoAo, translucentOnly: false);
+                _cachedRenderItems.AddRange(_cachedRenderItemsNoAo);
+                DrawItems(_cachedRenderItems, translucentOnly: true);
+            }
+        }
+        else
+        {
+            _cachedRenderItems.AddRange(_cachedRenderItemsNoAo);
+            DrawItems(_cachedRenderItems, translucentOnly: null);
+            if (aoOnly)
+                renderer.ApplyAmbientOcclusion(processor, PropertiesPanel, camera.Near, camera.Far, true);
+        }
         var nativeEffects = BuildVeldridEffects(activeCamObj, camera, renderer, width, height,
             renderMode == SceneRenderMode.Rendered && combinedPass, combinedPass, out bool openGlTail);
-        renderer.EndFrame(_colorTex, VeldridContext.PostProcessor, nativeEffects);
+        renderer.EndFrame(_colorTex, processor, nativeEffects, OverlaysEnabled && !openGlTail ? _cachedOverlays : null);
         if (openGlTail)
         {
             // The watermark could not be imported by Veldrid; keep it and the bars on OpenGL.
@@ -3956,6 +3940,9 @@ public partial class Viewport : UiPanel
         Gl.Clear(ClearBufferMask.DepthBufferBit);
         if (OverlaysEnabled)
         {
+            if (openGlTail)
+                foreach (var (model, mesh) in _cachedOverlays)
+                    mesh.Render(model, view, projection, useSceneLighting: false);
             RenderLightBillboards(view, projection);
             RenderBoneIndicators(view, projection);
             RenderLightGizmos(view, projection, (int)width, (int)height, glm.Degrees(camera.FovY));
@@ -3969,6 +3956,28 @@ public partial class Viewport : UiPanel
         Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
         if (!float.IsNaN(_pendingPickX))
             ExecutePendingPick(imageMin, imageSize);
+
+        void DrawItems(List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> items,
+            bool? translucentOnly)
+        {
+            SortRenderItems(items, camera.Position, translucentOnly);
+            foreach (var key in _renderOrder)
+            {
+                var item = items[key.index];
+                bool previousBlur = item.mesh.BlurTexture;
+                bool previousIncludeFog = item.mesh.IncludeInFog;
+                item.mesh.BlurTexture = item.blurTexture;
+                item.mesh.IncludeInFog = item.includeFog;
+                SelectPointLightsForMesh(new vec3(item.model.m30, item.model.m31, item.model.m32), _cachedAllPointLights);
+                try { renderer.Draw(item.mesh, item.model, forceUnshaded); }
+                finally
+                {
+                    item.mesh.BlurTexture = previousBlur;
+                    item.mesh.IncludeInFog = previousIncludeFog;
+                }
+                FrameProfiler.Shared.Count(ProfileCounter.MeshesSubmitted);
+            }
+        }
     }
 
     /// <summary>
@@ -4284,10 +4293,6 @@ public partial class Viewport : UiPanel
         bool transparentShadows = PropertiesPanel?.TransparentShadows == true;
         Mesh.TransparentShadowsEnabled = transparentShadows;
 
-        EnsureShadowResources();
-        if (_shadowShader == null || _shadowFbo == 0 || _shadowTex == 0)
-            return;
-
         bool hasShadowCasters = HasAnyShadowCasters(SceneObjects, SceneRenderMode.Rendered);
         if (!hasShadowCasters)
         {
@@ -4295,6 +4300,10 @@ public partial class Viewport : UiPanel
             Mesh.ShadowMapTexture = 0;
             return;
         }
+
+        EnsureShadowResources();
+        if (_shadowShader == null || _shadowFbo == 0 || _shadowTex == 0)
+            return;
 
         // A cached shadow map can only be reused while paused, so hashing the scene is skipped otherwise.
         bool canReuseShadows = CanReuseShadowMaps();
@@ -4357,23 +4366,18 @@ public partial class Viewport : UiPanel
         bool transparentShadows = PropertiesPanel?.TransparentShadows == true;
         Mesh.TransparentShadowsEnabled = transparentShadows;
 
+        var shadowLights = SelectPointShadowCasters(SceneObjects, cameraPos);
+        Array.Clear(Mesh.PointShadowCubeTextures);
+        if (shadowLights.Count == 0)
+        {
+            _hasPointShadowCache = false;
+            return shadowIndices;
+        }
         EnsurePointShadowResources();
         if (_pointShadowShader == null || _pointShadowFbo == 0)
             return shadowIndices;
 
-        List<(LightSceneObject Light, vec3 Position, float Range)> shadowLights = [];
-        CollectPointShadowCasters(SceneObjects, SceneRenderMode.Rendered, shadowLights);
-
-        // When there are more shadow-enabled lights than cubemap slots, give
-        // the slots to the lights closest to the camera instead of whichever
-        // came first in scene-tree order, so nearby shadows never "randomly"
-        // disappear just because a duplicate happened to land earlier in the
-        // hierarchy (same closest-wins principle as SelectPointLightsForMesh).
-        if (shadowLights.Count > MaxPointShadowLights)
-            shadowLights.Sort((a, b) => (a.Position - cameraPos).LengthSqr.CompareTo((b.Position - cameraPos).LengthSqr));
-
-        int lightCount = Math.Min(shadowLights.Count, MaxPointShadowLights);
-        Array.Clear(Mesh.PointShadowCubeTextures, 0, Mesh.PointShadowCubeTextures.Length);
+        int lightCount = shadowLights.Count;
         bool canReuseShadows = CanReuseShadowMaps();
         int cacheSignature = canReuseShadows ? ComputeShadowCacheSignature(SceneObjects, includePointLights: true) : 0;
         bool refreshShadowMaps = !canReuseShadows ||
@@ -4632,10 +4636,13 @@ public partial class Viewport : UiPanel
         return lightProj * lightView;
     }
 
-    private void RenderShadowCasters(IEnumerable<SceneObject> objects, mat4 lightViewProj, Shader shadowShader, SceneRenderMode renderMode, Dictionary<string, BoneSceneObject>? boneDict = null)
-    {
-        Frustum shadowFrustum = Frustum.FromViewProj(lightViewProj);
+    private void RenderShadowCasters(IEnumerable<SceneObject> objects, mat4 lightViewProj, Shader shadowShader, SceneRenderMode renderMode, Dictionary<string, BoneSceneObject>? boneDict = null) =>
+        VisitShadowCasters(objects, Frustum.FromViewProj(lightViewProj), renderMode,
+            (mesh, model) => mesh.RenderShadow(shadowShader, lightViewProj, model), boneDict);
 
+    private void VisitShadowCasters(IEnumerable<SceneObject> objects, Frustum frustum, SceneRenderMode renderMode,
+        Action<Mesh, mat4> draw, Dictionary<string, BoneSceneObject>? boneDict = null, vec3? light = null, float range = 0f)
+    {
         foreach (var obj in objects)
         {
             if (!obj.GetEffectiveVisibility())
@@ -4666,17 +4673,18 @@ public partial class Viewport : UiPanel
                                 new vec3(model.m01, model.m11, model.m21).Length,
                                 new vec3(model.m02, model.m12, model.m22).Length));
                         float worldRadius = mesh.BoundingSphereRadius * scale + mesh.WindBoundsPadding;
-                        if (!shadowFrustum.TestSphere(worldCenter, worldRadius))
+                        if ((light is { } pos && (worldCenter - pos).Length - worldRadius > range) ||
+                            !frustum.TestSphere(worldCenter, worldRadius))
                             continue;
 
                         if (mesh.IsSkinned)
                             UpdateBoneMatrices(mesh, sourceModel, localBoneDict);
 
-                        mesh.RenderShadow(shadowShader, lightViewProj, model);
+                        draw(mesh, model);
                     }
             }
 
-            RenderShadowCasters(obj.Children, lightViewProj, shadowShader, renderMode, localBoneDict);
+            VisitShadowCasters(obj.Children, frustum, renderMode, draw, localBoneDict, light, range);
         }
     }
 
@@ -4722,59 +4730,81 @@ public partial class Viewport : UiPanel
     }
 
     private void RenderPointShadowCasters(IEnumerable<SceneObject> objects, mat4 lightViewProj, vec3 lightPos, float farPlane, Shader pointShadowShader, SceneRenderMode renderMode, Dictionary<string, BoneSceneObject>? boneDict = null) =>
-        RenderPointShadowCastersInFace(objects, lightViewProj, lightPos, farPlane, pointShadowShader, renderMode, boneDict,
-            Frustum.FromViewProj(lightViewProj));
+        VisitShadowCasters(objects, Frustum.FromViewProj(lightViewProj), renderMode,
+            (mesh, model) => mesh.RenderPointShadow(pointShadowShader, lightViewProj, model, lightPos, farPlane),
+            boneDict, lightPos, farPlane);
 
-    private void RenderPointShadowCastersInFace(IEnumerable<SceneObject> objects, mat4 lightViewProj, vec3 lightPos, float farPlane, Shader pointShadowShader, SceneRenderMode renderMode, Dictionary<string, BoneSceneObject>? boneDict, Frustum frustum)
+    private List<(LightSceneObject Light, vec3 Position, float Range)> SelectPointShadowCasters(IEnumerable<SceneObject> objects, vec3 cameraPos)
     {
-        // Each cube face only sees a 90-degree wedge; meshes outside it cannot reach that face's depth map.
-        foreach (var obj in objects)
+        List<(LightSceneObject Light, vec3 Position, float Range)> lights = [];
+        CollectPointShadowCasters(objects, SceneRenderMode.Rendered, lights);
+        if (lights.Count > MaxPointShadowLights)
         {
-            if (!obj.GetEffectiveVisibility())
-                continue;
-            if (!ShouldRenderInQuality(obj, renderMode))
-                continue;
+            lights.Sort((a, b) => (a.Position - cameraPos).LengthSqr.CompareTo((b.Position - cameraPos).LengthSqr));
+            lights.RemoveRange(MaxPointShadowLights, lights.Count - MaxPointShadowLights);
+        }
+        return lights;
+    }
 
-            mat4 sourceModel = obj.GetWorldMatrix();
-            var localBoneDict = boneDict;
-            if (localBoneDict == null)
-                localBoneDict = BuildBoneDictionary(obj);
+    private static void ConfigureShadowAndSubsurfaceProperties(PropertiesPanel? panel)
+    {
+        Mesh.ShadowBlurStrength = Math.Clamp(panel?.ShadowBlurStrength ?? 1f, 0f, 4f);
+        Mesh.SssBlurSamples = Math.Clamp(panel?.SubsurfaceBlurSamples ?? 8, 0, 32);
+        Mesh.SssStrength = Math.Clamp(panel?.SubsurfaceStrength ?? 1f, 0f, 4f);
+        Mesh.SssDesaturation = Math.Clamp(panel?.SubsurfaceDesaturation ?? 0f, 0f, 1f);
+        Mesh.SssColorThreshold = Math.Clamp(panel?.SubsurfaceColorThreshold ?? 0f, 0f, 1f);
+        Mesh.SssRadius = panel == null ? vec3.Ones : new vec3(
+            Math.Clamp(panel.SubsurfaceRadiusRgb[0], 0f, 8f),
+            Math.Clamp(panel.SubsurfaceRadiusRgb[1], 0f, 8f),
+            Math.Clamp(panel.SubsurfaceRadiusRgb[2], 0f, 8f));
+        Mesh.SssHighlightSize = Math.Clamp(panel?.SubsurfaceHighlightSize ?? 1f, 0f, 8f);
+        Mesh.SssHighlightStrength = Math.Clamp(panel?.SubsurfaceHighlightStrength ?? 1f, 0f, 8f);
+        Mesh.SssHighlightSharpness = Math.Clamp(panel?.SubsurfaceHighlightSharpness ?? 2f, 0.01f, 16f);
+        Mesh.SssHighlightDesaturation = Math.Clamp(panel?.SubsurfaceHighlightDesaturation ?? 0f, 0f, 1f);
+        Mesh.SssHighlightColorThreshold = Math.Clamp(panel?.SubsurfaceHighlightColorThreshold ?? 0f, 0f, 1f);
+        Mesh.SssAbsorption = Math.Clamp(panel?.SubsurfaceAbsorption ?? 0.35f, -0.95f, 0.95f);
+    }
 
-            // Respect the per-object "Cast Shadow" toggle for point/spot
-            // light shadow cubemaps too — previously this flag was only
-            // ever read by the (now identical) directional-shadow pass'
-            // stub, so it was silently ignored everywhere and every visible
-            // mesh always cast point/spot shadows regardless of the setting.
-            if (IsObjectVisible(obj) && obj.CastShadow && !obj.IgnoreDepth)
-            {
-                foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel))
-                    foreach (var mesh in obj.Visuals.Where(mesh =>
-                                 mesh is { PickOnly: false, DepthTestDisabled: false, DepthWriteDisabled: false, IsFogVolume: false }))
-                    {
-                        mesh.CullFrontFaces = obj.GetEffectiveInvertFaces();
-
-                        // Distance cull: skip meshes outside the light's range.
-                        vec3 worldCenter = new vec3((model * new vec4(mesh.BoundingSphereCenter, 1f)).xyz);
-                        float distToLight = (worldCenter - lightPos).Length;
-                        float scale = MathF.Max(
-                            new vec3(model.m00, model.m10, model.m20).Length,
-                            MathF.Max(
-                                new vec3(model.m01, model.m11, model.m21).Length,
-                                new vec3(model.m02, model.m12, model.m22).Length));
-                        float worldRadius = mesh.BoundingSphereRadius * scale + mesh.WindBoundsPadding;
-                        if (distToLight - worldRadius > farPlane)
-                            continue;
-                        if (!frustum.TestSphere(worldCenter, worldRadius))
-                            continue;
-
-                        if (mesh.IsSkinned)
-                            UpdateBoneMatrices(mesh, sourceModel, localBoneDict);
-
-                        mesh.RenderPointShadow(pointShadowShader, lightViewProj, model, lightPos, farPlane);
-                    }
-            }
-
-            RenderPointShadowCastersInFace(obj.Children, lightViewProj, lightPos, farPlane, pointShadowShader, renderMode, localBoneDict, frustum);
+    private void RecordVeldridShadows(VeldridSceneRenderer renderer, vec3 cameraPos, FillLightUniforms fills,
+        Dictionary<LightSceneObject, int> indices)
+    {
+        using var scope = FrameProfiler.Shared.Measure(ProfileStage.ShadowPass);
+        if (!HasAnyShadowCasters(SceneObjects, SceneRenderMode.Rendered)) return;
+        bool reuse = CanReuseShadowMaps();
+        bool transparent = PropertiesPanel?.TransparentShadows == true;
+        bool directional = Mesh.MainFillLightCastsShadows || Mesh.SunFillLightCastsShadows || Mesh.MoonFillLightCastsShadows;
+        int? directionalSignature = reuse && (directional || fills.ShadowCount > 0) ? ComputeShadowCacheSignature(SceneObjects, false) : null;
+        void Visit(mat4 matrix, Action<Mesh, mat4> draw) =>
+            VisitShadowCasters(SceneObjects, Frustum.FromViewProj(matrix), SceneRenderMode.Rendered, draw);
+        if (directional)
+        {
+            uint size = (uint)Math.Clamp(PropertiesPanel?.SunShadowBufferSize ?? 2048, 256, 8192);
+            renderer.RecordDirectionalShadow(size, transparent, directionalSignature, ComputeShadowLightSpaceMatrix, Visit);
+        }
+        if (fills.ShadowCount > 0)
+        {
+            uint size = (uint)Math.Clamp(PropertiesPanel?.SunShadowBufferSize ?? 2048, 256, 2048);
+            var hash = new HashCode();
+            hash.Add(directionalSignature);
+            for (int i = 0; i < fills.Count; i++)
+                if (fills.DirectionAndShadowSlot(i).w > 0) hash.Add(fills.DirectionAndShadowSlot(i));
+            renderer.RecordFillShadows(size, transparent, reuse ? hash.ToHashCode() : null, fills.ShadowCount,
+                matrices => ComputeFillShadowMatrices(SceneObjects, fills, matrices), Visit);
+        }
+        var lights = SelectPointShadowCasters(SceneObjects, cameraPos);
+        int? sceneSignature = reuse && lights.Count > 0 ? ComputeShadowCacheSignature(SceneObjects, true) : null;
+        for (int i = 0; i < lights.Count; i++)
+        {
+            var (light, position, far) = lights[i];
+            uint size = (uint)Math.Clamp((light.Type == LightType.Spot ? PropertiesPanel?.SpotShadowBufferSize :
+                PropertiesPanel?.PointShadowBufferSize) ?? 1024, 256, 8192);
+            var projection = mat4.Perspective(glm.Radians(90f), 1f, 0.05f, far);
+            indices.Add(light, i);
+            renderer.RecordPointShadow(i, size, transparent,
+                sceneSignature is { } signature ? HashCode.Combine(signature, light, position, far) : null,
+                position, far, face => projection * mat4.LookAt(position, position + PointShadowFaceDirections[face], PointShadowFaceUps[face]),
+                (matrix, draw) => VisitShadowCasters(SceneObjects, Frustum.FromViewProj(matrix), SceneRenderMode.Rendered, draw,
+                    light: position, range: far));
         }
     }
 
@@ -4807,10 +4837,6 @@ public partial class Viewport : UiPanel
         if (Gl == null || !IsPreviewViewport)
             return;
 
-        EnsurePreviewShadowResources();
-        if (_previewShadowShader == null || _previewShadowFbo == 0 || _previewShadowTex == 0)
-            return;
-
         var sceneObjects = MainViewport?.SceneObjects ?? [];
         bool transparentShadows = (MainViewport?.PropertiesPanel ?? PropertiesPanel)?.TransparentShadows == true;
         Mesh.TransparentShadowsEnabled = transparentShadows;
@@ -4821,6 +4847,10 @@ public partial class Viewport : UiPanel
             Mesh.ShadowMapTexture = 0;
             return;
         }
+
+        EnsurePreviewShadowResources();
+        if (_previewShadowShader == null || _previewShadowFbo == 0 || _previewShadowTex == 0)
+            return;
 
         bool canReuseShadows = CanReuseShadowMaps();
         int cacheSignature = canReuseShadows ? ComputeShadowCacheSignature(sceneObjects, includePointLights: false) : 0;
@@ -4872,19 +4902,18 @@ public partial class Viewport : UiPanel
         if (Gl == null || !IsPreviewViewport)
             return shadowIndices;
 
+        var shadowLights = SelectPointShadowCasters(MainViewport?.SceneObjects ?? [], cameraPos);
+        Array.Clear(Mesh.PointShadowCubeTextures);
+        if (shadowLights.Count == 0)
+        {
+            _hasPreviewPointShadowCache = false;
+            return shadowIndices;
+        }
         EnsurePreviewPointShadowResources();
         if (_previewPointShadowShader == null || _previewPointShadowFbo == 0)
             return shadowIndices;
 
-        List<(LightSceneObject Light, vec3 Position, float Range)> shadowLights = [];
-        CollectPointShadowCasters(MainViewport?.SceneObjects ?? [], SceneRenderMode.Rendered, shadowLights);
-
-        // Same closest-wins prioritization as the main viewport's shadow pass.
-        if (shadowLights.Count > MaxPointShadowLights)
-            shadowLights.Sort((a, b) => (a.Position - cameraPos).LengthSqr.CompareTo((b.Position - cameraPos).LengthSqr));
-
-        int lightCount = Math.Min(shadowLights.Count, MaxPointShadowLights);
-        Array.Clear(Mesh.PointShadowCubeTextures, 0, Mesh.PointShadowCubeTextures.Length);
+        int lightCount = shadowLights.Count;
 
         var properties = MainViewport?.PropertiesPanel ?? PropertiesPanel;
         bool transparentShadows = properties?.TransparentShadows == true;
@@ -5875,8 +5904,6 @@ public partial class Viewport : UiPanel
 
         int depthLocation = Gl.GetUniformLocation(program, "uDepth");
         if (depthLocation >= 0) Gl.Uniform1(depthLocation, 0);
-        int texelLocation = Gl.GetUniformLocation(program, "uTexelSize");
-        if (texelLocation >= 0) Gl.Uniform2(texelLocation, 1f / width, 1f / height);
         Float("uNear", Math.Max(0.001f, nearPlane));
         Float("uFar", Math.Max(nearPlane + 0.001f, farPlane));
         Float("uRadius", Math.Clamp(aoSettings.AmbientOcclusionRadius, 0f, 128f));
@@ -5961,23 +5988,9 @@ public partial class Viewport : UiPanel
             compositeFbo == 0 || width == 0 || height == 0)
             return;
 
-        if (!settings.IndirectLightingEnabled)
+        if (ScreenSpaceGiSettings.From(settings) is not { } gi)
             return;
-        if (string.Equals(settings.GlobalIlluminationMode, "world", StringComparison.OrdinalIgnoreCase))
-            return;
-
-        float precision = Math.Clamp(settings.IndirectLightingPrecision, 0f, 1f);
-        float strength = Math.Clamp(settings.IndirectLightingStrength, 0f, 4f);
-        float rayStep = Math.Clamp(settings.IndirectLightingRayStep, 1f, 64f);
-        float blurRadius = Math.Clamp(settings.IndirectLightingBlurRadius, 0f, 8f);
-        float denoiserStrength = Math.Clamp(settings.IndirectLightingDenoiserStrength, 0f, 200f);
-        int sampleCount = Math.Clamp((int)MathF.Round(4f + (precision * 12f)), 4, 16);
-
-        if (strength <= 0f)
-            return;
-
-        int bounces = Math.Clamp(settings.IndirectLightingBounces, 1, PropertiesPanel.MaxIndirectLightingBounces);
-        uint divisor = (uint)PropertiesPanel.NormalizeIndirectLightingResolution(settings.IndirectLightingResolutionDivisor);
+        var (precision, strength, rayStep, blurRadius, denoiserStrength, bounces, divisor) = gi;
         uint indirectWidth = (width + divisor - 1) / divisor;
         uint indirectHeight = (height + divisor - 1) / divisor;
         ref var targets = ref (preview ? ref _previewIndirectTargets : ref _indirectTargets);
@@ -6041,7 +6054,7 @@ public partial class Viewport : UiPanel
         TexelSize(indirectProgram, "uOutputTexelSize", indirectWidth, indirectHeight);
         Float(indirectProgram, "uPrecision", precision);
         Float(indirectProgram, "uRayStep", rayStep);
-        if (sampleLoc >= 0) Gl.Uniform1(sampleLoc, sampleCount);
+        if (sampleLoc >= 0) Gl.Uniform1(sampleLoc, gi.Samples);
 
         Gl.BindVertexArray(_edgeVao);
         var current = (Fbo: targets.PingFbo, Texture: targets.PingTexture);
@@ -6083,7 +6096,7 @@ public partial class Viewport : UiPanel
             Filter(next.Texture, current.Fbo, blurRadius, 0f, 1f, 200f);
         }
 
-        if (settings.IndirectLightingDenoiser && denoiserStrength > 0.001f)
+        if (denoiserStrength > 0.001f)
         {
             Filter(current.Texture, next.Fbo, 1f, 0f, 0f, denoiserStrength);
             (current, next) = (next, current);
@@ -6121,6 +6134,20 @@ public partial class Viewport : UiPanel
         Gl.CullFace(GLEnum.Back);
     }
 
+    private void SortRenderItems(
+        List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> items,
+        vec3 cameraPosition, bool? translucentOnly)
+    {
+        _renderOrder.Clear();
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (!translucentOnly.HasValue || item.mesh.RequiresTranslucentPass == translucentOnly.Value)
+                _renderOrder.Add(item.mesh.GetRenderSortKey(item.model, cameraPosition, item.sortDepth, i));
+        }
+        _renderOrder.Sort();
+    }
+
     /// <summary>
     /// Matches Modelbench's render_world pipeline: parts are drawn once in
     /// ascending render-depth order with both blending and depth writes enabled.
@@ -6141,16 +6168,8 @@ public partial class Viewport : UiPanel
         using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.SceneDraw);
         using (FrameProfiler.Shared.Measure(ProfileStage.SceneSort))
         {
-            _renderOrder.Clear();
             vec3 cameraPosition = (view.Inverse * new vec4(0f, 0f, 0f, 1f)).xyz;
-            for (int i = 0; i < renderItems.Count; i++)
-            {
-                var item = renderItems[i];
-                if (translucentOnly.HasValue && item.mesh.RequiresTranslucentPass != translucentOnly.Value)
-                    continue;
-                _renderOrder.Add(item.mesh.GetRenderSortKey(item.model, cameraPosition, item.sortDepth, i));
-            }
-            _renderOrder.Sort();
+            SortRenderItems(renderItems, cameraPosition, translucentOnly);
         }
         _preparedMipmaps.Clear();
         // Selection depends only on this pass's light list and the exact mesh origin.
@@ -8566,22 +8585,7 @@ public partial class Viewport : UiPanel
             Mesh.TransparentShadowsEnabled = globalShadows && MainViewport.PropertiesPanel?.TransparentShadows == true;
             if (!Mesh.TransparentShadowsEnabled)
                 ReleaseTransparentShadowTargets(preview: true);
-            Mesh.ShadowBlurStrength = Math.Clamp(MainViewport.PropertiesPanel?.ShadowBlurStrength ?? 1f, 0f, 4f);
-            Mesh.SssBlurSamples = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceBlurSamples ?? 8, 0, 32);
-            Mesh.SssStrength = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceStrength ?? 1f, 0f, 4f);
-            Mesh.SssDesaturation = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceDesaturation ?? 0f, 0f, 1f);
-            Mesh.SssColorThreshold = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceColorThreshold ?? 0f, 0f, 1f);
-            float[] sssRadius = MainViewport.PropertiesPanel?.SubsurfaceRadiusRgb ?? [1f, 1f, 1f];
-            Mesh.SssRadius = new vec3(
-                Math.Clamp(sssRadius[0], 0f, 8f),
-                Math.Clamp(sssRadius[1], 0f, 8f),
-                Math.Clamp(sssRadius[2], 0f, 8f));
-            Mesh.SssHighlightSize = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceHighlightSize ?? 1f, 0f, 8f);
-            Mesh.SssHighlightStrength = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceHighlightStrength ?? 1f, 0f, 8f);
-            Mesh.SssHighlightSharpness = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceHighlightSharpness ?? 2f, 0.01f, 16f);
-            Mesh.SssHighlightDesaturation = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceHighlightDesaturation ?? 0f, 0f, 1f);
-            Mesh.SssHighlightColorThreshold = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceHighlightColorThreshold ?? 0f, 0f, 1f);
-            Mesh.SssAbsorption = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceAbsorption ?? 0.35f, -0.95f, 0.95f);
+            ConfigureShadowAndSubsurfaceProperties(MainViewport.PropertiesPanel);
             Mesh.ShadowDebugMode = effectivePassMode == RenderedPassMode.Shadow ? 1 : (effectivePassMode == RenderedPassMode.SolidColors ? 2 : 0);
             if (Mesh.DirectionalShadowEnabled)
                 RenderShadowMapPublic();

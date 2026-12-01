@@ -92,7 +92,7 @@ public partial class Viewport
                     shader = _customFillShadowShader;
                 }
 
-                var bounds = CollectDirectionalShadowBounds(objects, includeReceivers: true);
+                ComputeFillShadowMatrices(objects, lights, _customFillShadowMatrices);
                 gl.Enable(GLEnum.DepthTest);
                 gl.Enable(GLEnum.ScissorTest);
                 gl.Disable(GLEnum.CullFace);
@@ -105,8 +105,7 @@ public partial class Viewport
                     int x = (slot - 1) * size;
                     gl.Viewport(x, 0, (uint)size, (uint)size);
                     gl.Scissor(x, 0, (uint)size, (uint)size);
-                    mat4 matrix = BuildDirectionalShadowMatrix(bounds, direction.xyz);
-                    _customFillShadowMatrices[slot - 1] = matrix;
+                    mat4 matrix = _customFillShadowMatrices[slot - 1];
                     RenderShadowPassWithOptionalTransparency(_customFillShadowFbo, GLEnum.Texture2D,
                         _customFillShadowColor, transparent, () =>
                         {
@@ -135,6 +134,17 @@ public partial class Viewport
         for (int slot = 1; slot <= lights.ShadowCount; slot++)
             lights.SetShadowMatrix(slot, _customFillShadowMatrices[slot - 1]);
         return transparent ? _customFillShadowColor : _customFillShadowDepth;
+    }
+
+    private void ComputeFillShadowMatrices(IEnumerable<SceneObject> objects, in FillLightUniforms lights, mat4[] matrices)
+    {
+        var bounds = CollectDirectionalShadowBounds(objects, includeReceivers: true);
+        for (int i = 0; i < lights.Count; i++)
+        {
+            vec4 direction = lights.DirectionAndShadowSlot(i);
+            if (direction.w > 0)
+                matrices[(int)direction.w - 1] = BuildDirectionalShadowMatrix(bounds, direction.xyz);
+        }
     }
 
     private unsafe bool EnsureCustomFillShadowTargets(GL gl, int size, bool transparent)

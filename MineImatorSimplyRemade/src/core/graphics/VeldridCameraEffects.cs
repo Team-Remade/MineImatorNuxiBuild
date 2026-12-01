@@ -124,7 +124,7 @@ internal static class VeldridCameraEffects
             void SetCommon(TextureView source, int mode)
             {
                 pass.SetTexture("uScene", source, context.Processor.LinearClamp);
-                pass.SetTexture("uBaseScene", context.Current.SampleableTextureView, context.Processor.LinearClamp);
+                pass.SetTexture("uBaseScene", transparent ? context.Current.SampleableTextureView : source, context.Processor.LinearClamp);
                 pass.Set("uTexelSize", TexelSize(context));
                 pass.Set("uStrength", 1f);
                 pass.Set("uSize", size);
@@ -214,6 +214,36 @@ internal static class VeldridCameraEffects
         camera == null
             ? []
             : camera.Effects.Where(effect => effect.Enabled && effect.Type == type);
+
+    public static IEnumerable<IVeldridPostEffect> Outline(CameraSceneObject? camera, float near, float far)
+    {
+        foreach (var effect in Enabled(camera, CameraEffectType.Outline))
+        {
+            var settings = effect.Outline;
+            settings.Validate();
+            if (settings.Strength == 0f || settings.Radius == 0f) continue;
+            yield return new PassEffect("outline.frag", (pass, context) =>
+            {
+                var scene = context.Scene;
+                if (scene.DepthTextureView is not { } depth || (settings.NormalPass && scene.ColorTextureViews.Count < 4))
+                    throw new InvalidOperationException("Outline requires scene depth and, for the normal pass, material normals.");
+                pass.SetTexture("uDepth", depth, context.Processor.PointClamp);
+                pass.SetTexture("uNormals", settings.NormalPass ? scene.ColorTextureViews[3] : depth, context.Processor.PointClamp);
+                pass.Set("uResolution", Resolution(context));
+                pass.Set("uColor", new vec3(settings.ColorR, settings.ColorG, settings.ColorB));
+                pass.Set("uNear", near);
+                pass.Set("uFar", far);
+                pass.Set("uStrength", settings.Strength / 100f);
+                pass.Set("uRadius", settings.Radius);
+                pass.Set("uDepthThreshold", settings.DepthThreshold);
+                pass.Set("uDepthFade", settings.DepthFade);
+                pass.Set("uNormalPass", settings.NormalPass);
+                pass.Set("uNormalThreshold", settings.NormalThreshold);
+                pass.Set("uNormalFade", settings.NormalFade);
+                pass.Set("uMode", (int)settings.BlendMode);
+            });
+        }
+    }
 
     public static List<IVeldridPostEffect> DepthOfField(CameraSceneObject? camera, float near, float far)
     {

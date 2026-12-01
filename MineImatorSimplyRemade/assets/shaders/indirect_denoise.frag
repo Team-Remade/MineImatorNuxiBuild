@@ -26,10 +26,10 @@ vec3 surfaceNormal(vec2 uv, vec3 p)
 {
     vec2 x = vec2(uTexelSize.x, 0.0);
     vec2 y = vec2(0.0, uTexelSize.y);
-    vec3 l = viewPosition(uv - x, texture(uDepth, uv - x).r);
-    vec3 r = viewPosition(uv + x, texture(uDepth, uv + x).r);
-    vec3 b = viewPosition(uv - y, texture(uDepth, uv - y).r);
-    vec3 t = viewPosition(uv + y, texture(uDepth, uv + y).r);
+    vec3 l = viewPosition(uv - x, textureLod(uDepth, uv - x, 0.0).r);
+    vec3 r = viewPosition(uv + x, textureLod(uDepth, uv + x, 0.0).r);
+    vec3 b = viewPosition(uv - y, textureLod(uDepth, uv - y, 0.0).r);
+    vec3 t = viewPosition(uv + y, textureLod(uDepth, uv + y, 0.0).r);
     vec3 dx = abs(r.z - p.z) < abs(p.z - l.z) ? r - p : p - l;
     vec3 dy = abs(t.z - p.z) < abs(p.z - b.z) ? t - p : p - b;
     vec3 n = cross(dx, dy);
@@ -121,8 +121,8 @@ void main()
             vec2 offset = separable ? uDirection * float(x) : vec2(x, y);
             vec2 sampleUv = uv + offset * uIndirectTexelSize * uBlurRadius;
             if (any(lessThan(sampleUv, uIndirectTexelSize * 0.5)) || any(greaterThan(sampleUv, 1.0 - uIndirectTexelSize * 0.5))) continue;
-            float sampleDepth = texture(uDepth, sampleUv).r;
-            vec4 sampleMaterial = texture(uAlbedo, sampleUv);
+            float sampleDepth = textureLod(uDepth, sampleUv, 0.0).r;
+            vec4 sampleMaterial = textureLod(uAlbedo, sampleUv, 0.0);
             if (sampleDepth >= 0.999999 || sampleMaterial.a <= 0.0) continue;
             vec3 samplePos = viewPosition(sampleUv, sampleDepth);
             float planeDistance = abs(dot(samplePos - p, normal));
@@ -130,7 +130,7 @@ void main()
             float normalWeight = smoothstep(0.8, 0.98, dot(normal, surfaceNormal(sampleUv, samplePos)));
             float materialWeight = exp(-dot(sampleMaterial.rgb - material.rgb, sampleMaterial.rgb - material.rgb) * 8.0);
             float weight = exp(-dot(offset, offset) / 4.0) * depthWeight * normalWeight * materialWeight;
-            accum += compressRadiance(max(texture(uIndirectTex, sampleUv).rgb, 0.0)) * weight;
+            accum += compressRadiance(max(textureLod(uIndirectTex, sampleUv, 0.0).rgb, 0.0)) * weight;
             weightSum += weight;
         }
     }

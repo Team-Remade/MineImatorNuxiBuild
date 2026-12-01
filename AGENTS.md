@@ -272,7 +272,9 @@ Coverage and prerequisites:
   Film grain, FXAA and the star field are allowed a small fraction of outlier pixels because
   their hashes and thresholds round differently on each API. All backends share one OpenGL
   context, because the application caches compiled programs in statics tied to the context
-  that created them.
+  that created them. The scene-pass cases compare the live Veldrid viewport with a rendered
+  OpenGL camera preview: shadow maps and caster toggles, AO/exclusions, depth and normal
+  outlines, reduced-resolution multi-bounce GI, and unclipped HDR highlights.
 - `--block-rotation-graphics`: OpenGL 3.3; button mounting/facing (including legacy
   stone and wooden buttons), trapdoors, both door halves, multipart rotations,
   legacy and modern wood/nether fences, gate alignment, pane connections and
@@ -879,18 +881,26 @@ What the Veldrid viewport covers:
 - Scene: the production `simple.vert`/`simple.frag` shaders render ambient, directional,
   point and spot lighting, fog, wind, PBR/material colours, normal/emission maps, alpha
   masks, text outlines, glint and the end portal. The MRT target includes scene colour,
-  GI albedo/radiance and outline normals. Directional/point shadow caster passes, the SSS
-  blur, ambient occlusion, indirect-lighting composition and glow are still not drawn.
+  GI albedo/radiance and outline normals. The rendered viewport records directional,
+  custom fill and point/spot shadows on the selected device, including transparent
+  shadow channels. The material shader uses these maps for shadows and subsurface lighting.
+- Lighting passes: AO reads scene depth after opaque AO participants and before excluded
+  objects and translucency; the AO-only view uses the same mask. World GI uses the scene
+  lights; screen-space GI traces the radiance and albedo attachments, ping-pongs HDR
+  bounce/filter targets at the project resolution, then composites at full resolution.
+  Screen-space mode does not also create proxy lights for emissive surfaces.
 - Backdrop (`Viewport.DrawVeldridBackdrop`): the procedural, sphere and box sky and the
   background image, drawn before the geometry with `sky.frag` and `background.frag`.
 - Camera effects (`VeldridCameraEffects`, assembled by `Viewport.BuildVeldridEffects` in the
   OpenGL order): transparent-background alpha resolve, colour management, colour correction
   with the camera material, vignette, chromatic aberration, distort, heat distort, FXAA, film
-  grain, pixelate, Bloom, Depth of Field, watermark and cinematic bars. Bloom and Depth of Field
+  grain, pixelate, Glow, Outline, Bloom, Depth of Field, Lens Dirt, watermark and cinematic bars.
+  Enabling colour management uses a half-float scene and readback so highlights reach the
+  display transform before clipping. Bloom and Depth of Field
   match their production OpenGL passes within two channel levels on the graphics regression;
   watermark texture pixels match within one level.
 - A frame switches to the OpenGL scene, with the reason shown above the viewport, for custom
-  shader-graph materials and Outline (`Viewport.GetVeldridFallbackReason`). Watermark and
+  shader-graph materials and screen-space reflection/refraction (`Viewport.GetVeldridFallbackReason`). Watermark and
   cinematic bars use OpenGL only when the configured watermark image cannot be imported.
 
 How the port works:
@@ -907,7 +917,15 @@ How the port works:
   passed to helper functions are not supported. The live scene pass uses the production
   `simple.*` shaders with shader-graph interpretation disabled, a `SceneData` block and a per-mesh
   writer. Skinned/bent geometry is still CPU-evaluated for this pass; wind remains in the vertex
-  shader. The target's additional GI and outline attachments are captured but not consumed yet.
+  shader. Fullscreen passes write a colour-only framebuffer view, including on the return
+  leg of ping-pong: sampled depth, GI and normals must not also be draw attachments.
+- `VeldridSceneRenderer.Shadows.cs` renders the production caster shaders before main-scene
+  geometry, using the same culling, evaluated mesh data and animated UVs. Directional
+  and custom fill maps use sampleable depth unless coloured shadows require an RGB target.
+  Point/spot lights render radial distances to six faces of a colour cubemap with one
+  shared 2D depth buffer. Paused maps have their own Veldrid cache signatures, independent
+  of the OpenGL maps. A point slot also checks which light occupies it. OpenGL shadow
+  targets are not allocated at main viewport initialization or for an empty caster/light list.
 - Veldrid targets are stored in OpenGL row order (row zero is the bottom of the picture). The
   adapter and the scene vertex shader negate clip-space Y when the device's UV origin is
   top-left (`VeldridFullscreenPass.FlipClipY`), and the scene pipelines use the matching front
@@ -925,7 +943,9 @@ How the port works:
 - Direct3D cannot compile implicit-derivative lookups (`texture()`) inside divergent loops, so
   `sky.frag` and the directional/point shadow lookups in `simple.frag` use `textureLod(..., 0.0)`
   for their mipmap-less textures. Use explicit levels for lookups inside loops in any shader
-  Veldrid must run.
+  Veldrid must run. Guard graph-only varyings in **both** stages of `simple.*`: leaving an
+  unused vertex output before the live UV and shadow coordinates breaks D3D11 interpolation
+  even though shader compilation and the shadow depth texture are correct.
 
 To port another OpenGL effect: add a builder to `VeldridCameraEffects` that mirrors the OpenGL
 pass's settings, skip rules and uniforms; add a case to `VeldridEffectParity`
@@ -933,9 +953,10 @@ pass's settings, skip rules and uniforms; add a case to `VeldridEffectParity`
 `Viewport.BuildVeldridEffects` (or remove its type from `GetVeldridFallbackReason`); and list new
 shaders in `VeldridFullscreenShaders` so the CPU compile check covers them.
 
-The next large steps are adding native directional/point shadow maps and caster passes, then
-porting AO, indirect lighting, glow, and Outline. Scene shader-graph materials, fog volumes,
-NuxT compute, camera previews, exports, picking and editor overlays remain outside this viewport port.
+The next steps toward removing OpenGL are backend-owned material textures and render
+destinations instead of GL texture IDs. These are prerequisites for moving camera feeds,
+previews and exports without another readback bridge. Shader-graph materials, screen-space
+optics, fog volumes, NuxT compute, picking, gizmos and the editor window also remain.
 
 The bridge incurs GPU synchronization and CPU-transfer overhead and is not a performance
 upgrade. The viewport labels the experimental backend, and initialization or rendering failures

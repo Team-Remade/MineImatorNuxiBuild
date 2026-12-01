@@ -9,6 +9,7 @@ using MineImatorSimplyRemadeNuxi.core.objs;
 using Silk.NET.OpenGL;
 using Veldrid;
 using Veldrid.SPIRV;
+using PropertiesPanel = MineImatorSimplyRemade.core.ui.Panels.PropertiesPanel;
 using Shader = Veldrid.Shader;
 using Sampler = Veldrid.Sampler;
 
@@ -20,12 +21,12 @@ namespace MineImatorSimplyRemade.core.graphics;
 /// Call on the thread with the source/destination OpenGL context current.
 /// Scene lighting uses the production <c>simple.*</c> shaders for ambient, directional,
 /// point and spot illumination, PBR materials, emission, glint and distance/height fog.
-/// Directional/point shadow maps and the SSS blur pass are not implemented.
+/// Shadow casters and receivers share evaluated geometry, animated UVs and production shader sources.
 /// Camera effects can run natively: pass a <see cref="VeldridPostProcessor"/> and an ordered
 /// effect list to <see cref="EndFrame"/>, and they execute on the finished scene before readback.
 /// The target is stored in OpenGL row order (row zero is the bottom of the picture), so
 /// OpenGL-written shaders that read <c>gl_FragCoord</c> or call <c>texelFetch</c> behave identically.
-/// The scene target also captures GI albedo/radiance and outline normals for future passes.
+/// The scene target also supplies depth, GI albedo/radiance and outline normals to screen-space passes.
 /// Animated spritesheets sample scene timeline time, with a renderer-local clock as fallback.
 /// </summary>
 public sealed partial class VeldridSceneRenderer : IDisposable
@@ -296,10 +297,14 @@ public sealed partial class VeldridSceneRenderer : IDisposable
             _pointSampler = factory.CreateSampler(sampler);
             sampler.Filter = SamplerFilter.MinLinear_MagLinear_MipPoint;
             _linearSampler = factory.CreateSampler(sampler);
+            _shadowSampler = factory.CreateSampler(new SamplerDescription(
+                SamplerAddressMode.Border, SamplerAddressMode.Border, SamplerAddressMode.Border,
+                SamplerFilter.MinPoint_MagPoint_MipPoint, null, 0, 0, 0, 0, SamplerBorderColor.OpaqueWhite));
             InitializeNativeScenePass();
         }
         catch
         {
+            _shadowSampler?.Dispose();
             _linearSampler?.Dispose();
             _pointSampler?.Dispose();
             _black?.Dispose();
@@ -313,25 +318,26 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     }
 
     public void BeginFrame(uint width, uint height, mat4 view, mat4 projection, Vector4 clearColor, bool wireframe = false,
-        in FillLightUniforms fillLights = default)
+        in FillLightUniforms fillLights = default, Action? recordShadowMaps = null, bool hdr = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_recording) throw new InvalidOperationException("EndFrame must complete before BeginFrame.");
         width = Math.Max(1, width);
         height = Math.Max(1, height);
-        if (_target == null || _target.Width != width || _target.Height != height)
+        var colorFormat = hdr ? Veldrid.PixelFormat.R16_G16_B16_A16_Float : Veldrid.PixelFormat.R8_G8_B8_A8_UNorm;
+        if (_target == null || _target.Width != width || _target.Height != height || _target.ColorFormat != colorFormat)
         {
             _target?.Dispose();
             _staging?.Dispose();
-            _target = new VeldridFramebuffer(_device, width, height,
+            _target = new VeldridFramebuffer(_device, width, height, colorFormat: colorFormat,
                 depthFormat: Veldrid.PixelFormat.R32_Float,
                 additionalColorFormats: [
                     Veldrid.PixelFormat.R16_G16_B16_A16_Float,
                     Veldrid.PixelFormat.R16_G16_B16_A16_Float,
                     Veldrid.PixelFormat.R16_G16_B16_A16_Float]);
             _staging = _device.ResourceFactory.CreateTexture(TextureDescription.Texture2D(
-                width, height, 1, 1, Veldrid.PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Staging));
-            _pixels = new byte[checked((int)(width * height * 4))];
+                width, height, 1, 1, colorFormat, TextureUsage.Staging));
+            _pixels = new byte[checked((int)(width * height) * (hdr ? 8 : 4))];
         }
         _viewProjection = projection * view;
         _cameraPosition = (view.Inverse * new vec4(0, 0, 0, 1)).xyz;
@@ -340,15 +346,19 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _seenStaticGeometry.Clear();
         if (Mesh.AnimatedTextureTimelineTimeSeconds == null && Mesh.AdvanceAnimatedTextures)
             _animationTime += Mesh.DeltaTime * Mesh.AnimatedTextureSpeedScale;
-        UpdateNativeSceneData(fillLights);
         _commands.Begin();
         _recording = true;
+        _hasDirectionalShadow = _hasFillShadow = false;
+        _pointShadowCount = 0;
+        recordShadowMaps?.Invoke();
+        ReleaseInactiveShadowMaps();
+        UpdateNativeSceneData(fillLights);
         _commands.SetFramebuffer(_target.Framebuffer);
         _commands.SetFullViewports();
         _commands.SetFullScissorRects();
         _commands.ClearColorTarget(0, new RgbaFloat(clearColor.X, clearColor.Y, clearColor.Z, clearColor.W));
         for (int attachment = 1; attachment < _target.ColorTextures.Count; attachment++)
-            _commands.ClearColorTarget((uint)attachment, RgbaFloat.Black);
+            _commands.ClearColorTarget((uint)attachment, RgbaFloat.Clear);
         _commands.ClearDepthStencil(1f);
     }
 
@@ -672,8 +682,26 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_recording) throw new InvalidOperationException("BeginFrame must be called before DrawBackdrop.");
-        pass.Draw(_commands, _target!.Framebuffer, blend, vertexBuffer, vertexCount);
+        pass.Draw(_commands, _target!.Framebuffer, blend, vertexBuffer, vertexCount, writeAuxiliaryAttachments: false);
         _hasDraws = true;
+    }
+
+    internal void ApplyAmbientOcclusion(VeldridPostProcessor processor, PropertiesPanel? settings,
+        float near, float far, bool occlusionOnly)
+    {
+        if (!_recording) throw new InvalidOperationException("Ambient occlusion requires an active scene frame.");
+        EnsureSceneCleared();
+        VeldridSceneEffects.DrawAmbientOcclusion(processor, _commands, _target!, settings, near, far, occlusionOnly);
+    }
+
+    private void EnsureSceneCleared()
+    {
+        if (_hasDraws) return;
+        // Vulkan defers attachment clears until a render pass starts. An incomplete
+        // triangle starts that pass without generating fragments or allocating GL resources.
+        using var clearMesh = new Mesh(_gl) { DoubleSided = true, Unlit = true };
+        clearMesh.Vertices.Add(vec3.Zero);
+        Draw(clearMesh, mat4.Identity, forceUnshaded: true);
     }
 
     private VeldridTexture ImportTexture(uint id)
@@ -694,8 +722,9 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     /// <param name="destinationGlTexture">OpenGL texture that receives the final image.</param>
     /// <param name="postProcessor">Owner of the effect passes; required when <paramref name="effects"/> is not empty.</param>
     /// <param name="effects">Effects applied in order to the finished scene.</param>
+    /// <param name="overlays">Depth-disabled editor meshes drawn after scene and camera effects.</param>
     public void EndFrame(uint destinationGlTexture, VeldridPostProcessor? postProcessor = null,
-        IReadOnlyList<IVeldridPostEffect>? effects = null)
+        IReadOnlyList<IVeldridPostEffect>? effects = null, IReadOnlyList<(mat4 Model, Mesh Mesh)>? overlays = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_recording) throw new InvalidOperationException("BeginFrame must be called before EndFrame.");
@@ -703,16 +732,16 @@ public sealed partial class VeldridSceneRenderer : IDisposable
             throw new ArgumentException("A post processor is required to run effects.", nameof(postProcessor));
         try
         {
-            if (!_hasDraws)
-            {
-                // Vulkan defers attachment clears until a render pass starts. An
-                // incomplete triangle starts that pass without generating fragments.
-                // This CPU-only Mesh never allocates or draws OpenGL resources.
-                using var clearMesh = new Mesh(_gl) { DoubleSided = true, Unlit = true };
-                clearMesh.Vertices.Add(vec3.Zero);
-                Draw(clearMesh, mat4.Identity, forceUnshaded: true);
-            }
+            EnsureSceneCleared();
             var final = effects is { Count: > 0 } ? postProcessor!.Run(_commands, _target!, effects) : _target!;
+            if (overlays != null)
+                foreach (var (model, mesh) in overlays)
+                {
+                    if (!mesh.DepthTestDisabled)
+                        throw new ArgumentException("Editor overlays must have depth testing disabled.", nameof(overlays));
+                    if (!mesh.PickOnly && mesh.Vertices.Count > 0 && mesh.Alpha > 0)
+                        DrawNativeScene(mesh, model, true, final.ColorOnlyFramebuffer);
+                }
             _commands.CopyTexture(final.ColorTexture, _staging!);
             _commands.End();
             _recording = false;
@@ -722,7 +751,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
             try
             {
                 // The target is already stored in OpenGL row order (row zero at the bottom).
-                int rowBytes = checked((int)_target!.Width * 4);
+                int rowBytes = _pixels.Length / (int)_target!.Height;
                 if (mapped.RowPitch == rowBytes)
                     Marshal.Copy(mapped.Data, _pixels, 0, _pixels.Length);
                 else
@@ -731,7 +760,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
                             _pixels, checked((int)y * rowBytes), rowBytes);
             }
             finally { _device.Unmap(_staging!); }
-            TransferGlTexture(destinationGlTexture, false, _target.Width, _target.Height, _pixels);
+            TransferGlTexture(destinationGlTexture, false, _target.Width, _target.Height, _pixels,
+                _target.ColorFormat == Veldrid.PixelFormat.R16_G16_B16_A16_Float ? GLEnum.HalfFloat : GLEnum.UnsignedByte);
         }
         finally
         {
@@ -739,11 +769,14 @@ public sealed partial class VeldridSceneRenderer : IDisposable
             _device.WaitForIdle();
             postProcessor?.ReleaseFrame();
             _nativeScenePass?.ReleaseFrame();
+            _directionalCasters?.ReleaseFrame();
+            _pointCasters?.ReleaseFrame();
             ReleaseFrame();
         }
     }
 
-    private unsafe (byte[] Pixels, uint Width, uint Height) TransferGlTexture(uint id, bool read, uint width, uint height, byte[]? pixels)
+    private unsafe (byte[] Pixels, uint Width, uint Height) TransferGlTexture(uint id, bool read, uint width, uint height, byte[]? pixels,
+        GLEnum uploadType = GLEnum.UnsignedByte)
     {
         if (!_gl.IsTexture(id)) throw new ArgumentException("The bridge requires an existing OpenGL 2D texture.", nameof(id));
         GLEnum bufferTarget = read ? GLEnum.PixelPackBuffer : GLEnum.PixelUnpackBuffer;
@@ -773,7 +806,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
                 if (width != actualWidth || height != actualHeight)
                     throw new InvalidOperationException("Destination GL texture dimensions must match BeginFrame.");
                 fixed (byte* data = pixels)
-                    _gl.TexSubImage2D(GLEnum.Texture2D, 0, 0, 0, width, height, GLEnum.Rgba, GLEnum.UnsignedByte, data);
+                    _gl.TexSubImage2D(GLEnum.Texture2D, 0, 0, 0, width, height, GLEnum.Rgba, uploadType, data);
             }
             return (pixels!, width, height);
         }
@@ -805,6 +838,12 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         if (_recording) { _commands.End(); _recording = false; }
         _device.WaitForIdle();
         DisposeNativeScenePass();
+        _directionalCasters?.Dispose();
+        _pointCasters?.Dispose();
+        _directionalShadow?.Dispose();
+        _fillShadow?.Dispose();
+        foreach (var shadow in _pointShadows) shadow?.Dispose();
+        _shadowSampler.Dispose();
         _commands.Dispose();
         ReleaseFrame();
         foreach (var cached in _staticGeometry.Values) cached.Mesh.Dispose();

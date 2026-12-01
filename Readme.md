@@ -30,6 +30,13 @@ project and every later session. Start directly in NuxT for one session with
 (or force OpenGL with `--renderer=opengl`); without the flag the saved choice is used.
 OpenGL is the default for new installs.
 
+To try the experimental **Veldrid raster viewport**, launch with `--renderer=vulkan`
+or, on Windows, `--renderer=d3d11`. The backend label above the viewport shows which
+renderer drew the scene. The **Rendered** view supports shadow maps (including tinted
+shadows), ambient occlusion, indirect lighting, and camera effects including Outline.
+Custom shader graphs and screen-space reflection/refraction still switch the scene to
+OpenGL. The editor window, camera previews, picking and exports still require OpenGL.
+
 Open **Properties > Render Settings > NuxT Path Tracer** to adjust samples per
 pixel, maximum bounces, render scale, exposure, and the deterministic sampling
 seed. These controls are saved with the project. The viewport displays progress
@@ -48,7 +55,7 @@ For raster rendering, open **Properties > Render Settings > Performance** and
 enable **Transparent Shadows** to let object opacity and texture alpha affect
 shadows, with material color tinting the light that passes through (for example,
 colored stained glass). The option is off by default and adds shadow-map memory
-and rendering work; it affects OpenGL directional and point/spot shadows, while
+and rendering work; it affects directional and point/spot shadows in both raster backends, while
 NuxT continues to trace material transparency independently.
 
 Enable **Denoiser (Intel Open Image Denoise)** to filter the completed linear HDR

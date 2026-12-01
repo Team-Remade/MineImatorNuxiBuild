@@ -24,10 +24,10 @@ vec3 viewPosition(vec2 uv, float depth)
 vec3 surfaceNormal(vec2 uv, vec3 p)
 {
     // Select one-sided differences on the same surface, rather than crossing silhouettes.
-    vec3 l = viewPosition(uv - vec2(uTexelSize.x, 0.0), texture(uDepth, uv - vec2(uTexelSize.x, 0.0)).r);
-    vec3 r = viewPosition(uv + vec2(uTexelSize.x, 0.0), texture(uDepth, uv + vec2(uTexelSize.x, 0.0)).r);
-    vec3 b = viewPosition(uv - vec2(0.0, uTexelSize.y), texture(uDepth, uv - vec2(0.0, uTexelSize.y)).r);
-    vec3 t = viewPosition(uv + vec2(0.0, uTexelSize.y), texture(uDepth, uv + vec2(0.0, uTexelSize.y)).r);
+    vec3 l = viewPosition(uv - vec2(uTexelSize.x, 0.0), textureLod(uDepth, uv - vec2(uTexelSize.x, 0.0), 0.0).r);
+    vec3 r = viewPosition(uv + vec2(uTexelSize.x, 0.0), textureLod(uDepth, uv + vec2(uTexelSize.x, 0.0), 0.0).r);
+    vec3 b = viewPosition(uv - vec2(0.0, uTexelSize.y), textureLod(uDepth, uv - vec2(0.0, uTexelSize.y), 0.0).r);
+    vec3 t = viewPosition(uv + vec2(0.0, uTexelSize.y), textureLod(uDepth, uv + vec2(0.0, uTexelSize.y), 0.0).r);
     vec3 dx = abs(r.z - p.z) < abs(p.z - l.z) ? r - p : p - l;
     vec3 dy = abs(t.z - p.z) < abs(p.z - b.z) ? t - p : p - b;
     vec3 n = cross(dx, dy);
@@ -94,7 +94,7 @@ vec3 traceBounce(vec3 p, vec3 normal, vec3 direction, float jitter)
         rayT = min(rayT, 1.0);
         vec2 rayUv = mix(uv0, uv1, rayT);
         if (!insideScreen(rayUv)) break;
-        float depth = texture(uDepth, rayUv).r;
+        float depth = textureLod(uDepth, rayUv, 0.0).r;
         vec3 rayPos = mix(q0, q1, rayT) / mix(k0, k1, rayT);
         if (depth < 0.999999 && rayPos.z <= viewPosition(rayUv, depth).z)
         {
@@ -105,7 +105,7 @@ vec3 traceBounce(vec3 p, vec3 normal, vec3 direction, float jitter)
             {
                 float mid = (lo + hi) * 0.5;
                 vec2 midUv = mix(uv0, uv1, mid);
-                float midDepth = texture(uDepth, midUv).r;
+                float midDepth = textureLod(uDepth, midUv, 0.0).r;
                 vec3 midPos = mix(q0, q1, mid) / mix(k0, k1, mid);
                 if (midDepth < 0.999999 && midPos.z <= viewPosition(midUv, midDepth).z)
                     hi = mid;
@@ -113,7 +113,7 @@ vec3 traceBounce(vec3 p, vec3 normal, vec3 direction, float jitter)
                     lo = mid;
             }
             vec2 hitUv = mix(uv0, uv1, hi);
-            vec3 hitPos = viewPosition(hitUv, texture(uDepth, hitUv).r);
+            vec3 hitPos = viewPosition(hitUv, textureLod(uDepth, hitUv, 0.0).r);
             vec3 hitRayPos = mix(q0, q1, hi) / mix(k0, k1, hi);
             if (hitPos.z - hitRayPos.z > thickness || dot(hitPos - p, normal) <= bias * 2.0)
                 return vec3(0.0);
@@ -121,7 +121,7 @@ vec3 traceBounce(vec3 p, vec3 normal, vec3 direction, float jitter)
             float facing = max(dot(hitNormal, -direction), 0.0);
             vec2 edge = min(hitUv, 1.0 - hitUv);
             float confidence = smoothstep(0.0, 0.05, min(edge.x, edge.y));
-            vec3 outgoing = max(texture(uScene, hitUv).rgb, 0.0);
+            vec3 outgoing = max(textureLod(uScene, hitUv, 0.0).rgb, 0.0);
             if (uHasPreviousBounce != 0 && facing > 0.0)
             {
                 // Re-emit the previous pass's accumulated irradiance through the hit material.

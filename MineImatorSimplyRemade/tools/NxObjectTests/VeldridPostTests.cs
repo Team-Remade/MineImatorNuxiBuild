@@ -129,13 +129,6 @@ internal static partial class Program
                 : GraphicsDevice.CreateD3D11(options);
             Processor = new VeldridPostProcessor(Device);
             _commands = Device.ResourceFactory.CreateCommandList();
-            foreach (var (vertexName, fragmentName) in VeldridSceneShaders)
-            {
-                var program = VeldridGlslAdapter.Adapt(CoreShader.LoadShaderSource(vertexName),
-                    CoreShader.LoadShaderSource(fragmentName), VeldridFullscreenPass.FlipClipY(Device), remapClipZ: true,
-                    disableShaderGraphs: vertexName == "simple.vert");
-                foreach (var shader in VeldridFullscreenPass.CompileShaders(Device, program, fragmentName)) shader.Dispose();
-            }
         }
 
         public GraphicsDevice Device { get; }
@@ -181,6 +174,7 @@ internal static partial class Program
     private static void VeldridPostGraphics(Fixture fixture)
     {
         int ran = 0;
+        var sceneFailures = new List<string>();
         // One OpenGL context for every backend: the application caches compiled programs in statics that belong to
         // the context that created them, so a second context in the same process would reuse dead program ids.
         using var oracle = new GlPostOracle(96, 64);
@@ -193,14 +187,17 @@ internal static partial class Program
             }
             Console.WriteLine($"  == {backend} ==");
             using var harness = new VeldridPostHarness(backend);
+            using var renderer = new VeldridSceneRenderer(harness.Device, oracle.Gl);
             VeldridPixelate(harness);
-            VeldridSceneOrientation(harness, oracle);
+            VeldridSceneOrientation(renderer, oracle);
+            sceneFailures.AddRange(VeldridScenePassParity(renderer, harness, oracle).Select(message => $"{backend}: {message}"));
             VeldridEffectParity(harness, oracle);
             VeldridChainParity(harness, oracle);
-            VeldridBackdropParity(harness, oracle);
+            VeldridBackdropParity(renderer, harness, oracle);
             ran++;
         }
         Check(ran > 0, "At least one Veldrid backend (Direct3D 11 or Vulkan) must be available to run this check");
+        Check(sceneFailures.Count == 0, string.Join(Environment.NewLine, sceneFailures));
     }
 
     private static void VeldridPixelate(VeldridPostHarness harness)

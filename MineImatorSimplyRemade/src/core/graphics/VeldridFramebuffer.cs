@@ -17,6 +17,9 @@ public class VeldridFramebuffer : IDisposable
     public Texture? DepthTexture { get; private set; }
     public TextureView? DepthTextureView { get; private set; }
     public Framebuffer Framebuffer { get; private set; } = null!;
+    private Framebuffer? _colorOnly;
+    // Post passes can sample the scene depth and MRTs even when writing back to scene color.
+    public Framebuffer ColorOnlyFramebuffer => _colorOnly ?? Framebuffer;
 
     public TextureSampleCount SampleCount { get; }
     public bool HasDepth { get; }
@@ -114,6 +117,8 @@ public class VeldridFramebuffer : IDisposable
 
         var fbDesc = new FramebufferDescription(depthAttachment, colorAttachments);
         Framebuffer = gd.ResourceFactory.CreateFramebuffer(fbDesc);
+        if (HasDepth || colorAttachments.Length > 1)
+            _colorOnly = gd.ResourceFactory.CreateFramebuffer(new FramebufferDescription(null, ColorTexture));
 
         // If MSAA is active, create single-sampled resolve destination
         if (IsMultisampled)
@@ -156,6 +161,8 @@ public class VeldridFramebuffer : IDisposable
         ResolveColorTextureView = null;
         ResolveColorTexture = null;
 
+        _colorOnly?.Dispose();
+        _colorOnly = null;
         Framebuffer?.Dispose();
         DepthTextureView?.Dispose();
         DepthTexture?.Dispose();

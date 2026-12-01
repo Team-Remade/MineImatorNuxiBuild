@@ -2,7 +2,9 @@
 
 in vec3 vNormal;
 in vec3 vFragPos;
+#ifndef NX_VELDRID_NO_SHADER_GRAPH
 in vec3 vShaderPosition;
+#endif
 in vec2 vTexCoord;
 in vec4 vShadowCoord;
 
