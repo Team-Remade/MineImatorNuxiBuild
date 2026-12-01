@@ -195,7 +195,9 @@ Coverage and prerequisites:
   and worker error propagation without a GPU. `--water-terrain-graphics` also
   checks asynchronous terrain geometry/material parity, filter snapshots, and
   full-height tile UI-stage timing with OpenGL 3.3. It also checks water compositing,
-  animated wave pixels with wind off, and the default material's reflection.
+  animated wave pixels with wind off, the default material's reflection, and RTX
+  water rejection of foreground refraction and out-of-viewport samples. A shallow
+  stripe must stay in place as distortion fades out at the shoreline.
 - `--wind`: water wind opt-out, terrain/foliage independence, and saved object and
   project settings. `--wind-graphics` checks deformation across color, shadow,
   picking and silhouette passes.

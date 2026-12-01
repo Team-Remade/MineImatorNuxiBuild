@@ -6182,7 +6182,8 @@ public partial class Viewport : UiPanel
             {
                 CaptureShaderGraphBackdrop();
                 if (mesh.UsesScreenSpaceReflections && Mesh.ShaderGraphSceneColorTexture != 0)
-                    CaptureReflectionInputs(view, proj, reflectionSettings, reflectionNormals);
+                    CaptureReflectionInputs(view, proj, reflectionSettings, reflectionNormals,
+                        mesh.UsesDefaultWaterMaterial && Mesh.WaterSurface.MimicRtx);
             }
             // A fog volume is ray marched against the scene drawn so far: it needs that colour (for coloured
             // extinction), the scene depth and the range of the volume along every camera ray.
@@ -6353,7 +6354,8 @@ public partial class Viewport : UiPanel
     private bool _reflectionUnsupported;
     private int _reflectionTextureUnits;
 
-    private unsafe void CaptureReflectionInputs(mat4 view, mat4 proj, PropertiesPanel? settings, bool reflectionNormals)
+    private unsafe void CaptureReflectionInputs(mat4 view, mat4 proj, PropertiesPanel? settings, bool reflectionNormals,
+        bool needsPixelDepth)
     {
         int divisor = PropertiesPanel.NormalizeRenderResolutionDivisor(settings?.ReflectionResolutionDivisor ?? 1);
         float precision = Math.Clamp(settings?.ReflectionPrecision ?? 0.5f, 0f, 1f);
@@ -6373,6 +6375,7 @@ public partial class Viewport : UiPanel
             return;
         }
 
+        if (needsPixelDepth) divisor = 1;
         int width = Math.Max(1, (_graphBackdropWidth + divisor - 1) / divisor);
         int height = Math.Max(1, (_graphBackdropHeight + divisor - 1) / divisor);
         Gl.GetInteger(GLEnum.DrawFramebufferBinding, out int drawFbo);

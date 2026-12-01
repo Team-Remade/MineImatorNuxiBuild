@@ -242,11 +242,24 @@ internal static partial class Program
                 float depth = 0;
                 bool splitAoPasses = false;
                 bool forceUnshaded = true;
+                bool sceneDepthConfigured = false;
                 byte[] Draw(params (Mesh mesh, mat4 model)[] draws)
                 {
                     preview.Render([], "clear", 0, camera: camera);
                     uint fbo = (uint)typeof(PreviewRenderer).GetField("_fbo", instanceFlags)!.GetValue(preview)!;
                     gl.BindFramebuffer(GLEnum.Framebuffer, fbo);
+                    if (!sceneDepthConfigured)
+                    {
+                        // Match the production viewport's depth format so the optical depth blit is valid.
+                        uint rbo = (uint)typeof(PreviewRenderer).GetField("_rbo", instanceFlags)!.GetValue(preview)!;
+                        gl.FramebufferRenderbuffer(GLEnum.Framebuffer, GLEnum.DepthStencilAttachment, GLEnum.Renderbuffer, 0);
+                        gl.BindRenderbuffer(GLEnum.Renderbuffer, rbo);
+                        gl.RenderbufferStorage(GLEnum.Renderbuffer, GLEnum.DepthComponent24, 64, 64);
+                        gl.FramebufferRenderbuffer(GLEnum.Framebuffer, GLEnum.DepthAttachment, GLEnum.Renderbuffer, rbo);
+                        gl.BindRenderbuffer(GLEnum.Renderbuffer, 0);
+                        gl.Clear(ClearBufferMask.DepthBufferBit);
+                        sceneDepthConfigured = true;
+                    }
                     var items = draws.Select(d => (d.model, d.mesh, d.mesh.SortDepth, false, false, false)).ToList();
                     if (splitAoPasses)
                     {
@@ -323,11 +336,69 @@ internal static partial class Program
                         Mesh.WaterSurface = Mesh.WaterSurface with { RtxStyle = 0 };
                         Check(off.SequenceEqual(Draw((surface, mat4.Identity), (floor, below))),
                             "Turning off Mimmic RTX restores the same appearance regardless of its saved style");
+
+                        camera.Distance = 1f;
+                        Mesh.GlobalCameraPosition = camera.Position;
+                        Mesh.WaterSurface = WaterSurfaceSettings.Default with { Strength = 0f, MimicRtx = true };
+                        using var stripe = new PlaneMesh(gl, 1, 1, PlaneOrientation.XY)
+                            { BlendColor = new vec4(1f, 0f, 0f, 1f), Unlit = true, DoubleSided = true };
+                        mat4 StripeAt(float row, float height, float distance)
+                        {
+                            float unitsPerPixel = distance * MathF.Tan(camera.FovY * .5f) / 32f;
+                            return camera.GetViewMatrix().Inverse *
+                                mat4.Translate(new vec3(0f, (row - 32f) * unitsPerPixel, -distance)) *
+                                mat4.Scale(new vec3(64f * unitsPerPixel, height * unitsPerPixel, 1f));
+                        }
+                        var foregroundStripe = StripeAt(28f, 3f, .5f);
+                        byte[] baseline = Draw((surface, mat4.Identity));
+                        byte[] foregroundOnly = Draw((stripe, foregroundStripe));
+                        byte[] withForeground = Draw((surface, mat4.Identity), (stripe, foregroundStripe));
+                        Check(foregroundOnly[(28 * 64 + 32) * 4] > 240 &&
+                            Math.Abs(withForeground[center] - baseline[center]) <= 1,
+                            "Refraction must not drag a foreground stripe into the water");
+                        byte[] withUnderwaterStripe = Draw((surface, mat4.Identity), (stripe, StripeAt(28f, 3f, 2f)));
+                        Check(withUnderwaterStripe[center] >= baseline[center] + 25,
+                            "Refraction still offsets a submerged stripe");
+
+                        const float shallowY = -.025f;
+                        float ShallowZ(float row)
+                        {
+                            var ray = camera.ProjectRayNormal(new System.Numerics.Vector2(32f, 64f - row),
+                                System.Numerics.Vector2.Zero, new System.Numerics.Vector2(64f));
+                            return (camera.Position + ray * ((shallowY - camera.Position.y) / ray.y)).z;
+                        }
+                        using var shallowStripe = new PlaneMesh(gl, 3f, 1f, PlaneOrientation.XZ)
+                            { BlendColor = stripe.BlendColor, Unlit = true, DoubleSided = true };
+                        float z1 = ShallowZ(26f), z2 = ShallowZ(30f);
+                        var shallowTransform = mat4.Translate(new vec3(0f, shallowY, (z1 + z2) * .5f)) *
+                            mat4.Scale(new vec3(1f, 1f, MathF.Abs(z1 - z2)));
+                        var shallowBed = mat4.Translate(new vec3(0f, shallowY - .001f, 0f));
+                        byte[] shallowBaseline = Draw((surface, mat4.Identity), (floor, shallowBed));
+                        byte[] shallow = Draw((surface, mat4.Identity), (floor, shallowBed), (shallowStripe, shallowTransform));
+                        int stripePixel = (28 * 64 + 32) * 4;
+                        Check(shallow[stripePixel + 2] < shallowBaseline[stripePixel + 2] - 25 &&
+                            Math.Abs(shallow[center + 2] - shallowBaseline[center + 2]) <= 1,
+                            "A stripe just below the water stays in place instead of creating a detached shoreline strip");
+
+                        foreach (bool top in new[] { false, true })
+                        {
+                            camera.Roll = top ? MathF.PI : 0f;
+                            int edgeRow = top ? 63 : 0, probeRow = top ? 62 : 1;
+                            int edgePixel = (edgeRow * 64 + 32) * 4, probePixel = (probeRow * 64 + 32) * 4;
+                            baseline = Draw((surface, mat4.Identity));
+                            byte[] edge = Draw((surface, mat4.Identity), (stripe, StripeAt(edgeRow + .5f, 1f, 2f)));
+                            Check(edge[edgePixel] >= baseline[edgePixel] + 25 &&
+                                Math.Abs(edge[probePixel] - baseline[probePixel]) <= 1,
+                                $"Refraction must not stretch the {(top ? "top" : "bottom")} row into adjacent water");
+                        }
+                        Check(gl.GetError() == GLEnum.NoError, "Water optics leave OpenGL error-free");
                     }
                     finally
                     {
                         (Mesh.WaterSurface, Mesh.EffectTime, Mesh.GlobalCameraPosition) = saved;
                         camera.Pitch = 0f;
+                        camera.Roll = 0f;
+                        camera.Distance = 4f;
                         forceUnshaded = true;
                     }
                 }

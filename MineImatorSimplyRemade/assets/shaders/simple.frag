@@ -245,31 +245,96 @@ bool traceReflection(mat4 viewProj, vec3 origin, vec3 direction, out vec2 hitUv,
     return false;
 }
 
-vec3 readReflectionColor(vec2 uv, float blur)
+vec3 readReflectionTap(vec2 uv, bool requireHit, vec3 center)
+{
+    if (requireHit && (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))))
+        return center;
+    return textureLod(uShaderGraphSceneColor, clamp(uv, 0.0, 1.0), 0.0).rgb;
+}
+
+vec3 readReflectionColor(vec2 uv, float blur, bool requireHit)
 {
     vec3 center = textureLod(uShaderGraphSceneColor, clamp(uv, 0.0, 1.0), 0.0).rgb;
     if (blur <= 0.0) return center;
     vec2 size = vec2(textureSize(uShaderGraphSceneColor, 0));
     vec2 radius = (blur * blur * 0.02) * vec2(size.y / size.x, 1.0);
-    vec3 taps = textureLod(uShaderGraphSceneColor, clamp(uv + vec2(radius.x, 0.0), 0.0, 1.0), 0.0).rgb
-              + textureLod(uShaderGraphSceneColor, clamp(uv - vec2(radius.x, 0.0), 0.0, 1.0), 0.0).rgb
-              + textureLod(uShaderGraphSceneColor, clamp(uv + vec2(0.0, radius.y), 0.0, 1.0), 0.0).rgb
-              + textureLod(uShaderGraphSceneColor, clamp(uv - vec2(0.0, radius.y), 0.0, 1.0), 0.0).rgb;
+    vec3 taps = readReflectionTap(uv + vec2(radius.x, 0.0), requireHit, center)
+              + readReflectionTap(uv - vec2(radius.x, 0.0), requireHit, center)
+              + readReflectionTap(uv + vec2(0.0, radius.y), requireHit, center)
+              + readReflectionTap(uv - vec2(0.0, radius.y), requireHit, center);
     return (center * 2.0 + taps) / 6.0;
 }
 
-vec3 sampleReflection(mat4 viewProj, vec3 position, vec3 normal, vec3 direction, vec2 fallbackUv, float blur, out float fade)
+float waterSampleDepth(ivec2 texel, vec2 size, vec3 surfaceNormal)
+{
+    float depth = texelFetch(uFogSceneDepth, texel, 0).r;
+    if (depth >= 1.0) return 1.0;
+    vec2 uv = (vec2(texel) + 0.5) / size;
+    vec4 world = uFogInverseViewProj * vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+    if (abs(world.w) < 1e-6) return 0.0;
+    return dot(vFragPos - world.xyz / world.w, surfaceNormal);
+}
+
+vec4 sampleWaterTransmissionTexel(ivec2 texel, vec2 size, vec3 surfaceNormal, vec4 fallbackColor)
+{
+    // Validate before filtering so foreground texels cannot bleed into a valid refraction sample.
+    float weight = smoothstep(0.0, 0.08, waterSampleDepth(texel, size, surfaceNormal));
+    return mix(fallbackColor, texelFetch(uShaderGraphSceneColor, texel, 0), weight);
+}
+
+vec4 sampleWaterTransmissionTap(vec2 uv, vec2 size, vec3 surfaceNormal, vec4 fallbackColor)
+{
+    // At the viewport boundary, fade to the undistorted pixel instead of stretching the last row/column.
+    vec2 edge = min(uv, 1.0 - uv) * size;
+    float visibility = smoothstep(0.5, 2.5, min(edge.x, edge.y));
+    if (visibility <= 0.0) return fallbackColor;
+
+    vec2 samplePosition = uv * size - 0.5;
+    ivec2 texel = ivec2(floor(samplePosition));
+    vec2 frac = fract(samplePosition);
+    vec4 lower = mix(sampleWaterTransmissionTexel(texel, size, surfaceNormal, fallbackColor),
+        sampleWaterTransmissionTexel(texel + ivec2(1, 0), size, surfaceNormal, fallbackColor), frac.x);
+    vec4 upper = mix(sampleWaterTransmissionTexel(texel + ivec2(0, 1), size, surfaceNormal, fallbackColor),
+        sampleWaterTransmissionTexel(texel + ivec2(1, 1), size, surfaceNormal, fallbackColor), frac.x);
+    return mix(fallbackColor, mix(lower, upper, frac.y), visibility);
+}
+
+vec4 sampleWaterTransmission(vec2 target, vec2 pixelUv, vec2 size, vec2 radius, vec3 surfaceNormal)
+{
+    vec4 fallbackColor = textureLod(uShaderGraphSceneColor, pixelUv, 0.0);
+    if (uReflectionTraceSettings.w <= 0.0) return fallbackColor;
+    // A fixed refraction offset overshoots shallow beds and leaves a detached strip along the shore.
+    float depth = waterSampleDepth(ivec2(pixelUv * size), size, surfaceNormal);
+    float distortion = smoothstep(0.0, 0.25, depth);
+    if (distortion <= 0.0) return fallbackColor;
+    target = mix(pixelUv, target, distortion);
+    radius *= distortion;
+    vec4 center = sampleWaterTransmissionTap(target, size, surfaceNormal, fallbackColor);
+    if (all(lessThan(radius * size, vec2(0.5)))) return center;
+    return (center * 2.0 +
+        sampleWaterTransmissionTap(target + vec2(radius.x, 0.0), size, surfaceNormal, fallbackColor) +
+        sampleWaterTransmissionTap(target - vec2(radius.x, 0.0), size, surfaceNormal, fallbackColor) +
+        sampleWaterTransmissionTap(target + vec2(0.0, radius.y), size, surfaceNormal, fallbackColor) +
+        sampleWaterTransmissionTap(target - vec2(0.0, radius.y), size, surfaceNormal, fallbackColor)) / 6.0;
+}
+
+vec3 sampleReflection(mat4 viewProj, vec3 position, vec3 normal, vec3 direction, vec2 fallbackUv, float blur,
+                      bool requireHit, out float fade)
 {
     vec2 uv;
     vec3 hit;
     int bounces = int(uReflectionTraceSettings.w);
     if (bounces == 0 || !traceReflection(viewProj, position + normal * 0.01, direction, uv, hit)) {
+        if (requireHit) {
+            fade = 0.0;
+            return vec3(0.0);
+        }
         fade = reflectionEdgeFade(fallbackUv);
-        return readReflectionColor(fallbackUv, blur);
+        return readReflectionColor(fallbackUv, blur, false);
     }
 
     fade = reflectionEdgeFade(uv);
-    vec3 previousColor = readReflectionColor(uv, blur);
+    vec3 previousColor = readReflectionColor(uv, blur, requireHit);
     vec3 color = previousColor;
     float weight = 1.0;
     for (int bounce = 1; bounce < bounces; ++bounce) {
@@ -283,7 +348,7 @@ vec3 sampleReflection(mat4 viewProj, vec3 position, vec3 normal, vec3 direction,
         if (!traceReflection(viewProj, hit + n * 0.01, direction, uv, nextHit)) break;
         hit = nextHit;
         weight *= (surface.a - 1.0) * mix(0.04, 1.0, pow(1.0 - incidence, 5.0)) * reflectionEdgeFade(uv);
-        vec3 nextColor = readReflectionColor(uv, blur);
+        vec3 nextColor = readReflectionColor(uv, blur, requireHit);
         color += weight * (nextColor - previousColor);
         previousColor = nextColor;
     }
@@ -1010,6 +1075,13 @@ void main() {
     bool pbr = (uPbrEnabled || custom || water) && !uIsUnlit && !uIsTextAlphaMask && !uEndPortalSurface;
     // Derivatives must be evaluated before the alpha discard, including for cutouts.
     vec3 vertexNormal = pbr ? safeDirection(vNormal, vec3(0.0, 1.0, 0.0)) : normalize(vNormal);
+#ifndef NX_VELDRID_NO_SHADER_GRAPH
+    vec3 surfaceNormal = vertexNormal;
+    if (water && uRtxWaterOptics.w > 0.0) {
+        surfaceNormal = safeDirection(cross(dFdx(vFragPos), dFdy(vFragPos)), vertexNormal);
+        if (dot(surfaceNormal, uCameraPosition - vFragPos) < 0.0) surfaceNormal = -surfaceNormal;
+    }
+#endif
     if (!uIsUnlit && uBendEnabled && uBendSharp) {
         vec3 flatNormal = cross(dFdx(vFragPos), dFdy(vFragPos));
         flatNormal = pbr ? safeDirection(flatNormal, vertexNormal) : normalize(flatNormal);
@@ -1327,12 +1399,17 @@ void main() {
                 vec4 clip = viewProj * vec4(vFragPos + direction * opticalDepth, 1.0);
                 vec2 target = clip.w > 1e-6 ? clip.xy / clip.w * 0.5 + 0.5 : pixelUv;
                 vec2 radius = vec2(roughness * roughness * 0.02) * vec2(size.y / size.x, 1.0);
-                vec4 behind = texture(uShaderGraphSceneColor, clamp(target, 0.0, 1.0)) * 2.0;
-                behind += texture(uShaderGraphSceneColor, clamp(target + vec2(radius.x, 0.0), 0.0, 1.0));
-                behind += texture(uShaderGraphSceneColor, clamp(target - vec2(radius.x, 0.0), 0.0, 1.0));
-                behind += texture(uShaderGraphSceneColor, clamp(target + vec2(0.0, radius.y), 0.0, 1.0));
-                behind += texture(uShaderGraphSceneColor, clamp(target - vec2(0.0, radius.y), 0.0, 1.0));
-                behind /= 6.0;
+                vec4 behind;
+                if (rtxWater) {
+                    behind = sampleWaterTransmission(target, pixelUv, size, radius, surfaceNormal);
+                } else {
+                    behind = texture(uShaderGraphSceneColor, clamp(target, 0.0, 1.0)) * 2.0;
+                    behind += texture(uShaderGraphSceneColor, clamp(target + vec2(radius.x, 0.0), 0.0, 1.0));
+                    behind += texture(uShaderGraphSceneColor, clamp(target - vec2(radius.x, 0.0), 0.0, 1.0));
+                    behind += texture(uShaderGraphSceneColor, clamp(target + vec2(0.0, radius.y), 0.0, 1.0));
+                    behind += texture(uShaderGraphSceneColor, clamp(target - vec2(0.0, radius.y), 0.0, 1.0));
+                    behind /= 6.0;
+                }
                 float coverage = clamp(behind.a, 0.0, 1.0);
                 if (rtxWater) {
                     // The captured backdrop is already behind this pixel. Do not blend it in a second time.
@@ -1353,7 +1430,7 @@ void main() {
                     ? reflectedClip.xy / reflectedClip.w * 0.5 + 0.5 : pixelUv;
                 float fade;
                 vec3 reflected = sampleReflection(viewProj, vFragPos, n, reflectedDirection, reflectedUv,
-                    water ? uRoughness : 0.0, fade);
+                    water ? uRoughness : 0.0, rtxWater, fade);
                 float reflectionFresnel = rtxWater ? fresnel :
                     mix(gDielectricF0, 1.0, pow(1.0 - clamp(dot(reflectionView, n), 0.0, 1.0), 5.0));
                 float reflectionWeight = opticalReflection * reflectionFresnel * fade;
