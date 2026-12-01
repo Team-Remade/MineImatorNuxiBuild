@@ -1,4 +1,5 @@
 using GlmSharp;
+using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using System;
@@ -95,6 +96,7 @@ public class MiBoneSceneObject : BoneSceneObject
     private mat4  _basePoseRotation = mat4.Identity;
     private mat4  _basePoseRotationInverse = mat4.Identity;
     private vec3  _basePoseScale    = vec3.Ones;
+    internal vec3? AuthoredOffsetRotation { get; private set; }
 
     /// <summary>
     /// Stores the model-loaded transform as the base pose and resets the user
@@ -108,9 +110,8 @@ public class MiBoneSceneObject : BoneSceneObject
         _basePoseRotation = GetLocalRotationMatrix();
         _basePoseRotationInverse = _basePoseRotation.Inverse;
         _basePoseScale    = Scale;
+        AuthoredOffsetRotation = null;
         InvalidateRenderEvaluation();
-        // Offsets start at zero / one — no extra work needed since the properties
-        // below derive them on demand.
     }
 
     /// <summary>
@@ -127,6 +128,7 @@ public class MiBoneSceneObject : BoneSceneObject
         _basePoseScale = source._basePoseScale;
         SetLocalPosition(source.Position);
         SetLocalRotationMatrix(source.GetLocalRotationMatrix(), source.Rotation);
+        AuthoredOffsetRotation = source.AuthoredOffsetRotation;
         SetLocalScale(source.Scale);
         SetBendParameters(source.BendParameters, source.LockBend);
         ColorAlpha = source.ColorAlpha;
@@ -207,21 +209,35 @@ public class MiBoneSceneObject : BoneSceneObject
     /// <summary>Rotation delta relative to the base pose (displayed in the UI).</summary>
     public vec3 OffsetRotation
     {
-        get
-        {
-            mat4 deltaRot = _basePoseRotationInverse * GetLocalRotationMatrix();
-            return MatrixToEulerRzRyRx(deltaRot);
-        }
-        set
-        {
-            SetOffsetRotationMatrix(BuildRotationMatrix(value));
-        }
+        get => AuthoredOffsetRotation ?? EulerRotation.FromMatrix(ToOffsetRotationMatrix(GetLocalRotationMatrix()));
+        set => SetOffsetRotation(BuildRotationMatrix(value), value);
     }
 
     public void SetOffsetRotationMatrix(mat4 rotation)
+        => SetOffsetRotation(rotation, null);
+
+    internal mat4 ToOffsetRotationMatrix(mat4 localRotation) => _basePoseRotationInverse * localRotation;
+
+    internal void SetOffsetRotationMatrixNear(mat4 rotation, vec3 reference)
+        => SetOffsetRotation(rotation, EulerRotation.FromMatrix(rotation, reference));
+
+    public override void SetLocalRotation(vec3 rotation)
+    {
+        base.SetLocalRotation(rotation);
+        AuthoredOffsetRotation = null;
+    }
+
+    public override void SetLocalRotationMatrix(mat4 matrix, vec3 equivalentEuler)
+    {
+        base.SetLocalRotationMatrix(matrix, equivalentEuler);
+        AuthoredOffsetRotation = null;
+    }
+
+    private void SetOffsetRotation(mat4 rotation, vec3? authored)
     {
         mat4 composed = _basePoseRotation * rotation;
-        SetLocalRotationMatrix(composed, MatrixToEulerRzRyRx(composed));
+        base.SetLocalRotationMatrix(composed, EulerRotation.FromMatrix(composed));
+        AuthoredOffsetRotation = authored;
     }
 
     protected override void GetTimelineTransform(out mat4 modelTransform, out vec3 position, out mat4 rotation)
@@ -755,32 +771,5 @@ public class MiBoneSceneObject : BoneSceneObject
         mat4 rz = mat4.RotateZ(rot.z);
         // Match SceneObject.GetLocalMatrix rotation convention: R = Rz * Ry * Rx.
         return rz * ry * rx;
-    }
-
-    private static vec3 MatrixToEulerRzRyRx(mat4 m)
-    {
-        // Decompose for R = Rz * Ry * Rx to keep parity with SceneObject/Gizmo.
-        float yaw = MathF.Atan2(-m.m02, MathF.Sqrt(m.m00 * m.m00 + m.m01 * m.m01));
-        float pitch;
-        float roll;
-
-        // Keep this threshold in sync with GizmoMath.MatrixToEulerYXZ (Gizmo3D.cs): a loose
-        // threshold here forces roll = 0 well before the true pole, which is only an exact
-        // reconstruction of the matrix at cos(yaw) == 0 — everywhere else it introduces real
-        // rotation error. Restrict the fallback to the true singularity.
-        const float PoleEpsilon = 1e-6f;
-        if (MathF.Abs(m.m02) < 1f - PoleEpsilon)
-        {
-            pitch = MathF.Atan2(m.m12, m.m22);
-            roll = MathF.Atan2(m.m01, m.m00);
-        }
-        else
-        {
-            // Gimbal-lock fallback: preserve pitch, collapse roll to 0.
-            pitch = MathF.Atan2(-m.m21, m.m11);
-            roll = 0f;
-        }
-
-        return new vec3(pitch, yaw, roll);
     }
 }

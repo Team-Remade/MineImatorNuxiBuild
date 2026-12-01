@@ -631,6 +631,8 @@ internal static partial class Program
             ("Snap actual transforms, Ctrl/Shift, group center and parent conversion", SnapTransforms),
             ("Snap face alignment, restoration, constraints and snapshot lifecycle", SnapAlignment),
             ("Snap scale and rotation increments through actual gizmo drags", SnapScaleRotation),
+            ("Snap rotation gizmo preserves winding through branch cuts and full turns", SnapRotationWinding),
+            ("Snap rotation edits preserve authored bone angles through keyframes and save", SnapAuthoredRotation),
             ("Snap local gizmo axes with a multiple selection", SnapLocalMultiSelection),
             ("Snap viewport geometry collection, selection exclusion, hidden objects and pivots", SnapSceneCollection),
             ("Snap settings ImGui controls and localization", SnapControls),

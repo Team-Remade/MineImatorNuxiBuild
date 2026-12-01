@@ -457,7 +457,7 @@ public class SceneObject
     }
 
     /// <summary>Sets the local rotation and keeps the cache in sync.</summary>
-    public void SetLocalRotation(vec3 rot)
+    public virtual void SetLocalRotation(vec3 rot)
     {
         InvalidateRenderEvaluation();
         _localRotation = rot;
@@ -470,7 +470,7 @@ public class SceneObject
     /// equivalent Euler value for editors and animation. The exact matrix is
     /// used until the rotation is subsequently edited through SetLocalRotation.
     /// </summary>
-    public void SetLocalRotationMatrix(mat4 matrix, vec3 equivalentEuler)
+    public virtual void SetLocalRotationMatrix(mat4 matrix, vec3 equivalentEuler)
     {
         InvalidateRenderEvaluation();
         _localRotation = equivalentEuler;
@@ -1547,7 +1547,7 @@ public class SceneObject
             * mat4.Translate(_pivotOffset);
     }
 
-    protected mat4 GetLocalRotationMatrix()
+    protected internal mat4 GetLocalRotationMatrix()
     {
         mat4 rx = mat4.RotateX(Rotation.x);
         mat4 ry = mat4.RotateY(Rotation.y);

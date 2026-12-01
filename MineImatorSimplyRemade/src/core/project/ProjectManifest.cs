@@ -577,6 +577,7 @@ public class ProjectSceneObjectEntry
 
     public ProjectVec3 Position { get; set; } = new();
     public ProjectVec3 Rotation { get; set; } = new();
+    public ProjectVec3? BoneOffsetRotation { get; set; }
     public ProjectVec3 Scale { get; set; } = new() { X = 1f, Y = 1f, Z = 1f };
     public ProjectVec3? BendAngle { get; set; }
     public ProceduralEffectSettings? ProceduralEffect { get; set; }

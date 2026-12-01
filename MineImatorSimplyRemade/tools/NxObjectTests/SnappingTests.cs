@@ -13,6 +13,7 @@ using MineImatorSimplyRemade.core.ui.Panels;
 using MineImatorSimplyRemade.gizmo;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
+using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
 internal static partial class Program
 {
@@ -364,6 +365,89 @@ internal static partial class Program
             new vec3(direction.x, direction.y, direction.z) / 1.5f, "Rotation follows the second object's own Z axis");
         Near(new vec3(2f, 0f, 0f), second.GetWorldPosition(), "Local rotation leaves the object's origin in place");
         gizmo.EndEdit();
+    }
+
+    private static void SnapRotationWinding(Fixture fixture)
+    {
+        var camera = new Camera { Target = vec3.Zero, Pitch = glm.Radians(85f), Yaw = 0f, Distance = 10f };
+        var bone = new MiBoneSceneObject { PivotOffset = vec3.Zero };
+        bone.SetLocalRotation(new vec3(0f, glm.Radians(30f), 0f));
+        bone.CommitBasePose();
+        bone.OffsetRotation = new vec3(.3f, 0f, 0f);
+
+        var settings = new SnapSettings { Enabled = true, RotationStep = 15f };
+        var gizmo = SnapDrag(camera, [bone], settings, Gizmo3D.TransformPlane.Y,
+            Gizmo3D.TransformMode.Rotate, clickWorld: vec3.UnitX);
+        foreach (float degrees in new[] { 15f, 45f, 75f, 90f, 105f, 150f, 195f, 240f, 270f, 300f, 345f, 360f, 405f, 360f, 315f })
+        {
+            float angle = glm.Radians(degrees);
+            vec3 cursor = (mat4.RotateY(angle) * new vec4(vec3.UnitX, 0f)).xyz;
+            gizmo.ContinueEdit(SnapScreen(camera, cursor), camera, SnapImageMin, SnapImageSize);
+            Near(new vec3(.3f, angle, 0f), bone.OffsetRotation, $"World Y drag to {degrees} degrees");
+            Near((mat4.RotateY(angle + glm.Radians(30f)) * new vec4(vec3.UnitX, 0f)).xyz,
+                (bone.GetWorldMatrixNoPivot() * new vec4(vec3.UnitX, 0f)).xyz, "Bone faces the dragged orientation");
+        }
+        gizmo.EndEdit();
+
+        camera = SnapCamera();
+        var obj = new SceneObject { PivotOffset = vec3.Zero };
+        obj.SetLocalRotation(new vec3(0f, 0f, glm.Radians(-170f)));
+        gizmo = SnapDrag(camera, [obj], new SnapSettings { Enabled = false }, Gizmo3D.TransformPlane.Z,
+            Gizmo3D.TransformMode.Rotate, local: true, clickWorld: vec3.UnitX);
+        foreach (float degrees in new[] { -30f, -80f, -140f, -200f, -260f, -320f, -380f })
+        {
+            var cursor = (mat4.RotateZ(glm.Radians(degrees)) * new vec4(vec3.UnitX, 0f)).xyz;
+            gizmo.ContinueEdit(SnapScreen(camera, cursor), camera, SnapImageMin, SnapImageSize);
+            Near(new vec3(0f, 0f, glm.Radians(-170f + degrees)), obj.LocalRotation, "Local Z drag retains negative turns");
+        }
+        gizmo.EndEdit();
+    }
+
+    private static void SnapAuthoredRotation(Fixture fixture)
+    {
+        var rest = new vec3(.2f, -.3f, .4f);
+        var bone = CreateBone();
+        bone.AssignObjectId();
+        var viewport = new Viewport();
+        viewport.SceneObjects.Add(bone);
+        var timeline = new Timeline { Viewport = viewport };
+        typeof(Timeline).GetField("_autoKeyframe", SnapPrivate)!.SetValue(timeline, true);
+        var panel = new PropertiesPanel { Timeline = timeline };
+        typeof(PropertiesPanel).GetField("_currentObject", SnapPrivate)!.SetValue(panel, bone);
+        var apply = typeof(PropertiesPanel).GetMethod("ApplyRotation", SnapPrivate)!;
+
+        var start = new vec3(glm.Radians(170f), glm.Radians(85f), glm.Radians(-170f));
+        var end = new vec3(glm.Radians(890f), glm.Radians(95f), glm.Radians(-530f));
+        apply.Invoke(panel, [start]);
+        Near(start, bone.OffsetRotation, "Properties retain the first authored Euler angles");
+        SetFrame(20);
+        apply.Invoke(panel, [end]);
+        Near(end, bone.OffsetRotation, "Properties retain multiple turns beyond the Y pole");
+        SetFrame(10);
+        timeline.ApplyKeyframesAtCurrentFrame();
+        Near((start + end) * .5f, bone.OffsetRotation, "Timeline interpolates full turns instead of the shortest arc");
+        SetFrame(20);
+        timeline.ApplyKeyframesAtCurrentFrame();
+
+        var snapshot = ProjectSceneSerializer.CaptureObjectState(bone);
+        var type = AppJsonContext.Default.ProjectSceneObjectEntry;
+        var saved = JsonSerializer.Deserialize(JsonSerializer.Serialize(snapshot, type), type)!;
+        var restored = CreateBone();
+        ProjectSceneSerializer.ApplyObjectStates(null, [(restored, saved)]);
+        Near(end, restored.OffsetRotation, "Project reload retains the chosen Euler branch and winding");
+        foreach (vec3 axis in new[] { vec3.UnitX, vec3.UnitY, vec3.UnitZ })
+            Near((bone.GetWorldMatrixNoPivot() * new vec4(axis, 0f)).xyz,
+                (restored.GetWorldMatrixNoPivot() * new vec4(axis, 0f)).xyz, "Project reload preserves bone orientation");
+
+        MiBoneSceneObject CreateBone()
+        {
+            var result = new MiBoneSceneObject();
+            result.SetLocalRotation(rest);
+            result.CommitBasePose();
+            return result;
+        }
+
+        void SetFrame(int frame) => typeof(Timeline).GetField("_currentFrame", SnapPrivate)!.SetValue(timeline, frame);
     }
 
     private static void SnapSceneCollection(Fixture fixture)

@@ -1129,6 +1129,8 @@ public partial class PropertiesPanel : UiPanel
             BlockMeshOriginVersion = source.BlockMeshOriginVersion,
             Position = new ProjectVec3 { X = source.Position.X, Y = source.Position.Y, Z = source.Position.Z },
             Rotation = new ProjectVec3 { X = source.Rotation.X, Y = source.Rotation.Y, Z = source.Rotation.Z },
+            BoneOffsetRotation = source.BoneOffsetRotation is { } offsetRotation
+                ? new ProjectVec3 { X = offsetRotation.X, Y = offsetRotation.Y, Z = offsetRotation.Z } : null,
             Scale = new ProjectVec3 { X = source.Scale.X, Y = source.Scale.Y, Z = source.Scale.Z },
             BendAngle = source.BendAngle == null
                 ? null
@@ -3837,11 +3839,7 @@ public partial class PropertiesPanel : UiPanel
                 ApplyToSelectedObjects(obj => obj.InheritRotation = inheritRot);
             RegisterObjectPropertyContext("inherit_rotation", obj => obj.InheritRotation, (obj, value) => obj.InheritRotation = value);
 
-            vec3 rawRot = (_currentObject is MiBoneSceneObject miRot)
-                ? miRot.OffsetRotation
-                : (_currentObject is BoneSceneObject boneRot)
-                    ? boneRot.TargetRotation
-                    : _currentObject.LocalRotation;
+            vec3 rawRot = GetEditableRotation(_currentObject);
 
             float rotX = rawRot.x * (180f / MathF.PI);
             float rotY = rawRot.y * (180f / MathF.PI);
@@ -6826,8 +6824,6 @@ public partial class PropertiesPanel : UiPanel
     {
         if (obj is MiBoneSceneObject miRot)
             return miRot.OffsetRotation;
-        if (obj is BoneSceneObject boneRot)
-            return boneRot.TargetRotation;
         return obj.LocalRotation;
     }
 
@@ -6835,8 +6831,6 @@ public partial class PropertiesPanel : UiPanel
     {
         if (obj is MiBoneSceneObject miRot)
             miRot.OffsetRotation = value;
-        else if (obj is BoneSceneObject boneRot)
-            boneRot.TargetRotation = value;
         else
             obj.SetLocalRotation(value);
     }

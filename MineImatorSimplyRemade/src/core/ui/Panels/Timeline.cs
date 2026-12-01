@@ -3601,9 +3601,7 @@ public partial class Timeline : UiPanel
                 case "rotation":
                 {
                     // Internal: radians → store as degrees
-                    vec3 r = obj is MiBoneSceneObject mb ? mb.OffsetRotation
-                           : obj is BoneSceneObject   bo ? bo.TargetRotation
-                           : obj.LocalRotation;
+                    vec3 r = obj is MiBoneSceneObject mb ? mb.OffsetRotation : obj.LocalRotation;
                     float rad = comp switch { "x" => r.x, "y" => r.y, "z" => r.z, _ => 0f };
                     return rad * (180f / MathF.PI);
                 }
@@ -4235,12 +4233,6 @@ public partial class Timeline : UiPanel
                             var r = mbR.OffsetRotation;
                             if (comp == "x") r.x = rad; else if (comp == "y") r.y = rad; else if (comp == "z") r.z = rad;
                             mbR.OffsetRotation = r;
-                        }
-                        else if (obj is BoneSceneObject boR)
-                        {
-                            var r = boR.TargetRotation;
-                            if (comp == "x") r.x = rad; else if (comp == "y") r.y = rad; else if (comp == "z") r.z = rad;
-                            boR.TargetRotation = r;
                         }
                         else
                         {

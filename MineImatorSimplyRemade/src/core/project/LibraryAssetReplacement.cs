@@ -91,6 +91,7 @@ internal sealed class LibraryAssetReplacement
                 newBone.OffsetScale = oldBone.OffsetScale;
                 state.Position = Vector(newBone.Position);
                 state.Rotation = Vector(newBone.Rotation);
+                state.BoneOffsetRotation = Vector(newBone.OffsetRotation);
                 state.Scale = Vector(newBone.Scale);
             }
             states.Add((target, state));

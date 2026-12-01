@@ -236,54 +236,6 @@ internal static class GizmoMath
         return result;
     }
 
-    /// <summary>
-    /// Decompose Euler YXZ angles from a pure-rotation mat4 (column-major GlmSharp).
-    /// The convention matches SceneObject: Rotation = (pitch/X, yaw/Y, roll/Z) in radians,
-    /// applied as  Rz * Ry * Rx.
-    /// </summary>
-    public static vec3 MatrixToEulerYXZ(mat4 m)
-    {
-        // Extract Euler (x, y, z) for R = Rz*Ry*Rx (GlmSharp column-major, mCR where C=col, R=row).
-        // GetLocalMatrix builds rotation as rz * ry * rx  →  R = Rz*Ry*Rx.
-        //
-        // Expanding R = Rz*Ry*Rx gives the following key elements:
-        //   m.m02 (col 0, row 2) = -sin(y)
-        //   m.m12 (col 1, row 2) =  cos(y)*sin(x)
-        //   m.m22 (col 2, row 2) =  cos(y)*cos(x)
-        //   m.m01 (col 0, row 1) =  cos(y)*sin(z)
-        //   m.m00 (col 0, row 0) =  cos(y)*cos(z)
-        float yaw   = MathF.Asin(-Math.Clamp(m.m02, -1f, 1f));   // Y = asin(-m02)
-        float pitch, roll;
-        // The gimbal-lock (y ~= +/-90 deg) fallback below pins roll = 0 and folds the
-        // remaining rotation into pitch, which is only an EXACT reconstruction of the
-        // original matrix when cos(y) is truly zero. Away from the exact pole, forcing
-        // roll = 0 introduces real error (rotates the object rather than just relabeling
-        // the same rotation). A loose threshold like 0.9999 (~0.81 degrees from the pole)
-        // made that error region wide enough to be hit by ordinary gizmo drags starting
-        // from a bone that is exactly at the pole (e.g. a Minecraft-style GLB rig bone),
-        // producing a visible rotation "flip" as soon as the user began rotating: the
-        // reconstructed matrix would be measurably wrong while inside that ~0.81 degree
-        // band, then jump back to correct once the drag crossed the threshold. Using a
-        // tight epsilon keeps the fallback restricted to the true singularity, where the
-        // general formulas below are numerically unstable, while letting the exact
-        // atan2-based formulas (which remain well-conditioned to within a small fraction
-        // of a degree of the pole) handle everything else continuously and exactly.
-        const float PoleEpsilon = 1e-6f;
-        if (MathF.Abs(m.m02) < 1f - PoleEpsilon)
-        {
-            pitch = MathF.Atan2(m.m12, m.m22);   // X = atan2(cos(y)*sin(x), cos(y)*cos(x))
-            roll  = MathF.Atan2(m.m01, m.m00);   // Z = atan2(cos(y)*sin(z), cos(y)*cos(z))
-        }
-        else
-        {
-            // Gimbal lock (y ≈ ±90°): x and z are coupled; convention: z = 0.
-            // At y=±90°: m.m11 = cos(z-x), m.m21 = sin(z-x)  → x = atan2(-m21, m11) with z=0.
-            pitch = MathF.Atan2(-m.m21, m.m11);
-            roll  = 0;
-        }
-        return new vec3(pitch, yaw, roll);
-    }
-
     /// <summary>Extract scale from the upper-left 3×3 (column lengths). mCR convention.</summary>
     public static vec3 ExtractScale(mat4 m)
     {
@@ -414,6 +366,7 @@ public class Gizmo3D : IDisposable
         public Transform3D TargetGlobal;
         public vec3 BendOriginal;
         public LockedRotationEdit? LockedRotation;
+        public vec3 RotationOriginal;
     }
 
     private readonly List<SelectedItem> _selections = new();
@@ -1473,6 +1426,7 @@ public class Gizmo3D : IDisposable
             item.TargetGlobal   = GetWorldTransform(item.Object);
             item.TargetOriginal = GetLocalTransform(item.Object);
             item.LockedRotation = CaptureLockedRotationEdit(item.Object);
+            item.RotationOriginal = EditableRotation(item.Object);
             item.BendOriginal = item.Object is MiBoneSceneObject bone && bone.BendParameters is { }
                 ? bone.GetEditableBendAngle()
                 : vec3.Zero;
@@ -1710,7 +1664,10 @@ public class Gizmo3D : IDisposable
                 }
 
                 if (IsLocalAxisEdit)
-                    globalAxis = GizmoMath.BasisTransform(_gizmoTransform.Basis, localAxis).Normalized;
+                {
+                    mat4 basis = _edit.Mode == TransformMode.Rotate ? _edit.Original.Basis : _gizmoTransform.Basis;
+                    globalAxis = GizmoMath.BasisTransform(basis, localAxis).Normalized;
+                }
 
                 vec3? ri = GizmoMath.PlaneIntersectsRay(planeNorm, planePt, rayPos, ray);
                 if (ri == null) break;
@@ -1721,7 +1678,8 @@ public class Gizmo3D : IDisposable
                 if (!_edit.InitialClickVector.HasValue)
                 {
                     _edit.InitialClickVector       = (rc.Value - _edit.Center).Normalized;
-                    _edit.PreviousRotationVector   = curVec;
+                    _edit.PreviousRotationVector   = _edit.Mode == TransformMode.Rotate
+                        ? _edit.InitialClickVector : curVec;
                     _edit.AccumulatedRotationAngle = 0f;
                     _edit.DisplayRotationAngle     = 0f;
                 }
@@ -1729,7 +1687,7 @@ public class Gizmo3D : IDisposable
                 float orthThreshold  = MathF.Cos(glm.Radians(85f));
                 bool  axisOrthogonal = MathF.Abs(vec3.Dot(planeNorm, globalAxis)) < orthThreshold;
 
-                float angle;
+                float projectedAngle = 0f;
                 if (axisOrthogonal)
                 {
                     _edit.ShowRotationLine = false;
@@ -1737,13 +1695,11 @@ public class Gizmo3D : IDisposable
                     vec3  delta    = ri.Value - rc.Value;
                     float proj     = vec3.Dot(delta, projAxis);
                     float handleScale = _edit.Mode == TransformMode.Bend ? BEND_GIZMO_SCALE : 1f;
-                    angle = (proj * (MathF.PI / 2f)) / (_gizmoScale * GIZMO_CIRCLE_SIZE * handleScale);
+                    projectedAngle = (proj * (MathF.PI / 2f)) / (_gizmoScale * GIZMO_CIRCLE_SIZE * handleScale);
                 }
                 else
                 {
                     _edit.ShowRotationLine = true;
-                    vec3 clickAxis = (rc.Value - _edit.Center).Normalized;
-                    angle = GizmoMath.SignedAngleTo(clickAxis, curVec, globalAxis);
                 }
 
                 if (_edit.PreviousRotationVector.HasValue)
@@ -1753,9 +1709,8 @@ public class Gizmo3D : IDisposable
                 }
                 _edit.PreviousRotationVector = curVec;
 
-                float motionAngle = _edit.Mode == TransformMode.Bend
-                    ? _edit.AccumulatedRotationAngle
-                    : angle;
+                float motionAngle = _edit.Mode == TransformMode.Rotate && axisOrthogonal
+                    ? projectedAngle : _edit.AccumulatedRotationAngle;
 
                 if (SnapRotate)
                 {
@@ -1836,7 +1791,8 @@ public class Gizmo3D : IDisposable
                     vec3 newWorldPos = newTransform.Origin;
 
                     if (_restoreTranslationRotation)
-                        ApplyRotationBasis(obj, _translationAlignment * item.TargetGlobal.Basis, true);
+                        ApplyRotationBasis(obj, _translationAlignment * item.TargetGlobal.Basis, true,
+                            item.RotationOriginal);
                     if (obj is MiBoneSceneObject independentPositionBone && !obj.InheritPosition)
                     {
                         independentPositionBone.OffsetPosition = newWorldPos;
@@ -1864,7 +1820,7 @@ public class Gizmo3D : IDisposable
                         break;
                     }
 
-                    ApplyRotationBasis(obj, newTransform.Basis, !localCoords);
+                    ApplyRotationBasis(obj, newTransform.Basis, !localCoords, EditableRotation(obj));
                     break;
                 }
                 case TransformMode.Scale:
@@ -1884,15 +1840,21 @@ public class Gizmo3D : IDisposable
         UpdateTransformGizmo();
     }
 
-    private static void ApplyRotationBasis(SceneObject obj, mat4 basis, bool world)
+    private static vec3 EditableRotation(SceneObject obj) =>
+        obj is MiBoneSceneObject bone ? bone.OffsetRotation : obj.LocalRotation;
+
+    private static void ApplyRotationBasis(SceneObject obj, mat4 basis, bool world, vec3 reference)
     {
         if (world && (obj.Parent != null || obj.IsFollowingPath) && obj.InheritRotation)
             basis = NormalizeRotation(obj.GetParentWorldTransform()).Inverse * basis;
-        vec3 rotation = GizmoMath.MatrixToEulerYXZ(NormalizeRotation(basis));
-        if (obj is MiBoneSceneObject bone && !obj.InheritRotation)
-            bone.OffsetRotation = rotation;
+        basis = NormalizeRotation(basis);
+        if (obj is MiBoneSceneObject bone)
+        {
+            mat4 offset = obj.InheritRotation ? bone.ToOffsetRotationMatrix(basis) : basis;
+            bone.SetOffsetRotationMatrixNear(offset, reference);
+        }
         else
-            obj.SetLocalRotation(rotation);
+            obj.SetLocalRotation(EulerRotation.FromMatrix(basis, reference));
         if (obj is CameraSceneObject camera) camera.SyncCameraToTransform();
     }
 
@@ -1953,7 +1915,7 @@ public class Gizmo3D : IDisposable
                     // Post-multiply so the rotation is applied in the object's own local
                     // coordinate frame, not world space.  Strip scale from the local basis
                     // first (originalLocal.Basis = rot * scl) so that the pure-rotation
-                    // matrix fed to MatrixToEulerYXZ / SetLocalRotation is correct; then
+                    // rotation passed back to the object is correct; then
                     // reattach scale so ExtractScale still produces the right value.
                     vec3 scaleVec = GizmoMath.ExtractScale(originalLocal.Basis);
                     mat4 scaleMat = mat4.Scale(scaleVec);
@@ -2054,9 +2016,9 @@ public class Gizmo3D : IDisposable
 
         // MI edits are offsets from an exact model rest matrix, not total local Euler angles.
         if (obj is MiBoneSceneObject miBone)
-            miBone.SetOffsetRotationMatrix(authored);
+            miBone.SetOffsetRotationMatrixNear(authored, miBone.OffsetRotation);
         else
-            obj.SetLocalRotationMatrix(authored, GizmoMath.MatrixToEulerYXZ(authored));
+            obj.SetLocalRotationMatrix(authored, EulerRotation.FromMatrix(authored, obj.LocalRotation));
     }
 
     private static bool TryOrthonormalizeRotation(mat4 matrix, out mat4 rotation)
@@ -2110,11 +2072,7 @@ public class Gizmo3D : IDisposable
 
         // Build a pure-rotation basis (no scale) so gizmo axes are always unit-length
         // and correctly oriented regardless of the object's scale.
-        vec3 rotation = obj is MiBoneSceneObject bone && !obj.InheritRotation ? bone.OffsetRotation : obj.Rotation;
-        mat4 rx  = mat4.RotateX(rotation.x);
-        mat4 ry  = mat4.RotateY(rotation.y);
-        mat4 rz  = mat4.RotateZ(rotation.z);
-        mat4 rot = rz * ry * rx;   // local rotation only
+        mat4 rot = GetRotationBasis(obj);
 
         // Accumulate parent rotations (strip scale from each parent's contribution
         // by normalising each column before combining).
@@ -2147,14 +2105,14 @@ public class Gizmo3D : IDisposable
 
     private static Transform3D GetLocalTransform(SceneObject obj)
     {
-        vec3 rotation = obj is MiBoneSceneObject bone && !obj.InheritRotation ? bone.OffsetRotation : obj.Rotation;
-        mat4 rx   = mat4.RotateX(rotation.x);
-        mat4 ry   = mat4.RotateY(rotation.y);
-        mat4 rz   = mat4.RotateZ(rotation.z);
-        mat4 rot  = rz * ry * rx;
-        mat4 scl  = mat4.Scale(obj.Scale);
-        mat4 basis = rot * scl;
-        return new Transform3D(basis, obj.Position);
+        return new Transform3D(GetRotationBasis(obj) * mat4.Scale(obj.Scale), obj.Position);
+    }
+
+    private static mat4 GetRotationBasis(SceneObject obj)
+    {
+        mat4 rotation = obj.GetLocalRotationMatrix();
+        return obj is MiBoneSceneObject bone && !obj.InheritRotation
+            ? bone.ToOffsetRotationMatrix(rotation) : rotation;
     }
 
     private static (vec3 pos, vec3 size) GetObjectAabb(SceneObject obj)

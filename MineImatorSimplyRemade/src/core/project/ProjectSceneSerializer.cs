@@ -349,6 +349,8 @@ public static class ProjectSceneSerializer
             TextureOverridePath = pm.ToAssetReference(obj.TextureOverridePath),
             Position = ToProjectVec3(obj.Position),
             Rotation = ToProjectVec3(obj.Rotation),
+            BoneOffsetRotation = obj is MiBoneSceneObject { AuthoredOffsetRotation: { } offsetRotation }
+                ? ToProjectVec3(offsetRotation) : null,
             Scale = ToProjectVec3(obj.Scale),
             CopyConstraints = obj.CopyConstraints.Select(SerializeCopyConstraint).ToList(),
             Wiggle = obj is BoneSceneObject wiggleBone ? wiggleBone.Wiggle : null,
@@ -985,7 +987,10 @@ public static class ProjectSceneSerializer
         }
 
         obj.SetLocalPosition(ToVec3(entry.Position));
-        obj.SetLocalRotation(ToVec3(entry.Rotation));
+        if (obj is MiBoneSceneObject rotationBone && entry.BoneOffsetRotation is { } offsetRotation)
+            rotationBone.OffsetRotation = ToVec3(offsetRotation);
+        else
+            obj.SetLocalRotation(ToVec3(entry.Rotation));
         obj.SetLocalScale(ToVec3(entry.Scale));
         obj.WiggleRig = entry.WiggleRig ?? new();
         obj.WiggleCollider = entry.WiggleCollider ?? new();
