@@ -131,6 +131,9 @@ public partial class PropertiesPanel : UiPanel
     public float AmbientOcclusionRatioBalance = 0.35f;
     public bool IndirectLightingEnabled = true;
     public string GlobalIlluminationMode = "screenspace";
+    internal const int MaxIndirectLightingBounces = 4;
+    public int IndirectLightingBounces = 1;
+    public int IndirectLightingResolutionDivisor = 1;
     public float IndirectLightingPrecision = 0.3f;
     public float IndirectLightingStrength = 1f;
     public float IndirectLightingRayStep = 3f;
@@ -449,6 +452,8 @@ public partial class PropertiesPanel : UiPanel
         AmbientOcclusionRatioBalance = Math.Clamp(settings.AmbientOcclusionRatioBalance, 0f, 1f);
         IndirectLightingEnabled = settings.IndirectLightingEnabled;
         GlobalIlluminationMode = NormalizeGlobalIlluminationMode(settings.GlobalIlluminationMode);
+        IndirectLightingBounces = Math.Clamp(settings.IndirectLightingBounces, 1, MaxIndirectLightingBounces);
+        IndirectLightingResolutionDivisor = NormalizeIndirectLightingResolution(settings.IndirectLightingResolutionDivisor);
         IndirectLightingPrecision = Math.Clamp(settings.IndirectLightingPrecision, 0f, 1f);
         IndirectLightingStrength = Math.Clamp(settings.IndirectLightingStrength, 0f, 4f);
         IndirectLightingRayStep = Math.Clamp(settings.IndirectLightingRayStep, 1f, 64f);
@@ -636,6 +641,8 @@ public partial class PropertiesPanel : UiPanel
         manifest.Settings.AmbientOcclusionRatioBalance = Math.Clamp(AmbientOcclusionRatioBalance, 0f, 1f);
         manifest.Settings.IndirectLightingEnabled = IndirectLightingEnabled;
         manifest.Settings.GlobalIlluminationMode = NormalizeGlobalIlluminationMode(GlobalIlluminationMode);
+        manifest.Settings.IndirectLightingBounces = Math.Clamp(IndirectLightingBounces, 1, MaxIndirectLightingBounces);
+        manifest.Settings.IndirectLightingResolutionDivisor = NormalizeIndirectLightingResolution(IndirectLightingResolutionDivisor);
         manifest.Settings.IndirectLightingPrecision = Math.Clamp(IndirectLightingPrecision, 0f, 1f);
         manifest.Settings.IndirectLightingStrength = Math.Clamp(IndirectLightingStrength, 0f, 4f);
         manifest.Settings.IndirectLightingRayStep = Math.Clamp(IndirectLightingRayStep, 1f, 64f);
@@ -796,6 +803,8 @@ public partial class PropertiesPanel : UiPanel
         int[] sizes = [256, 512, 1024, 2048, 4096, 8192];
         return sizes.Contains(value) ? value : fallback;
     }
+
+    internal static int NormalizeIndirectLightingResolution(int divisor) => divisor is 2 or 4 ? divisor : 1;
 
     private static string NormalizeGlobalIlluminationMode(string mode)
     {
@@ -3295,6 +3304,37 @@ public partial class PropertiesPanel : UiPanel
                     changed = true;
                 }
                 ImGui.EndCombo();
+            }
+
+            if (!string.Equals(GlobalIlluminationMode, "world", StringComparison.OrdinalIgnoreCase))
+            {
+                changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.indirect_bounces", "Bounces##indirect"),
+                    ref IndirectLightingBounces, 1, MaxIndirectLightingBounces);
+                RegisterProjectPropertyContext(nameof(IndirectLightingBounces), 1, MaxIndirectLightingBounces);
+
+                int divisor = NormalizeIndirectLightingResolution(IndirectLightingResolutionDivisor);
+                string ResolutionLabel(int value) => value switch
+                {
+                    2 => Localization.Label("text.panel.properties.indirect_resolution_half", "Half"),
+                    4 => Localization.Label("text.panel.properties.indirect_resolution_quarter", "Quarter"),
+                    _ => Localization.Label("text.panel.properties.indirect_resolution_full", "Full")
+                };
+                bool open = ImGui.BeginCombo(Localization.Label("text.panel.properties.indirect_resolution", "Resolution##indirect"),
+                    ResolutionLabel(divisor));
+                RegisterProjectPropertyContext(nameof(IndirectLightingResolutionDivisor), 1, 4);
+                if (open)
+                {
+                    for (int value = 1; value <= 4; value *= 2)
+                    {
+                        if (ImGui.Selectable(ResolutionLabel(value), value == divisor))
+                        {
+                            IndirectLightingResolutionDivisor = value;
+                            changed |= value != divisor;
+                        }
+                        if (value == divisor) ImGui.SetItemDefaultFocus();
+                    }
+                    ImGui.EndCombo();
+                }
             }
 
             changed |= PercentageSlider("Precision##indirect", ref IndirectLightingPrecision, 0f, 100f);

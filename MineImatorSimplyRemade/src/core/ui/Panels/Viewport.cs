@@ -311,10 +311,13 @@ public partial class Viewport : UiPanel
     private Vector2? _focusPoint;
     private Viewport? _focusSource;
     public string DepthOfFieldFocusMessage { get; private set; } = "";
-    private uint _indirectFbo;
-    private uint _indirectTex;
-    private uint _indirectPingFbo;
-    private uint _indirectPingTex;
+    private struct IndirectTargets
+    {
+        public uint Fbo, Texture, PingFbo, PingTexture;
+        public uint Width, Height;
+    }
+
+    private IndirectTargets _indirectTargets;
     private uint _glowFbo;
     private uint _glowTex;
     private uint _glowPingFbo;
@@ -482,10 +485,7 @@ public partial class Viewport : UiPanel
     private uint _previewGlowTex;
     private uint _previewGlowPingFbo;
     private uint _previewGlowPingTex;
-    private uint _previewIndirectFbo;
-    private uint _previewIndirectTex;
-    private uint _previewIndirectPingFbo;
-    private uint _previewIndirectPingTex;
+    private IndirectTargets _previewIndirectTargets;
     private uint _previewWidth = 1;
     private uint _previewHeight = 1;
     private uint _previewShadowFbo;
@@ -907,8 +907,6 @@ public partial class Viewport : UiPanel
         InitSkyRenderer();
 
         // ── Glow ping texture/FBO ───────────────────────────────────────────
-        InitGlowResources(ref _indirectFbo, ref _indirectTex, width, height, "Main indirect", hdr: true);
-        InitGlowResources(ref _indirectPingFbo, ref _indirectPingTex, width, height, "Main indirect ping", hdr: true);
         InitGlowResources(ref _glowFbo, ref _glowTex, width, height, "Main glow");
         InitGlowResources(ref _glowPingFbo, ref _glowPingTex, width, height, "Main glow ping");
 
@@ -2138,8 +2136,6 @@ public partial class Viewport : UiPanel
         ResizeGlowResources(_giAlbedoTex, width, height, hdr: true);
         ResizeGlowResources(_giRadianceTex, width, height, hdr: true);
         ResizeGlowResources(_outlineNormalTex, width, height, hdr: true);
-        ResizeGlowResources(_indirectTex, width, height, hdr: true);
-        ResizeGlowResources(_indirectPingTex, width, height, hdr: true);
         ResizeGlowResources(_glowTex, width, height, hdr: _colorManagementHdr);
         ResizeGlowResources(_glowPingTex, width, height, hdr: _colorManagementHdr);
     }
@@ -2269,10 +2265,7 @@ public partial class Viewport : UiPanel
         DeleteTexture(ref _giAlbedoTex);
         DeleteTexture(ref _giRadianceTex);
         DeleteTexture(ref _outlineNormalTex);
-        DeleteFramebuffer(ref _indirectFbo);
-        DeleteTexture(ref _indirectTex);
-        DeleteFramebuffer(ref _indirectPingFbo);
-        DeleteTexture(ref _indirectPingTex);
+        DisposeIndirectTargets(ref _indirectTargets);
         DeleteTexture(ref _shadowColorTex);
         DeleteTexture(ref _previewShadowColorTex);
         for (int i = 0; i < MaxPointShadowLights; i++)
@@ -2295,10 +2288,16 @@ public partial class Viewport : UiPanel
         DeleteTexture(ref _previewGiAlbedoTex);
         DeleteTexture(ref _previewGiRadianceTex);
         DeleteTexture(ref _previewOutlineNormalTex);
-        DeleteFramebuffer(ref _previewIndirectFbo);
-        DeleteTexture(ref _previewIndirectTex);
-        DeleteFramebuffer(ref _previewIndirectPingFbo);
-        DeleteTexture(ref _previewIndirectPingTex);
+        DisposeIndirectTargets(ref _previewIndirectTargets);
+
+        void DisposeIndirectTargets(ref IndirectTargets targets)
+        {
+            DeleteFramebuffer(ref targets.Fbo);
+            DeleteTexture(ref targets.Texture);
+            DeleteFramebuffer(ref targets.PingFbo);
+            DeleteTexture(ref targets.PingTexture);
+            targets = default;
+        }
 
         void DeleteTexture(ref uint texture)
         {
@@ -3164,7 +3163,7 @@ public partial class Viewport : UiPanel
             ResolveSceneAlpha(_fbo, _glowFbo, _glowTex, w, h);
 
             if (rasterRenderMode == SceneRenderMode.Rendered)
-                ApplyIndirectLightingPassGeneric(_fbo, _colorTex, _depthTex, _indirectFbo, _indirectTex, _indirectPingFbo, _indirectPingTex,
+                ApplyIndirectLightingPassGeneric(_fbo, _colorTex, _depthTex, _glowPingFbo,
                     w, h, _giAlbedoTex, _giRadianceTex, proj, PropertiesPanel, _renderedPassMode);
 
             if (_useNuxT && renderMode == SceneRenderMode.Rendered &&
@@ -5925,25 +5924,22 @@ public partial class Viewport : UiPanel
         uint sceneFbo,
         uint sourceColorTex,
         uint depthTexture,
-        uint indirectFbo,
-        uint indirectTex,
-        uint indirectPingFbo,
-        uint indirectPingTex,
+        uint compositeFbo,
         uint width,
         uint height,
         uint albedoTexture,
         uint radianceTexture,
         mat4 projection,
         PropertiesPanel? settings,
-        RenderedPassMode passMode)
+        RenderedPassMode passMode,
+        bool preview = false)
     {
         using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.IndirectLighting);
         if (Gl == null || settings == null || passMode != RenderedPassMode.Combined)
             return;
         if (_indirectLightingShader == null || _indirectDenoiseShader == null || sourceColorTex == 0 || depthTexture == 0 ||
             albedoTexture == 0 || radianceTexture == 0 ||
-            indirectFbo == 0 || indirectTex == 0 || indirectPingFbo == 0 || indirectPingTex == 0 ||
-            width == 0 || height == 0)
+            compositeFbo == 0 || width == 0 || height == 0)
             return;
 
         if (!settings.IndirectLightingEnabled)
@@ -5960,6 +5956,20 @@ public partial class Viewport : UiPanel
 
         if (strength <= 0f)
             return;
+
+        int bounces = Math.Clamp(settings.IndirectLightingBounces, 1, PropertiesPanel.MaxIndirectLightingBounces);
+        uint divisor = (uint)PropertiesPanel.NormalizeIndirectLightingResolution(settings.IndirectLightingResolutionDivisor);
+        uint indirectWidth = (width + divisor - 1) / divisor;
+        uint indirectHeight = (height + divisor - 1) / divisor;
+        ref var targets = ref (preview ? ref _previewIndirectTargets : ref _indirectTargets);
+        if (targets.Width != indirectWidth || targets.Height != indirectHeight)
+        {
+            Gl.ActiveTexture(GLEnum.Texture0);
+            InitGlowResources(ref targets.Fbo, ref targets.Texture, indirectWidth, indirectHeight, "Indirect lighting", hdr: true);
+            InitGlowResources(ref targets.PingFbo, ref targets.PingTexture, indirectWidth, indirectHeight, "Indirect lighting ping", hdr: true);
+            targets.Width = indirectWidth;
+            targets.Height = indirectHeight;
+        }
 
         Gl.Disable(GLEnum.DepthTest);
         Gl.Disable(GLEnum.CullFace);
@@ -5978,6 +5988,11 @@ public partial class Viewport : UiPanel
             int location = Gl.GetUniformLocation(program, name);
             if (location >= 0) Gl.Uniform1(location, value);
         }
+        void TexelSize(uint program, string name, uint w, uint h)
+        {
+            int location = Gl.GetUniformLocation(program, name);
+            if (location >= 0) Gl.Uniform2(location, 1f / w, 1f / h);
+        }
         void Matrix(uint program, string name, mat4 matrix)
         {
             int location = Gl.GetUniformLocation(program, name);
@@ -5993,13 +6008,7 @@ public partial class Viewport : UiPanel
         }
 
         // Trace scene-linear outgoing diffuse/emissive light, never the fogged display image.
-        Gl.BindFramebuffer(GLEnum.Framebuffer, indirectFbo);
-        Gl.DrawBuffer(GLEnum.ColorAttachment0);
-        Gl.ReadBuffer(GLEnum.ColorAttachment0);
-        Gl.Viewport(0, 0, width, height);
-        Gl.ClearColor(0f, 0f, 0f, 1f);
-        Gl.Clear(ClearBufferMask.ColorBufferBit);
-
+        Gl.Viewport(0, 0, indirectWidth, indirectHeight);
         uint indirectProgram = _indirectLightingShader.ShaderProgram;
         Gl.UseProgram(indirectProgram);
         Sampler(indirectProgram, "uScene", 0, radianceTexture);
@@ -6007,24 +6016,35 @@ public partial class Viewport : UiPanel
         Sampler(indirectProgram, "uAlbedo", 2, albedoTexture);
         Matrix(indirectProgram, "uProjection", projection);
         Matrix(indirectProgram, "uInverseProjection", inverseProjection);
-        int texelLoc = Gl.GetUniformLocation(indirectProgram, "uTexelSize");
         int sampleLoc = Gl.GetUniformLocation(indirectProgram, "uSampleCount");
-
-        if (texelLoc >= 0) Gl.Uniform2(texelLoc, 1f / width, 1f / height);
+        int previousLoc = Gl.GetUniformLocation(indirectProgram, "uHasPreviousBounce");
+        TexelSize(indirectProgram, "uTexelSize", width, height);
+        TexelSize(indirectProgram, "uOutputTexelSize", indirectWidth, indirectHeight);
         Float(indirectProgram, "uPrecision", precision);
         Float(indirectProgram, "uRayStep", rayStep);
         if (sampleLoc >= 0) Gl.Uniform1(sampleLoc, sampleCount);
 
         Gl.BindVertexArray(_edgeVao);
-        Gl.DrawArrays(GLEnum.Triangles, 0, 3);
+        var current = (Fbo: targets.PingFbo, Texture: targets.PingTexture);
+        var next = (Fbo: targets.Fbo, Texture: targets.Texture);
+        for (int bounce = 0; bounce < bounces; bounce++)
+        {
+            Gl.BindFramebuffer(GLEnum.Framebuffer, next.Fbo);
+            Sampler(indirectProgram, "uPreviousBounce", 3, current.Texture);
+            if (previousLoc >= 0) Gl.Uniform1(previousLoc, bounce == 0 ? 0 : 1);
+            Gl.DrawArrays(GLEnum.Triangles, 0, 3);
+            (current, next) = (next, current);
+        }
 
         uint filterProgram = _indirectDenoiseShader.ShaderProgram;
         Gl.UseProgram(filterProgram);
         Sampler(filterProgram, "uDepth", 1, depthTexture);
         Sampler(filterProgram, "uAlbedo", 2, albedoTexture);
+        Sampler(filterProgram, "uScene", 3, sourceColorTex);
         Matrix(filterProgram, "uInverseProjection", inverseProjection);
-        int filterTexelLoc = Gl.GetUniformLocation(filterProgram, "uTexelSize");
-        if (filterTexelLoc >= 0) Gl.Uniform2(filterTexelLoc, 1f / width, 1f / height);
+        TexelSize(filterProgram, "uTexelSize", width, height);
+        TexelSize(filterProgram, "uOutputTexelSize", indirectWidth, indirectHeight);
+        TexelSize(filterProgram, "uIndirectTexelSize", indirectWidth, indirectHeight);
         int modeLoc = Gl.GetUniformLocation(filterProgram, "uMode");
         if (modeLoc >= 0) Gl.Uniform1(modeLoc, 0);
         void Filter(uint input, uint target, float radius, float directionX, float directionY, float amount)
@@ -6040,26 +6060,23 @@ public partial class Viewport : UiPanel
         // Every blur stage rejects incompatible surfaces, not just the final denoiser.
         if (blurRadius > 0.001f)
         {
-            Filter(indirectTex, indirectPingFbo, blurRadius, 1f, 0f, 200f);
-            Filter(indirectPingTex, indirectFbo, blurRadius, 0f, 1f, 200f);
+            Filter(current.Texture, next.Fbo, blurRadius, 1f, 0f, 200f);
+            Filter(next.Texture, current.Fbo, blurRadius, 0f, 1f, 200f);
         }
 
-        uint compositeTexture = indirectTex;
-
-        // Pass 3: optional bilateral denoise using depth-aware weighting.
         if (settings.IndirectLightingDenoiser && denoiserStrength > 0.001f)
         {
-            Filter(indirectTex, indirectPingFbo, 1f, 0f, 0f, denoiserStrength);
-            compositeTexture = indirectPingTex;
+            Filter(current.Texture, next.Fbo, 1f, 0f, 0f, denoiserStrength);
+            (current, next) = (next, current);
         }
 
-        // Composite into the other ping target, so scene/albedo sampling never feeds back.
-        uint compositeFbo = compositeTexture == indirectTex ? indirectPingFbo : indirectFbo;
+        // Use the full-size post-processing scratch target before glow populates it.
         Gl.BindFramebuffer(GLEnum.Framebuffer, compositeFbo);
+        Gl.Viewport(0, 0, width, height);
+        TexelSize(filterProgram, "uOutputTexelSize", width, height);
         if (modeLoc >= 0) Gl.Uniform1(modeLoc, 1);
         Float(filterProgram, "uStrength", strength);
-        Sampler(filterProgram, "uIndirectTex", 0, compositeTexture);
-        Sampler(filterProgram, "uScene", 3, sourceColorTex);
+        Sampler(filterProgram, "uIndirectTex", 0, current.Texture);
         Gl.DrawArrays(GLEnum.Triangles, 0, 3);
         Gl.BindFramebuffer(GLEnum.ReadFramebuffer, compositeFbo);
         Gl.ReadBuffer(GLEnum.ColorAttachment0);
@@ -6985,8 +7002,6 @@ public partial class Viewport : UiPanel
             _colorCorrectionShader.CompileShader("edge.vert", "color_correction.frag");
         }
 
-        InitGlowResources(ref _previewIndirectFbo, ref _previewIndirectTex, width, height, "Preview indirect", hdr: true);
-        InitGlowResources(ref _previewIndirectPingFbo, ref _previewIndirectPingTex, width, height, "Preview indirect ping", hdr: true);
         InitGlowResources(ref _previewGlowFbo, ref _previewGlowTex, width, height, "Preview glow");
         InitGlowResources(ref _previewGlowPingFbo, ref _previewGlowPingTex, width, height, "Preview glow ping");
 
@@ -7094,8 +7109,6 @@ public partial class Viewport : UiPanel
         ResizeGlowResources(_previewGiAlbedoTex, w, h, hdr: true);
         ResizeGlowResources(_previewGiRadianceTex, w, h, hdr: true);
         ResizeGlowResources(_previewOutlineNormalTex, w, h, hdr: true);
-        ResizeGlowResources(_previewIndirectTex, w, h, hdr: true);
-        ResizeGlowResources(_previewIndirectPingTex, w, h, hdr: true);
         ResizeGlowResources(_previewGlowTex, w, h, hdr: _previewColorManagementHdr);
         ResizeGlowResources(_previewGlowPingTex, w, h, hdr: _previewColorManagementHdr);
     }
@@ -8563,9 +8576,8 @@ public partial class Viewport : UiPanel
         ResolveSceneAlpha(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h);
 
         if (rasterRenderMode == SceneRenderMode.Rendered)
-            ApplyIndirectLightingPassGeneric(_previewFbo, _previewColorTex, _previewDepthTex,
-                _previewIndirectFbo, _previewIndirectTex, _previewIndirectPingFbo, _previewIndirectPingTex,
-                w, h, _previewGiAlbedoTex, _previewGiRadianceTex, proj, MainViewport.PropertiesPanel, effectivePassMode);
+            ApplyIndirectLightingPassGeneric(_previewFbo, _previewColorTex, _previewDepthTex, _previewGlowPingFbo,
+                w, h, _previewGiAlbedoTex, _previewGiRadianceTex, proj, MainViewport.PropertiesPanel, effectivePassMode, preview: true);
 
         bool finalNuxTOutput = applyWatermark || MainWindow.IsAnimationRenderExportActive;
         if (!_profilingCameraFeeds && MainViewport._useNuxT &&

@@ -5,12 +5,15 @@ out vec4 FragColor;
 uniform sampler2D uScene;
 uniform sampler2D uDepth;
 uniform sampler2D uAlbedo;
+uniform sampler2D uPreviousBounce;
 uniform vec2 uTexelSize;
+uniform vec2 uOutputTexelSize;
 uniform mat4 uProjection;
 uniform mat4 uInverseProjection;
 uniform float uPrecision;
 uniform float uRayStep;
 uniform int uSampleCount;
+uniform int uHasPreviousBounce;
 
 vec3 viewPosition(vec2 uv, float depth)
 {
@@ -118,7 +121,22 @@ vec3 traceBounce(vec3 p, vec3 normal, vec3 direction, float jitter)
             float facing = max(dot(hitNormal, -direction), 0.0);
             vec2 edge = min(hitUv, 1.0 - hitUv);
             float confidence = smoothstep(0.0, 0.05, min(edge.x, edge.y));
-            return max(texture(uScene, hitUv).rgb, 0.0) * facing * confidence;
+            vec3 outgoing = max(texture(uScene, hitUv).rgb, 0.0);
+            if (uHasPreviousBounce != 0 && facing > 0.0)
+            {
+                // Re-emit the previous pass's accumulated irradiance through the hit material.
+                vec4 material = clamp(textureLod(uAlbedo, hitUv, 0.0), 0.0, 1.0);
+                vec4 previous = textureLod(uPreviousBounce, hitUv, 0.0);
+                if (previous.a > 0.0 && any(notEqual(uTexelSize, uOutputTexelSize)))
+                {
+                    vec2 sampleUv = (floor(hitUv / uOutputTexelSize) + 0.5) * uOutputTexelSize;
+                    vec3 samplePos = viewPosition(sampleUv, textureLod(uDepth, sampleUv, 0.0).r);
+                    float tolerance = max(0.5 / 16.0, abs(hitPos.z) * 0.005);
+                    previous.a *= 1.0 - smoothstep(tolerance * 0.25, tolerance, abs(dot(samplePos - hitPos, hitNormal)));
+                }
+                outgoing += max(previous.rgb, 0.0) * previous.a * material.rgb * material.a;
+            }
+            return outgoing * facing * confidence;
         }
         previousT = rayT;
         if (rayT >= 1.0) break;
@@ -129,7 +147,7 @@ vec3 traceBounce(vec3 p, vec3 normal, vec3 direction, float jitter)
 
 void main()
 {
-    vec2 uv = gl_FragCoord.xy * uTexelSize;
+    vec2 uv = gl_FragCoord.xy * uOutputTexelSize;
     float depth = texture(uDepth, uv).r;
     if (depth >= 0.999999 || texture(uAlbedo, uv).a <= 0.0)
     {

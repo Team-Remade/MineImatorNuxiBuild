@@ -153,6 +153,8 @@ public class ProjectRenderSettings
     public float AmbientOcclusionRatioBalance { get; set; } = 0.35f;
     public bool IndirectLightingEnabled { get; set; } = true;
     public string GlobalIlluminationMode { get; set; } = "screenspace";
+    public int IndirectLightingBounces { get; set; } = 1;
+    public int IndirectLightingResolutionDivisor { get; set; } = 1;
     public float IndirectLightingPrecision { get; set; } = 0.3f;
     public float IndirectLightingStrength { get; set; } = 1f;
     public float IndirectLightingRayStep { get; set; } = 3f;

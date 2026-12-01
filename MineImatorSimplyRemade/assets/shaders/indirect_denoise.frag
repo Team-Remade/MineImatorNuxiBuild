@@ -7,6 +7,8 @@ uniform sampler2D uDepth;
 uniform sampler2D uAlbedo;
 uniform sampler2D uScene;
 uniform vec2 uTexelSize;
+uniform vec2 uOutputTexelSize;
+uniform vec2 uIndirectTexelSize;
 uniform mat4 uInverseProjection;
 uniform float uDenoiseStrength;
 uniform float uBlurRadius;
@@ -41,9 +43,40 @@ vec3 compressRadiance(vec3 color)
     return color / (1.0 + dot(color, vec3(0.2126, 0.7152, 0.0722)));
 }
 
+vec3 upsampleIndirect(vec2 uv, float depth, vec3 albedo)
+{
+    vec2 pixel = uv / uIndirectTexelSize - 0.5;
+    vec2 base = floor(pixel);
+    vec2 fraction = fract(pixel);
+    vec3 p = viewPosition(uv, depth);
+    vec3 normal = surfaceNormal(uv, p);
+    float tolerance = max(0.5 / 16.0, abs(p.z) * 0.005);
+    vec3 result = vec3(0.0);
+    float totalWeight = 0.0;
+    for (int y = 0; y <= 1; ++y)
+    {
+        for (int x = 0; x <= 1; ++x)
+        {
+            vec2 sampleUv = clamp((base + vec2(x, y) + 0.5) * uIndirectTexelSize,
+                uIndirectTexelSize * 0.5, 1.0 - uIndirectTexelSize * 0.5);
+            float sampleDepth = textureLod(uDepth, sampleUv, 0.0).r;
+            vec4 material = textureLod(uAlbedo, sampleUv, 0.0);
+            if (sampleDepth >= 0.999999 || material.a <= 0.0) continue;
+            float distance = abs(dot(viewPosition(sampleUv, sampleDepth) - p, normal));
+            vec2 bilinear = mix(1.0 - fraction, fraction, vec2(x, y));
+            vec3 colorDifference = material.rgb - albedo;
+            float weight = bilinear.x * bilinear.y * (1.0 - smoothstep(tolerance * 0.25, tolerance, distance))
+                         * exp(-dot(colorDifference, colorDifference) * 8.0);
+            result += max(textureLod(uIndirectTex, sampleUv, 0.0).rgb, 0.0) * weight;
+            totalWeight += weight;
+        }
+    }
+    return result / max(totalWeight, 0.0001);
+}
+
 void main()
 {
-    vec2 uv = gl_FragCoord.xy * uTexelSize;
+    vec2 uv = gl_FragCoord.xy * uOutputTexelSize;
     float depth = texture(uDepth, uv).r;
     vec4 material = texture(uAlbedo, uv);
     vec3 center = max(texture(uIndirectTex, uv).rgb, 0.0);
@@ -55,6 +88,8 @@ void main()
             FragColor = sceneSample;
         else
         {
+            if (any(notEqual(uTexelSize, uIndirectTexelSize)))
+                center = upsampleIndirect(uv, depth, material.rgb);
             vec3 indirect = center * material.rgb * material.a * max(uStrength, 0.0);
             FragColor = vec4(pow(pow(max(scene, 0.0), vec3(2.2)) + indirect, vec3(1.0 / 2.2)), sceneSample.a);
         }
@@ -84,8 +119,8 @@ void main()
         {
             if ((x == 0 && y == 0) || (separable && y != 0)) continue;
             vec2 offset = separable ? uDirection * float(x) : vec2(x, y);
-            vec2 sampleUv = uv + offset * uTexelSize * uBlurRadius;
-            if (any(lessThan(sampleUv, uTexelSize * 0.5)) || any(greaterThan(sampleUv, 1.0 - uTexelSize * 0.5))) continue;
+            vec2 sampleUv = uv + offset * uIndirectTexelSize * uBlurRadius;
+            if (any(lessThan(sampleUv, uIndirectTexelSize * 0.5)) || any(greaterThan(sampleUv, 1.0 - uIndirectTexelSize * 0.5))) continue;
             float sampleDepth = texture(uDepth, sampleUv).r;
             vec4 sampleMaterial = texture(uAlbedo, sampleUv);
             if (sampleDepth >= 0.999999 || sampleMaterial.a <= 0.0) continue;

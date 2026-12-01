@@ -176,6 +176,9 @@ Coverage and prerequisites:
 - `--lights-graphics`: OpenGL 3.3; point/spot specular strength through timeline
   evaluation, light collection and GPU upload, standard/PBR dielectric/metal
   pixels, energy/cone/unlit gating, and exclusion of highlights from diffuse GI.
+- `--indirect-lighting`: legacy defaults, validation and project round-trip.
+  `--indirect-lighting-graphics` checks actual OpenGL bounce radiance, all three
+  GI buffer sizes on an odd-sized target, settings changes, and full-size compositing.
   Also checks custom fill-light spawning, serialization and directional
   illumination in both standard and PBR shading, plus both directional shadow
   slots, rotation invalidation, the caster limit, and opaque/transparent passes.
