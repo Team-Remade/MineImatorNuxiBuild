@@ -216,6 +216,13 @@ Coverage and prerequisites:
   existing terrain, item and imported sheet texture handles/pixels; animated
   textures reproduce paused seeks, exact tick boundaries, speed changes, shadow
   signatures, independent asset previews, camera previews and PNG exports.
+- `--ctm-graphics`: OpenGL 3.3; loads a synthetic OptiFine-style pack and checks
+  tiled block geometry, standard and compact edge tiles, cropped and rotated
+  UVs, blockstate rotations, and horizontal/vertical strips. Schematic and world
+  preview meshes also check sparse neighbors, concave corners, slab edges,
+  texture-based connections, and fallback without the pack. It also checks named
+  and path-based tiles, base-texture placeholders, repeat wrapping, and weighted
+  random rules for repeated blocks and terrain.
 - `--effects-graphics`: OpenGL 3.3 desktop session; real rendered pixels,
   animation/seek reproducibility, emission, and empty-mesh rebuilding.
 - `--particles-graphics`: OpenGL 3.3; particle sprite image orientation, textures,

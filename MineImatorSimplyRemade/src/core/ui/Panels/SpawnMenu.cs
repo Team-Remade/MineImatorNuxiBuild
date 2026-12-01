@@ -1154,7 +1154,8 @@ public partial class SpawnMenu : UiPanel
     /// to <paramref name="meshes"/>.  Mirrors <see cref="AddBlockMeshes"/> but does
     /// not attach anything to a SceneObject.
     /// </summary>
-    private void AppendBlockMeshesForPreview(List<Mesh> meshes, BlockVariantEntry variant, string blockName = "")
+    private void AppendBlockMeshesForPreview(List<Mesh> meshes, BlockVariantEntry variant, string blockName = "",
+        Func<MinecraftModelMesh.ModelFace, bool>? terrainFace = null)
     {
         if (Gl == null) return;
 
@@ -1173,7 +1174,8 @@ public partial class SpawnMenu : UiPanel
             PreserveAtlasTextureKeys(built);
         }
         else if (resolved != null)
-            built = MinecraftModelMesh.Build(Gl, resolved, variant.RotationX, variant.RotationY, textureSourceId, blockName);
+            built = MinecraftModelMesh.Build(Gl, resolved, variant.RotationX, variant.RotationY, textureSourceId, blockName,
+                1, 1, 1, null, terrainFace);
         else
             built = new List<Mesh>
             {
@@ -3376,8 +3378,10 @@ public partial class SpawnMenu : UiPanel
     {
         if (Viewport == null || Gl == null) return null;
         _lastSchematicLoadError = null;
-        string? cachePath = cutout != null ? null :
-            MeshCacheData.IsCache(filePath) ? filePath : MeshCacheData.FindSidecar(filePath);
+        bool isCache = MeshCacheData.IsCache(filePath);
+        string? cachePath = cutout != null ? null : isCache ? filePath : MeshCacheData.FindSidecar(filePath);
+        if (cachePath != null && !isCache && CtmAtlas.HasRules(resourcePackId))
+            cachePath = null;
         if (cachePath != null)
         {
             try
@@ -3389,7 +3393,7 @@ public partial class SpawnMenu : UiPanel
             catch (Exception ex) when (IsMeshCacheLoadError(ex))
             {
                 Console.Error.WriteLine($"Failed loading meshcache '{cachePath}': {ex.Message}");
-                if (MeshCacheData.IsCache(filePath))
+                if (isCache)
                 {
                     _lastSchematicLoadError = ex.Message;
                     return null;
@@ -3744,13 +3748,23 @@ public partial class SpawnMenu : UiPanel
                     EmitLiquidVoxel(merged, voxels, liquidLevels, width, height, length, x, y, z,
                         px, py, pz, info.BlockName, liquidLevels[index], info.AutoEmissionLevel, fluid);
                 else if (info.IsCullableCube && info.CubeFaces != null)
-                    EmitCubeFacesWithCulling(merged, info.CubeFaces, voxels, width, height, length,
-                        x, y, z, px, py, pz, info.AutoEmissionLevel);
+                    EmitCubeFacesWithCulling(merged, info, info.CubeFaces, voxels, width, height, length,
+                        x, y, z, px, py, pz);
                 else
+                {
                     foreach (var template in info.Templates)
                         AppendTemplate(GetOrCreateAccumulator(merged, template.TextureId, info.AutoEmissionLevel,
                             template.Tint, template.MinecraftTextureKey, template.MinecraftItemTexture, template.BiomeTint,
                             template.TerrainWindKind, template.EndPortalSurface, template.IsTranslucent), template, px, py, pz);
+                    if (info.ModelFaces != null)
+                        foreach (var face in info.ModelFaces)
+                            if (face.Material.Ctm != null)
+                                EmitFace(merged, face.Material, face.Quad, face.Normal, new vec3(px, py, pz),
+                                    info.AutoEmissionLevel, new TerrainCtmNeighbors(voxels, new(width, height, length),
+                                        new(x, y, z), info.BlockName, face.FaceName, face.Material.MinecraftTextureKey,
+                                        face.Quad.Item1, face.Quad.Item3, face.Normal,
+                                        face.Material.Ctm.ConnectByTexture));
+                }
             }
         }
         return merged;
@@ -3989,27 +4003,40 @@ public partial class SpawnMenu : UiPanel
         public vec2[] TexCoords = Array.Empty<vec2>();
     }
 
-    private sealed class CubeFaceInfo
+    private sealed class TerrainFaceMaterial
     {
         public required uint TextureId;
         public required string MinecraftTextureKey;
+        public string BaseTextureKey = "";
         public int TerrainWindKind;
         public bool IsTranslucent;
         public vec3 Tint = new(1f);
         public BiomeTintKind BiomeTint;
         public required vec2[] Uv; // TL, TR, BR, BL
+        public TerrainCtmRule? Ctm;
     }
+
+    private sealed record TerrainModelFace(TerrainFaceMaterial Material, (vec3, vec3, vec3, vec3) Quad,
+        vec3 Normal, string FaceName);
+    private readonly record struct TerrainCtmTile(uint Texture, string? Key, bool IsTranslucent);
+    private sealed record TerrainCtmRule(CtmProperties Rule, bool ConnectByTexture, TerrainCtmTile[] Tiles);
 
     private sealed class CubeFaceSet
     {
-        public List<CubeFaceInfo> Up = new();
-        public List<CubeFaceInfo> Down = new();
-        public List<CubeFaceInfo> North = new();
-        public List<CubeFaceInfo> South = new();
-        public List<CubeFaceInfo> West = new();
-        public List<CubeFaceInfo> East = new();
+        public List<TerrainFaceMaterial> Up = new();
+        public List<TerrainFaceMaterial> Down = new();
+        public List<TerrainFaceMaterial> North = new();
+        public List<TerrainFaceMaterial> South = new();
+        public List<TerrainFaceMaterial> West = new();
+        public List<TerrainFaceMaterial> East = new();
         public vec3 Min = new(-0.5f);
         public vec3 Max = new(0.5f);
+
+        public List<TerrainFaceMaterial>? GetFaces(string face) => face switch
+        {
+            "up" => Up, "down" => Down, "north" => North, "south" => South, "west" => West, "east" => East,
+            _ => null
+        };
     }
 
     private sealed class VariantRenderInfo
@@ -4019,6 +4046,7 @@ public partial class SpawnMenu : UiPanel
         public bool IsCullableCube;
         public CubeFaceSet? CubeFaces;
         public List<MeshTemplate> Templates = new();
+        public List<TerrainModelFace>? ModelFaces;
         public byte AutoEmissionLevel;
 
         /// <summary>
@@ -4583,9 +4611,11 @@ public partial class SpawnMenu : UiPanel
             BlockName = blockName,
             Variant = firstPart,
             IsCullableCube = false,
-            CubeFaces = null,
-            Templates = BuildVariantTemplates(parts, blockName)
+            CubeFaces = null
         };
+        var collectFace = CollectTerrainFaces(info);
+        foreach (var part in parts)
+            info.Templates.AddRange(BuildVariantTemplates(part, blockName, collectFace));
 
         byte emissionLevel = 0;
         foreach (var part in parts)
@@ -4623,7 +4653,8 @@ public partial class SpawnMenu : UiPanel
                         !IsNonOccludingBlock(blockName);
 
         if (!info.IsCullableCube)
-            info.Templates = BuildVariantTemplates(variant, blockName);
+            info.Templates = BuildVariantTemplates(variant, blockName,
+                IsChestType(blockName) ? null : CollectTerrainFaces(info));
 
         cache[cacheKey] = info;
         return info;
@@ -4643,21 +4674,23 @@ public partial class SpawnMenu : UiPanel
         if (resolved == null || resolved.Elements.Count == 0)
             return null;
 
-        CubeFaceInfo? BuildFace(BlockModelElement element, string faceName)
+        string textureSourceId = GetEffectiveBlockTextureSourceId(blockName);
+        TerrainFaceMaterial? BuildFace(BlockModelElement element, string faceName)
         {
             if (!element.Faces.TryGetValue(faceName, out var face)) return null;
 
             string? texKey = BlockRegistry.ResolveTextureKey(resolved, face.Texture);
             if (string.IsNullOrEmpty(texKey)) return null;
 
-            string resolvedTexKey = TerrainAtlas.ResolveTextureKey(texKey, GetEffectiveBlockTextureSourceId(blockName), blockName);
+            string resolvedTexKey = TerrainAtlas.ResolveTextureKey(texKey, textureSourceId, blockName);
             if (!TerrainAtlas.Textures.TryGetValue(resolvedTexKey, out uint texId) || texId == 0) return null;
 
             var uv = MinecraftModelMesh.GetFaceUv(faceName, element, face);
-            return new CubeFaceInfo
+            return new TerrainFaceMaterial
             {
                 TextureId = texId,
                 MinecraftTextureKey = resolvedTexKey,
+                BaseTextureKey = texKey,
                 TerrainWindKind = WindSettings.ClassifyBlock(blockName, texKey),
                 Uv = uv,
                 BiomeTint = MinecraftModelMesh.GetFaceTintKind(blockName, face, texKey, resolvedTexKey),
@@ -4680,7 +4713,7 @@ public partial class SpawnMenu : UiPanel
                 !element.To.AsSpan(0, 3).SequenceEqual(commonTo.AsSpan(0, 3)))
                 return null;
 
-            bool AddFace(string faceName, List<CubeFaceInfo> destination)
+            bool AddFace(string faceName, List<TerrainFaceMaterial> destination)
             {
                 if (!element.Faces.ContainsKey(faceName)) return true;
                 var face = BuildFace(element, faceName);
@@ -4706,7 +4739,62 @@ public partial class SpawnMenu : UiPanel
         if (turnsY != 0)
             RotateCubeFacesY(set, turnsY);
 
+        if (CtmAtlas.HasRulesForBlock(textureSourceId, blockName))
+            foreach (string faceName in TerrainFaceNames)
+                foreach (var face in set.GetFaces(faceName)!)
+                    face.Ctm = PrepareTerrainCtmRule(blockName, face.BaseTextureKey, faceName, textureSourceId, face.TextureId);
+
         return set;
+    }
+
+    private static readonly string[] TerrainFaceNames = ["up", "down", "north", "south", "west", "east"];
+
+    private static TerrainCtmRule? PrepareTerrainCtmRule(string blockName, string textureKey, string faceName,
+        string textureSourceId, uint baseTexture)
+    {
+        var rule = CtmResolver.FindRule(blockName, textureKey, faceName, textureSourceId);
+        if (rule == null || rule.Method == "top" && !CtmResolver.IsSideFace(faceName))
+            return null;
+
+        var tiles = new TerrainCtmTile[CtmResolver.TileCount(rule)];
+        for (int i = 0; i < tiles.Length; i++)
+        {
+            if (CtmProperties.UsesBaseTile(rule.Tiles[i]))
+            {
+                tiles[i] = new TerrainCtmTile(baseTexture, null, false);
+                continue;
+            }
+            uint texture = CtmAtlas.ResolveTileTexture(rule, i, textureSourceId, blockName);
+            tiles[i] = new TerrainCtmTile(texture, CtmAtlas.GetTextureKey(texture), CtmAtlas.IsTranslucent(texture));
+        }
+        bool connectByTexture = rule.Connect == "tile" || rule.Connect.Length == 0 && rule.MatchBlocks.Count == 0;
+        return new TerrainCtmRule(rule, connectByTexture, tiles);
+    }
+
+    private Func<MinecraftModelMesh.ModelFace, bool>? CollectTerrainFaces(VariantRenderInfo info)
+    {
+        string textureSourceId = GetEffectiveBlockTextureSourceId(info.BlockName);
+        if (!CtmAtlas.HasRulesForBlock(textureSourceId, info.BlockName)) return null;
+
+        return face =>
+        {
+            var (a, b, c, d) = face.Quad;
+            var center = new vec3(0.5f);
+            string faceName = MinecraftModelMesh.FaceNameForNormal(face.Normal);
+            var material = new TerrainFaceMaterial
+            {
+                TextureId = face.Texture,
+                MinecraftTextureKey = face.ResolvedTextureKey,
+                TerrainWindKind = WindSettings.ClassifyBlock(info.BlockName, face.ResolvedTextureKey),
+                BiomeTint = face.BiomeTint,
+                IsTranslucent = face.IsTranslucent,
+                Uv = face.Uv,
+                Ctm = PrepareTerrainCtmRule(info.BlockName, face.TextureKey, faceName, textureSourceId, face.Texture)
+            };
+            (info.ModelFaces ??= []).Add(new TerrainModelFace(material, (a - center, b - center, c - center, d - center),
+                face.Normal, faceName));
+            return material.Ctm != null;
+        };
     }
 
     private static void RotateCubeFacesY(CubeFaceSet set, int turns)
@@ -4739,10 +4827,11 @@ public partial class SpawnMenu : UiPanel
         }
     }
 
-    private List<MeshTemplate> BuildVariantTemplates(BlockVariantEntry variant, string blockName)
+    private List<MeshTemplate> BuildVariantTemplates(BlockVariantEntry variant, string blockName,
+        Func<MinecraftModelMesh.ModelFace, bool>? terrainFace)
     {
         var templates = new List<MeshTemplate>();
-        var meshes = BuildVariantMeshes(variant, blockName);
+        var meshes = BuildVariantMeshes(variant, blockName, terrainFace);
 
         foreach (var mesh in meshes)
         {
@@ -4767,26 +4856,21 @@ public partial class SpawnMenu : UiPanel
         return templates;
     }
 
-    private List<MeshTemplate> BuildVariantTemplates(IEnumerable<BlockVariantEntry> variants, string blockName)
-    {
-        var templates = new List<MeshTemplate>();
-
-        foreach (var variant in variants)
-            templates.AddRange(BuildVariantTemplates(variant, blockName));
-
-        return templates;
-    }
-
-    private List<Mesh> BuildVariantMeshes(BlockVariantEntry variant, string blockName)
+    private List<Mesh> BuildVariantMeshes(BlockVariantEntry variant, string blockName,
+        Func<MinecraftModelMesh.ModelFace, bool>? terrainFace)
     {
         var meshes = new List<Mesh>();
 
-        AppendBlockMeshesForPreview(meshes, variant, blockName);
+        AppendBlockMeshesForPreview(meshes, variant, blockName, terrainFace);
         if (variant.TopHalf != null)
         {
             var top = new List<Mesh>();
-            AppendBlockMeshesForPreview(top, variant.TopHalf, blockName);
             var shift = new vec3(variant.PartOffsetX, variant.PartOffsetY, variant.PartOffsetZ);
+            AppendBlockMeshesForPreview(top, variant.TopHalf, blockName, terrainFace == null ? null : face =>
+            {
+                var (a, b, c, d) = face.Quad;
+                return terrainFace(face with { Quad = (a + shift, b + shift, c + shift, d + shift) });
+            });
             foreach (var m in top)
             {
                 for (int i = 0; i < m.Vertices.Count; i++)
@@ -4986,6 +5070,7 @@ public partial class SpawnMenu : UiPanel
 
     private static void EmitCubeFacesWithCulling(
         Dictionary<MeshBatchKey, MeshAccumulator> merged,
+        VariantRenderInfo info,
         CubeFaceSet faces,
         VariantRenderInfo?[] voxels,
         int width,
@@ -4996,8 +5081,7 @@ public partial class SpawnMenu : UiPanel
         int z,
         float px,
         float py,
-        float pz,
-        byte autoEmissionLevel)
+        float pz)
     {
         bool IsOccluded(int nx, int ny, int nz, string faceName)
         {
@@ -5037,10 +5121,16 @@ public partial class SpawnMenu : UiPanel
             };
         }
 
-        void EmitFaces(List<CubeFaceInfo> faceLayers, string faceName)
+        void EmitFaces(List<TerrainFaceMaterial> faceLayers, string faceName)
         {
+            var quad = MinecraftModelMesh.QuadForFace(faceName,
+                faces.Min.x, faces.Min.y, faces.Min.z, faces.Max.x, faces.Max.y, faces.Max.z);
+            var normal = MinecraftModelMesh.NormalForFace(faceName);
             foreach (var face in faceLayers)
-                EmitFace(merged, face, faces.Min, faces.Max, px, py, pz, faceName, autoEmissionLevel);
+                EmitFace(merged, face, quad, normal, new vec3(px, py, pz), info.AutoEmissionLevel,
+                    face.Ctm == null ? default : new TerrainCtmNeighbors(voxels, new(width, height, length),
+                        new(x, y, z), info.BlockName, faceName, face.MinecraftTextureKey, quad.Item1, quad.Item3, normal,
+                        face.Ctm.ConnectByTexture));
         }
 
         if (!IsOccluded(x, y + 1, z, "up")) EmitFaces(faces.Up, "up");
@@ -5051,25 +5141,98 @@ public partial class SpawnMenu : UiPanel
         if (!IsOccluded(x + 1, y, z, "east")) EmitFaces(faces.East, "east");
     }
 
+    private readonly record struct TerrainCtmNeighbors(VariantRenderInfo?[] Voxels, ivec3 Size, ivec3 Cell,
+        string BlockName, string FaceName, string TextureKey, vec3 FacePoint, vec3 OppositePoint, vec3 Normal,
+        bool ConnectByTexture)
+        : CtmResolver.INeighbors
+    {
+        public bool Connects(ivec3 offset)
+        {
+            var cell = Cell + offset;
+            if ((uint)cell.x >= (uint)Size.x || (uint)cell.y >= (uint)Size.y || (uint)cell.z >= (uint)Size.z)
+                return false;
+            var neighbor = Voxels[(cell.y * Size.z + cell.z) * Size.x + cell.x];
+            if (neighbor == null || !ConnectByTexture &&
+                !string.Equals(neighbor.BlockName, BlockName, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            var shift = new vec3(offset.x, offset.y, offset.z);
+            if (neighbor.CubeFaces is { } cube && cube.GetFaces(FaceName) is { } faces)
+            {
+                var quad = MinecraftModelMesh.QuadForFace(FaceName,
+                    cube.Min.x, cube.Min.y, cube.Min.z, cube.Max.x, cube.Max.y, cube.Max.z);
+                if (!Touches(quad.Item1 + shift, quad.Item3 + shift, offset)) return false;
+                if (!ConnectByTexture) return faces.Count != 0;
+                foreach (var face in faces)
+                    if (face.MinecraftTextureKey == TextureKey) return true;
+            }
+            if (neighbor.ModelFaces != null)
+                foreach (var face in neighbor.ModelFaces)
+                    if (face.FaceName == FaceName && Touches(face.Quad.Item1 + shift, face.Quad.Item3 + shift, offset) &&
+                        (!ConnectByTexture || face.Material.MinecraftTextureKey == TextureKey))
+                        return true;
+            return false;
+        }
+
+        private bool Touches(vec3 a, vec3 b, ivec3 offset)
+        {
+            const float epsilon = 0.0001f;
+            if (MathF.Abs(vec3.Dot(a - FacePoint, Normal)) >= epsilon) return false;
+            return (MathF.Abs(Normal.x) > 0.5f || Overlap(FacePoint.x, OppositePoint.x, a.x, b.x, offset.x)) &&
+                (MathF.Abs(Normal.y) > 0.5f || Overlap(FacePoint.y, OppositePoint.y, a.y, b.y, offset.y)) &&
+                (MathF.Abs(Normal.z) > 0.5f || Overlap(FacePoint.z, OppositePoint.z, a.z, b.z, offset.z));
+
+            static bool Overlap(float a, float b, float c, float d, int step)
+            {
+                float span = MathF.Min(MathF.Max(a, b), MathF.Max(c, d)) - MathF.Max(MathF.Min(a, b), MathF.Min(c, d));
+                return step == 0 ? span > epsilon : span >= -epsilon;
+            }
+        }
+    }
+
     private static void EmitFace(
         Dictionary<MeshBatchKey, MeshAccumulator> merged,
-        CubeFaceInfo face,
-        vec3 min,
-        vec3 max,
-        float px,
-        float py,
-        float pz,
-        string faceName,
-        byte autoEmissionLevel)
+        TerrainFaceMaterial face,
+        (vec3, vec3, vec3, vec3) localQuad,
+        vec3 normal,
+        vec3 shift,
+        byte autoEmissionLevel,
+        TerrainCtmNeighbors neighbors)
     {
+        var (a, b, c, d) = localQuad;
+        var quad = (a + shift, b + shift, c + shift, d + shift);
+        if (face.Ctm is { } rule &&
+            TryEmitConnectedFace(merged, face, rule, localQuad, quad, normal, shift, autoEmissionLevel, neighbors))
+            return;
+
         var acc = GetOrCreateAccumulator(merged, face.TextureId, autoEmissionLevel, face.Tint, face.MinecraftTextureKey,
             biomeTint: face.BiomeTint, terrainWindKind: face.TerrainWindKind, isTranslucent: face.IsTranslucent);
-        acc.AutoEmissionCenters?.Add(new vec3(px, py, pz));
+        acc.AutoEmissionCenters?.Add(shift);
+        MinecraftModelMesh.AppendFace(acc.Vertices, acc.Normals, acc.TexCoords, quad, normal, face.Uv);
+    }
 
-        var quad = MinecraftModelMesh.QuadForFace(faceName,
-            px + min.x, py + min.y, pz + min.z, px + max.x, py + max.y, pz + max.z);
-        MinecraftModelMesh.AppendFace(acc.Vertices, acc.Normals, acc.TexCoords, quad,
-            MinecraftModelMesh.NormalForFace(faceName), face.Uv);
+    private static bool TryEmitConnectedFace(Dictionary<MeshBatchKey, MeshAccumulator> merged, TerrainFaceMaterial face,
+        TerrainCtmRule rule, (vec3, vec3, vec3, vec3) localQuad, (vec3, vec3, vec3, vec3) quad, vec3 normal,
+        vec3 shift, byte autoEmissionLevel, TerrainCtmNeighbors neighbors)
+    {
+        Span<int> indices = stackalloc int[4];
+        if (!CtmResolver.TrySelectTiles(rule.Rule, neighbors, neighbors.FaceName, neighbors.Cell,
+            MinecraftModelMesh.TextureStep(localQuad, face.Uv, uAxis: true),
+            MinecraftModelMesh.TextureStep(localQuad, face.Uv, uAxis: false), indices))
+            return false;
+
+        foreach (int i in indices)
+            if ((uint)i >= (uint)rule.Tiles.Length || rule.Tiles[i].Texture == 0) return false;
+        MinecraftModelMesh.EmitCtmQuads<int>(quad, face.Uv, indices, (part, uv, index) =>
+        {
+            var tile = rule.Tiles[index];
+            var batch = GetOrCreateAccumulator(merged, tile.Texture, autoEmissionLevel, face.Tint,
+                tile.Key ?? face.MinecraftTextureKey, biomeTint: face.BiomeTint, terrainWindKind: face.TerrainWindKind,
+                isTranslucent: face.IsTranslucent || tile.IsTranslucent);
+            batch.AutoEmissionCenters?.Add(shift);
+            MinecraftModelMesh.AppendFace(batch.Vertices, batch.Normals, batch.TexCoords, part, normal, uv);
+        });
+        return true;
     }
 
     // ── Liquid (water/lava) mesh generation ─────────────────────────────────────

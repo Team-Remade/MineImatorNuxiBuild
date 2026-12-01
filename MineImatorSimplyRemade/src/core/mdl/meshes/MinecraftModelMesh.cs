@@ -322,7 +322,15 @@ public static class MinecraftModelMesh
                                    string resourcePackId = "",
                                    string blockName = "",
                                    int tileX = 1, int tileY = 1, int tileZ = 1,
-                                   Func<string, uint>? textureLoader = null)
+                                   Func<string, uint>? textureLoader = null) =>
+        Build(gl, model, variantRotX, variantRotY, resourcePackId, blockName, tileX, tileY, tileZ, textureLoader, null);
+
+    internal readonly record struct ModelFace((vec3, vec3, vec3, vec3) Quad, vec3 Normal, vec2[] Uv,
+        string TextureKey, string ResolvedTextureKey, uint Texture, BiomeTintKind BiomeTint, bool IsTranslucent);
+
+    internal static List<Mesh> Build(GL gl, ResolvedBlockModel model, int variantRotX, int variantRotY,
+        string resourcePackId, string blockName, int tileX, int tileY, int tileZ, Func<string, uint>? textureLoader,
+        Func<ModelFace, bool>? terrainFace)
     {
         tileX = ClampTileCount(tileX);
         tileY = ClampTileCount(tileY);
@@ -351,6 +359,7 @@ public static class MinecraftModelMesh
 
         // Blockstate variant rotation matrix (applied on top of element geometry)
         mat4 variantTransform = BuildVariantTransform(variantRotX, variantRotY);
+        bool capturedTerrainFace = false;
 
         // Generate geometry per tile, culling internal faces between adjacent tiles.
         for (int tz = 0; tz < tileZ; tz++)
@@ -361,7 +370,8 @@ public static class MinecraftModelMesh
             foreach (var element in model.Elements)
             {
                 AppendElement(element, model, groups, variantTransform, resourcePackId,
-                              blockName, tileOffset, tx, ty, tz, tileX, tileY, tileZ, textureLoader);
+                              blockName, tileOffset, tx, ty, tz, tileX, tileY, tileZ, textureLoader, terrainFace,
+                              ref capturedTerrainFace);
             }
         }
 
@@ -388,13 +398,14 @@ public static class MinecraftModelMesh
 
             // Route alpha-blend textures and models that explicitly request it
             // through the depth-tested, depth-write-off blend pass.
-            mesh.IsTranslucent = model.ForceTranslucent || TerrainAtlas.IsTextureTranslucent(texKey);
+            mesh.IsTranslucent = model.ForceTranslucent || TerrainAtlas.IsTextureTranslucent(texKey) ||
+                textureLoader == null && CtmAtlas.IsTranslucent(texId);
 
             mesh.Upload();
             result.Add(mesh);
         }
 
-        if (result.Count == 0)
+        if (result.Count == 0 && !capturedTerrainFace)
         {
             var fallbackMeshes = new List<Mesh>
             {
@@ -700,7 +711,8 @@ public static class MinecraftModelMesh
         vec3 tileOffset,
         int tx, int ty, int tz,
         int tileX, int tileY, int tileZ,
-        Func<string, uint>? textureLoader)
+        Func<string, uint>? textureLoader,
+        Func<ModelFace, bool>? terrainFace, ref bool capturedTerrainFace)
     {
         float x0 = element.From[0] * Scale;
         float y0 = element.From[1] * Scale;
@@ -717,6 +729,7 @@ public static class MinecraftModelMesh
         // Combined transform: element rotation first, then variant rotation
         mat4 transform = variantTransform * elementTransform;
 
+        Span<uint> ctmTextures = stackalloc uint[4];
         foreach (var (faceName, face) in element.Faces)
         {
             // Skip internal faces between adjacent tiles
@@ -735,54 +748,101 @@ public static class MinecraftModelMesh
 
             string resolvedTexKey = textureLoader == null
                 ? TerrainAtlas.ResolveTextureKey(texKey, resourcePackId, blockName) : texKey;
-            uint texId;
-            CtmResolvedTile? ctmTile = textureLoader == null ? CtmResolver.Resolve(blockName, texKey, faceName,
-                                                         tx, ty, tz, tileX, tileY, tileZ,
-                                                         resourcePackId) : null;
+            bool hasFaceTint = TryGetFaceBiomeTint(blockName, face, texKey, resolvedTexKey, out BiomeTintKind tintKind, out vec3 faceTint);
+            string groupKey = $"{resolvedTexKey}:{(hasFaceTint ? tintKind.ToString() : "none")}";
+            var uv = GetFaceUv(faceName, element, face);
+            (vec3 v0, vec3 v1, vec3 v2, vec3 v3) = QuadForFace(faceName, x0, y0, z0, x1, y1, z1);
+            v1 = TransformPoint(transform, v1);
+            v3 = TransformPoint(transform, v3);
+            v0 = TransformPoint(transform, v0);
+            var localQuad = (v0, v1, TransformPoint(transform, v2), v3);
+            v1 += tileOffset;
+            v3 += tileOffset;
+            v0 += tileOffset;
+            v2 = localQuad.Item3 + tileOffset;
+            vec3 normal = TransformNormal(transform, NormalForFace(faceName));
+            var quad = (v0, v1, v2, v3);
+            uint texId = textureLoader != null ? textureLoader(texKey) :
+                TerrainAtlas.Textures.TryGetValue(resolvedTexKey, out uint t) ? t :
+                TerrainAtlas.Textures.GetValueOrDefault(texKey);
 
-            if (textureLoader != null)
+            if (terrainFace == null && textureLoader == null &&
+                CtmResolver.TryResolve(blockName, texKey, faceName, FaceNameForNormal(normal),
+                    new ivec3(tx, ty, tz), new ivec3(tileX, tileY, tileZ),
+                    TextureStep(localQuad, uv, uAxis: true), TextureStep(localQuad, uv, uAxis: false),
+                    resourcePackId, texId, ctmTextures))
             {
-                texId = textureLoader(texKey);
-            }
-            else if (ctmTile != null)
-            {
-                texId = ctmTile.TextureId;
+                EmitCtmQuads<uint>(quad, uv, ctmTextures, (q, coords, texture) => Emit(q, coords, texture, connected: texture != texId));
             }
             else
             {
-                texId = TerrainAtlas.Textures.TryGetValue(resolvedTexKey, out uint t)
-                    ? t
-                    : TerrainAtlas.Textures.TryGetValue(texKey, out t) ? t : 0;
+                if (terrainFace != null && terrainFace(new ModelFace(quad, normal, uv, texKey, resolvedTexKey,
+                    texId, tintKind, model.ForceTranslucent || TerrainAtlas.IsTextureTranslucent(resolvedTexKey))))
+                    capturedTerrainFace = true;
+                else
+                    Emit(quad, uv, texId, connected: false);
             }
 
-            bool hasFaceTint = TryGetFaceBiomeTint(blockName, face, texKey, resolvedTexKey, out BiomeTintKind tintKind, out vec3 faceTint);
-
-            string groupKey = ctmTile != null
-                ? $"ctm:{ctmTile.TextureId}:{ctmTile.TileIndex}:{resolvedTexKey}:{(hasFaceTint ? tintKind.ToString() : "none")}"
-                : $"{resolvedTexKey}:{(hasFaceTint ? tintKind.ToString() : "none")}";
-            if (!groups.TryGetValue(groupKey, out var group))
+            void Emit((vec3, vec3, vec3, vec3) quad, vec2[] coords, uint texture, bool connected)
             {
-                group = ([], [], [], texId, resolvedTexKey, hasFaceTint ? tintKind : BiomeTintKind.None, hasFaceTint ? faceTint : new vec3(1f, 1f, 1f));
-                groups[groupKey] = group;
+                string key = connected ? $"ctm:{texture}:{groupKey}" : groupKey;
+                if (!groups.TryGetValue(key, out var group))
+                {
+                    group = ([], [], [], texture, resolvedTexKey, tintKind, faceTint);
+                    groups[key] = group;
+                }
+                var (vertices, normals, texCoords, _, _, _, _) = group;
+                AppendFace(vertices, normals, texCoords, quad, normal, coords);
             }
-
-            var (verts, norms, uvs, _, _, _, _) = group;
-
-            var uv = GetFaceUv(faceName, element, face, ctmTile);
-
-            // Build quad vertices + normals + UVs for this face
-            (vec3 v0, vec3 v1, vec3 v2, vec3 v3) = QuadForFace(faceName, x0, y0, z0, x1, y1, z1);
-            vec3 normal = NormalForFace(faceName);
-
-            // Apply transform to vertices and normals, then add tile offset
-            v0 = TransformPoint(transform, v0) + tileOffset;
-            v1 = TransformPoint(transform, v1) + tileOffset;
-            v2 = TransformPoint(transform, v2) + tileOffset;
-            v3 = TransformPoint(transform, v3) + tileOffset;
-            normal = TransformNormal(transform, normal);
-
-            AppendFace(verts, norms, uvs, (v0, v1, v2, v3), normal, uv);
         }
+    }
+
+    internal static ivec3 TextureStep((vec3 v0, vec3 v1, vec3 v2, vec3 v3) quad, vec2[] uv, bool uAxis)
+    {
+        vec2 acrossUv = uv[1] - uv[0], downUv = uv[3] - uv[0];
+        float across = uAxis ? acrossUv.x : acrossUv.y, down = uAxis ? downUv.x : downUv.y;
+        var tangent = across != 0f ? (quad.v1 - quad.v0) * MathF.Sign(across) :
+            (quad.v3 - quad.v0) * MathF.Sign(down);
+        var step = new ivec3((int)MathF.Round(tangent.x), (int)MathF.Round(tangent.y), (int)MathF.Round(tangent.z));
+        return Math.Abs(step.x) + Math.Abs(step.y) + Math.Abs(step.z) == 1 &&
+            (tangent - new vec3(step.x, step.y, step.z)).LengthSqr < TileBoundaryEpsilon * TileBoundaryEpsilon
+            ? step : ivec3.Zero;
+    }
+
+    internal static void EmitCtmQuads<T>((vec3 v0, vec3 v1, vec3 v2, vec3 v3) quad, vec2[] uv,
+        ReadOnlySpan<T> tiles, Action<(vec3, vec3, vec3, vec3), vec2[], T> emit) where T : IEquatable<T>
+    {
+        if (tiles[0].Equals(tiles[1]) && tiles[0].Equals(tiles[2]) && tiles[0].Equals(tiles[3]))
+        {
+            emit(quad, uv, tiles[0]);
+            return;
+        }
+
+        vec3 horizontal = quad.v1 - quad.v0, vertical = quad.v3 - quad.v0;
+        vec2 acrossUv = uv[1] - uv[0], downUv = uv[3] - uv[0];
+        // Split at the tile's UV midpoint, not the midpoint of a cropped face.
+        float splitX = SplitAtTextureMidpoint(uv[0], acrossUv);
+        float splitY = SplitAtTextureMidpoint(uv[0], downUv);
+        for (int y = 0; y < (splitY < 1f ? 2 : 1); y++)
+        for (int x = 0; x < (splitX < 1f ? 2 : 1); x++)
+        {
+            float sx = x == 0 ? 0f : splitX, ex = x == 0 ? splitX : 1f;
+            float sy = y == 0 ? 0f : splitY, ey = y == 0 ? splitY : 1f;
+            vec2 center = AtUv((sx + ex) * 0.5f, (sy + ey) * 0.5f);
+            int corner = center.y < 0.5f ? (center.x < 0.5f ? 0 : 1) : (center.x < 0.5f ? 3 : 2);
+            emit((At(sx, sy), At(ex, sy), At(ex, ey), At(sx, ey)),
+                [AtUv(sx, sy), AtUv(ex, sy), AtUv(ex, ey), AtUv(sx, ey)], tiles[corner]);
+        }
+
+        vec3 At(float x, float y) => quad.v0 + horizontal * x + vertical * y;
+        vec2 AtUv(float x, float y) => uv[0] + acrossUv * x + downUv * y;
+    }
+
+    private static float SplitAtTextureMidpoint(vec2 start, vec2 delta)
+    {
+        float split = delta.x != 0f ? (0.5f - start.x) / delta.x :
+                      delta.y != 0f ? (0.5f - start.y) / delta.y : 1f;
+        return split is > 0f and < 1f ? split : 1f;
     }
 
     // ── Face geometry helpers ─────────────────────────────────────────────────
@@ -830,6 +890,11 @@ public static class MinecraftModelMesh
         };
     }
 
+    internal static string FaceNameForNormal(vec3 normal) =>
+        normal.x > 0.9999f ? "east" : normal.x < -0.9999f ? "west" :
+        normal.y > 0.9999f ? "up" : normal.y < -0.9999f ? "down" :
+        normal.z > 0.9999f ? "south" : normal.z < -0.9999f ? "north" : "";
+
     /// <summary>
     /// Derives default UV coordinates from the element extents when the face
     /// JSON does not supply explicit UV values.
@@ -853,20 +918,11 @@ public static class MinecraftModelMesh
         };
     }
 
-    internal static vec2[] GetFaceUv(string faceName, BlockModelElement element, BlockModelFace face,
-        CtmResolvedTile? ctmTile = null)
+    internal static vec2[] GetFaceUv(string faceName, BlockModelElement element, BlockModelFace face)
     {
         var (u0, v0, u1, v1) = face.Uv is { Length: 4 } uv
             ? (uv[0] / 16f, uv[1] / 16f, uv[2] / 16f, uv[3] / 16f)
             : DefaultUvForFace(faceName, element);
-
-        if (ctmTile != null)
-        {
-            u0 = ctmTile.UMin + u0 * (ctmTile.UMax - ctmTile.UMin);
-            u1 = ctmTile.UMin + u1 * (ctmTile.UMax - ctmTile.UMin);
-            v0 = ctmTile.VMin + v0 * (ctmTile.VMax - ctmTile.VMin);
-            v1 = ctmTile.VMin + v1 * (ctmTile.VMax - ctmTile.VMin);
-        }
 
         vec2 tl = new(u0, v0), tr = new(u1, v0), br = new(u1, v1), bl = new(u0, v1);
         // A clockwise quarter-turn moves the bottom-left sample to the top-left.

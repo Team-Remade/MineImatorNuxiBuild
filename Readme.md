@@ -597,6 +597,21 @@ attached to a character yet.
 Standing and wall banners in **Blocks** preview and spawn the bundled banner
 props in the block's dye color, rather than using resource-pack block geometry.
 
+OptiFine-style connected textures work on repeated **Blocks**, imported schematics,
+and world terrain when you select a resource pack with CTM rules. Standard (`ctm`)
+rules pick from 47 tiles; compact (`ctm_compact`) rules combine quadrants from five
+tiles to keep borders around exposed edges. Horizontal and vertical strips, weighted
+`random` variation, and `repeat` grids are supported. Tiles can be numbered, named,
+or referenced by path. For replacement rules, `<default>` and `<skip>` keep the
+original face texture. Repeat grids and random variation use coordinates within the
+imported selection or repeated block object. Overlay methods are not supported.
+
+Terrain connects neighboring faces by block or texture within each imported selection.
+Connections don't span separate objects, and the world importer's tiled preview may
+show seams that aren't in the final import. Schematics are rebuilt from block data
+when CTM rules are active, rather than using a meshcache sidecar. Standalone meshcache
+files don't contain the block data needed to connect textures.
+
 ## Contributing
 
 Pull requests are welcome. For major changes, please open an issue first

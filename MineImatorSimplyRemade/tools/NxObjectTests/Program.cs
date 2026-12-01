@@ -388,6 +388,20 @@ internal static partial class Program
                 return 1;
             }
         }
+        if (args.Contains("--ctm-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                CtmGraphics();
+                Console.WriteLine("PASS Connected texture rules, tiled blocks, schematic terrain and world previews");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
         if (args.Contains("--opaque-leaves-graphics", StringComparer.Ordinal))
         {
             try
