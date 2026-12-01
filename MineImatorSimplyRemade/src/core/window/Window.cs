@@ -11,6 +11,7 @@ using StbImageSharp;
 using Monitor = Silk.NET.GLFW.Monitor;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.diagnostics;
+using MineImatorSimplyRemade.core.graphics;
 
 namespace MineImatorSimplyRemade.core.window;
 
@@ -20,6 +21,11 @@ public class Window : IDisposable
     private const WindowHintBool ScaleToMonitor = (WindowHintBool)0x0002200C;
     protected unsafe WindowHandle* windowHandle;
     public unsafe WindowHandle* WindowHandle => windowHandle;
+    private unsafe WindowHandle* _compatibilityContext;
+    internal unsafe WindowHandle* GlContextHandle => _compatibilityContext != null ? _compatibilityContext : windowHandle;
+    private VeldridImGuiRenderer? _presenter;
+    private string _title;
+    private ImageResult? _icon;
     public int WindowWidth, WindowHeight;
     
     private GL _gl;
@@ -94,7 +100,7 @@ public class Window : IDisposable
         {
             ImGui.SetCurrentContext(ImGuiContext);
             ImGuiImplGLFW.SetCurrentContext(ImGuiContext);
-            ImGuiImplOpenGL3.SetCurrentContext(ImGuiContext);
+            if (_presenter == null) ImGuiImplOpenGL3.SetCurrentContext(ImGuiContext);
         }
     }
 
@@ -139,6 +145,7 @@ public class Window : IDisposable
                             bool scaleToMonitor = false)
     {
         Glfw = glfw;
+        _title = title;
 
         if (!visible)
             Glfw.WindowHint(WindowHintBool.Visible, false);
@@ -157,7 +164,7 @@ public class Window : IDisposable
 
         if (windowHandle != null)
             Glfw.GetFramebufferSize(windowHandle, out WindowWidth, out WindowHeight);
-        Glfw.SetFramebufferSizeCallback(windowHandle, FrameBufferResizeCallback);
+        if (windowHandle != null) Glfw.SetFramebufferSizeCallback(windowHandle, FrameBufferResizeCallback);
     }
 
     /// <summary>
@@ -170,6 +177,7 @@ public class Window : IDisposable
                          WindowHandle* shareWith)
     {
         Glfw = glfw;
+        _title = title;
 
         // Start hidden — caller decides when to show it.
         Glfw.WindowHint(WindowHintBool.Visible, false);
@@ -187,6 +195,56 @@ public class Window : IDisposable
         if (windowHandle != null)
             Glfw.GetFramebufferSize(windowHandle, out WindowWidth, out WindowHeight);
         Glfw.SetFramebufferSizeCallback(windowHandle, FrameBufferResizeCallback);
+    }
+
+    // Never attach a Vulkan/DXGI swapchain to a window which already owns a WGL drawable.
+    // Keep that (still hidden) window for legacy rendering and camera context sharing.
+    internal unsafe void EnableVeldridPresentation(Veldrid.GraphicsBackend backend)
+    {
+        if (ImGuiContext.Handle != null || VeldridContext.IsInitialized)
+            throw new InvalidOperationException("Select the presentation backend before initializing ImGui.");
+        Glfw.MakeContextCurrent(windowHandle);
+        Glfw.GetWindowSize(windowHandle, out int w, out int h);
+        Glfw.GetWindowPos(windowHandle, out int x, out int y);
+        Glfw.WindowHint(WindowHintBool.Visible, false);
+        Glfw.WindowHint(WindowHintClientApi.ClientApi, ClientApi.NoApi);
+        WindowHandle* candidate;
+        try { candidate = Glfw.CreateWindow(w, h, _title, null, null); }
+        finally
+        {
+            Glfw.WindowHint(WindowHintClientApi.ClientApi, ClientApi.OpenGL);
+            Glfw.WindowHint(WindowHintBool.Visible, true);
+        }
+        if (candidate == null) throw new InvalidOperationException("GLFW could not create the native presentation window.");
+        try
+        {
+            Glfw.SetWindowPos(candidate, x, y);
+            Glfw.GetFramebufferSize(candidate, out int width, out int height);
+            var chain = new Veldrid.SwapchainDescription(VeldridContext.CreateSwapchainSource(Glfw, candidate),
+                (uint)Math.Max(1, width), (uint)Math.Max(1, height), null, false);
+            VeldridContext.CreateSceneRenderer(_gl, backend, chain);
+            Glfw.SetFramebufferSizeCallback(candidate, FrameBufferResizeCallback);
+            Glfw.SetFramebufferSizeCallback(windowHandle, null);
+            _compatibilityContext = windowHandle;
+            windowHandle = candidate;
+            _presenter = VeldridContext.Presenter;
+            WindowWidth = width;
+            WindowHeight = height;
+            if (_icon != null) SetWindowIcon(_icon);
+        }
+        catch
+        {
+            if (_compatibilityContext != null)
+            {
+                windowHandle = _compatibilityContext;
+                _compatibilityContext = null;
+                _presenter = null;
+                Glfw.SetFramebufferSizeCallback(windowHandle, FrameBufferResizeCallback);
+            }
+            VeldridContext.Dispose();
+            Glfw.DestroyWindow(candidate);
+            throw;
+        }
     }
 
     /// <summary>Makes the OS window visible.</summary>
@@ -243,13 +301,26 @@ public class Window : IDisposable
         UiTheme.ApplyTheme(UiTheme.ThemePreset.Darker, UiTheme.AccentPreset.Purple);
         _unscaledStyle = *ImGui.GetStyle().Handle;
         
+        InitializeImguiBackends();
+    }
+
+    private unsafe void InitializeImguiBackends()
+    {
         ImGuiImplGLFW.SetCurrentContext(ImGuiContext);
-        
         IntPtr nativeHandleValue = (IntPtr)windowHandle;
-        ImGuiImplGLFW.InitForOpenGL(Unsafe.BitCast<IntPtr, GLFWwindowPtr>(nativeHandleValue), true);
-        
-        ImGuiImplOpenGL3.SetCurrentContext(ImGuiContext);
-        ImGuiImplOpenGL3.Init("#version 150");
+        var platformWindow = Unsafe.BitCast<IntPtr, GLFWwindowPtr>(nativeHandleValue);
+        if (_presenter == null)
+        {
+            ImGuiImplGLFW.InitForOpenGL(platformWindow, true);
+            ImGuiImplOpenGL3.SetCurrentContext(ImGuiContext);
+            ImGuiImplOpenGL3.Init("#version 150");
+        }
+        else
+        {
+            if (!ImGuiImplGLFW.InitForOther(platformWindow, true))
+                throw new InvalidOperationException("GLFW ImGui initialization failed for native presentation.");
+            _presenter.Attach();
+        }
         UpdateDpiScale();
 
         // Detached panels may be on a different monitor from their parent context.
@@ -265,11 +336,13 @@ public class Window : IDisposable
         {
             SetContextCurrent();
 
-            Glfw.MakeContextCurrent(windowHandle);
-            _gl.ClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
-            _gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
-
-            ImGuiImplOpenGL3.NewFrame();
+            Glfw.MakeContextCurrent(GlContextHandle);
+            if (_presenter == null)
+            {
+                _gl.ClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
+                _gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+                ImGuiImplOpenGL3.NewFrame();
+            }
             ImGuiImplGLFW.NewFrame();
             UpdateDpiScale();
             ImGui.NewFrame();
@@ -280,19 +353,69 @@ public class Window : IDisposable
         using (FrameProfiler.Shared.Measure(ProfileStage.ImGuiDraw))
         {
             ImGui.Render();
-            ImGuiImplOpenGL3.RenderDrawData(ImGui.GetDrawData());
+            if (_presenter == null) ImGuiImplOpenGL3.RenderDrawData(ImGui.GetDrawData());
         }
 
+        if (_presenter != null)
+        {
+            try
+            {
+                if ((io.ConfigFlags & ImGuiConfigFlags.ViewportsEnable) != 0)
+                {
+                    using var platformTiming = FrameProfiler.Shared.Measure(ProfileStage.PlatformWindows);
+                    // GLFW creates detached windows with the process's current client API hint.
+                    Glfw.WindowHint(WindowHintClientApi.ClientApi, ClientApi.NoApi);
+                    try { ImGui.UpdatePlatformWindows(); }
+                    finally { Glfw.WindowHint(WindowHintClientApi.ClientApi, ClientApi.OpenGL); }
+                }
+                using var swap = FrameProfiler.Shared.Measure(ProfileStage.SwapBuffers);
+                _presenter.Present(Glfw, new Veldrid.RgbaFloat(ClearR, ClearG, ClearB, ClearA));
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[Veldrid] Editor presentation failed: {ex}. Restoring OpenGL presentation.");
+                RestoreOpenGlPresentation();
+            }
+            return;
+        }
         if ((io.ConfigFlags & ImGuiConfigFlags.ViewportsEnable) != 0)
         {
             using var platformTiming = FrameProfiler.Shared.Measure(ProfileStage.PlatformWindows);
             ImGui.UpdatePlatformWindows();
             ImGui.RenderPlatformWindowsDefault();
+            Glfw.MakeContextCurrent(windowHandle);
         }
-
         using (FrameProfiler.Shared.Measure(ProfileStage.SwapBuffers))
             Glfw.SwapBuffers(windowHandle);
     }
+
+    private unsafe void RestoreOpenGlPresentation()
+    {
+        var old = windowHandle;
+        bool visible = Glfw.GetWindowAttrib(old, WindowAttributeGetter.Visible);
+        bool maximized = Glfw.GetWindowAttrib(old, WindowAttributeGetter.Maximized);
+        Glfw.GetWindowPos(old, out int x, out int y);
+        Glfw.GetWindowSize(old, out int w, out int h);
+        Glfw.MakeContextCurrent(_compatibilityContext);
+        _presenter!.Detach();
+        ImGuiImplGLFW.Shutdown();
+        VeldridContext.Dispose();
+        _presenter = null;
+        windowHandle = _compatibilityContext;
+        _compatibilityContext = null;
+        Glfw.SetWindowTitle(windowHandle, _title);
+        Glfw.SetWindowPos(windowHandle, x, y);
+        Glfw.SetWindowSize(windowHandle, w, h);
+        if (maximized) Glfw.MaximizeWindow(windowHandle);
+        Glfw.SetFramebufferSizeCallback(windowHandle, FrameBufferResizeCallback);
+        Glfw.GetFramebufferSize(windowHandle, out WindowWidth, out WindowHeight);
+        InitializeImguiBackends();
+        OnPresentationWindowRestored(old);
+        Glfw.DestroyWindow(old);
+        if (visible) Show();
+    }
+
+    protected virtual unsafe void OnPresentationWindowRestored(WindowHandle* old) { }
 
     /// <summary>
     /// Tears down the ImGui backends and destroys the ImGui context for this window.
@@ -307,9 +430,12 @@ public class Window : IDisposable
 
         ImGui.SetCurrentContext(ImGuiContext);
         ImGuiImplGLFW.SetCurrentContext(ImGuiContext);
-        ImGuiImplOpenGL3.SetCurrentContext(ImGuiContext);
-
-        ImGuiImplOpenGL3.Shutdown();
+        if (_presenter == null)
+        {
+            ImGuiImplOpenGL3.SetCurrentContext(ImGuiContext);
+            ImGuiImplOpenGL3.Shutdown();
+        }
+        else _presenter.Detach();
         ImGuiImplGLFW.Shutdown();
         ImGui.DestroyContext(ImGuiContext);
         // Queued native window callbacks must not use the destroyed context.
@@ -376,6 +502,7 @@ public class Window : IDisposable
 
     public unsafe void SetWindowIcon(ImageResult imageResult)
     {
+        _icon = imageResult;
         if (imageResult.Comp != ColorComponents.RedGreenBlueAlpha)
         {
             throw new NotSupportedException("Only RedGreenBlueAlpha is supported for window icons");
@@ -396,6 +523,7 @@ public class Window : IDisposable
 
     public unsafe void SetWindowTitle(string title)
     {
+        _title = title;
         Glfw.SetWindowTitle(windowHandle, title);
     }
 
@@ -417,9 +545,12 @@ public class Window : IDisposable
         // was current afterward) makes cleanup target the right objects
         // regardless of what the caller forgot to do.
         var previousContext = Glfw.GetCurrentContext();
-        Glfw.MakeContextCurrent(windowHandle);
+        Glfw.MakeContextCurrent(GlContextHandle);
         ShutdownImgui();
+        if (_presenter != null) VeldridContext.Dispose();
+        if (previousContext == GlContextHandle) previousContext = null;
         Glfw.DestroyWindow(windowHandle);
+        if (_compatibilityContext != null) Glfw.DestroyWindow(_compatibilityContext);
         if (previousContext != null)
             Glfw.MakeContextCurrent(previousContext);
     }

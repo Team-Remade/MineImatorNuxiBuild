@@ -226,7 +226,7 @@ public static class ItemsAtlas
         progress?.Invoke(0f, "Clearing previous item textures...");
 
         foreach (uint tex in Textures.Values)
-            _gl.DeleteTexture(tex);
+            core.graphics.VeldridTextureAssets.Delete(_gl, tex);
         Textures.Clear();
         TilePixels.Clear();
         TileDimensions.Clear();
@@ -508,17 +508,12 @@ public static class ItemsAtlas
         if (_gl == null) return;
 
         if (Textures.TryGetValue(key, out uint oldTexId) && oldTexId != 0)
-            _gl.DeleteTexture(oldTexId);
+            core.graphics.VeldridTextureAssets.Delete(_gl, oldTexId);
 
         uint texId = _gl.GenTexture();
         _gl.BindTexture(GLEnum.Texture2D, texId);
 
-        fixed (byte* ptr = pixels)
-        {
-            _gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba,
-                           (uint)width, (uint)height, 0,
-                           PixelFormat.Rgba, GLEnum.UnsignedByte, ptr);
-        }
+        core.graphics.VeldridTextureAssets.Upload(_gl, texId, pixels, (uint)width, (uint)height);
 
         _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Nearest);
         _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)TextureMagFilter.Nearest);

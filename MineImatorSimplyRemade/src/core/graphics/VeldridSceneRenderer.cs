@@ -16,8 +16,8 @@ using Sampler = Veldrid.Sampler;
 namespace MineImatorSimplyRemade.core.graphics;
 
 /// <summary>
-/// Experimental native offscreen scene pass. OpenGL is used only to import textures
-/// and upload the completed image; the caller owns both devices and presentation.
+/// Native offscreen scene pass. The main presenter consumes the finished texture view;
+/// legacy textures, editor overlays and explicit captures can still use the OpenGL bridge.
 /// Call on the thread with the source/destination OpenGL context current.
 /// Scene lighting uses the production <c>simple.*</c> shaders for ambient, directional,
 /// point and spot illumination, PBR materials, emission, glint and distance/height fog.
@@ -35,7 +35,14 @@ public sealed partial class VeldridSceneRenderer : IDisposable
 
     private readonly GraphicsDevice _device;
     private readonly GL _gl;
+    private readonly VeldridTextureAssets? _assets;
+    private VeldridFramebuffer? _completedFrame;
+    internal int SceneReadbacks { get; private set; }
+    internal int LegacyTextureImports { get; private set; }
     private readonly CommandList _commands;
+    private readonly Fence _frameFence;
+    private bool _submitted;
+    private VeldridPostProcessor? _submittedProcessor;
     private readonly ResourceLayout _layout;
     private readonly Shader[] _shaders;
     private readonly VeldridTexture _white;
@@ -79,10 +86,13 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         public vec4 IndirectInnerSpecular;
     }
 
-    public VeldridSceneRenderer(GraphicsDevice device, GL gl)
+    public VeldridSceneRenderer(GraphicsDevice device, GL gl) : this(device, gl, null) { }
+
+    internal VeldridSceneRenderer(GraphicsDevice device, GL gl, VeldridTextureAssets? assets)
     {
         _device = device ?? throw new ArgumentNullException(nameof(device));
         _gl = gl ?? throw new ArgumentNullException(nameof(gl));
+        _assets = assets;
         var factory = device.ResourceFactory;
         _commands = factory.CreateCommandList();
         _layout = factory.CreateResourceLayout(new ResourceLayoutDescription(
@@ -286,6 +296,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         // No automatic clip-space fixups: the shader handles the device conventions explicitly.
         try
         {
+            _frameFence = factory.CreateFence(false);
             _shaders = factory.CreateFromSpirv(
                 new ShaderDescription(ShaderStages.Vertex, Encoding.UTF8.GetBytes(vertex), "main"),
                 new ShaderDescription(ShaderStages.Fragment, Encoding.UTF8.GetBytes(fragment), "main"),
@@ -312,6 +323,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
             if (_shaders != null)
                 foreach (var shader in _shaders) shader.Dispose();
             _layout.Dispose();
+            _frameFence?.Dispose();
             _commands.Dispose();
             throw;
         }
@@ -322,6 +334,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_recording) throw new InvalidOperationException("EndFrame must complete before BeginFrame.");
+        CompleteSubmission();
+        _completedFrame = null;
         width = Math.Max(1, width);
         height = Math.Max(1, height);
         var colorFormat = hdr ? Veldrid.PixelFormat.R16_G16_B16_A16_Float : Veldrid.PixelFormat.R8_G8_B8_A8_UNorm;
@@ -329,15 +343,13 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         {
             _target?.Dispose();
             _staging?.Dispose();
+            _staging = null;
             _target = new VeldridFramebuffer(_device, width, height, colorFormat: colorFormat,
                 depthFormat: Veldrid.PixelFormat.R32_Float,
                 additionalColorFormats: [
                     Veldrid.PixelFormat.R16_G16_B16_A16_Float,
                     Veldrid.PixelFormat.R16_G16_B16_A16_Float,
                     Veldrid.PixelFormat.R16_G16_B16_A16_Float]);
-            _staging = _device.ResourceFactory.CreateTexture(TextureDescription.Texture2D(
-                width, height, 1, 1, colorFormat, TextureUsage.Staging));
-            _pixels = new byte[checked((int)(width * height) * (hdr ? 8 : 4))];
         }
         _viewProjection = projection * view;
         _cameraPosition = (view.Inverse * new vec4(0, 0, 0, 1)).xyz;
@@ -662,13 +674,15 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (glTexture == 0) return _black;
+        if (_assets != null && _assets.TryResolve(glTexture, out var owned, out _)) return owned;
         if (_persistentTextures.TryGetValue(slot, out var cached))
         {
             if (cached.GlTexture == glTexture && cached.Revision == revision) return cached.Texture;
             cached.Texture.Dispose();
             _persistentTextures.Remove(slot);
         }
-        var (pixels, width, height) = TransferGlTexture(glTexture, true, 0, 0, null);
+        var (pixels, width, height, _) = GlTextureBridge.Read(_gl, glTexture);
+        LegacyTextureImports++;
         var texture = VeldridTexture.CreateFromRgbaBytes(_device, pixels, width, height);
         _persistentTextures[slot] = (glTexture, revision, texture);
         return texture;
@@ -707,8 +721,10 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     private VeldridTexture ImportTexture(uint id)
     {
         if (id == 0) return _white;
+        if (_assets != null && _assets.TryResolve(id, out var owned, out _)) return owned;
         if (_textures.TryGetValue(id, out var existing)) return existing;
-        var (pixels, width, height) = TransferGlTexture(id, true, 0, 0, null);
+        var (pixels, width, height, _) = GlTextureBridge.Read(_gl, id);
+        LegacyTextureImports++;
         var texture = VeldridTexture.CreateFromRgbaBytes(_device, pixels, width, height);
         _textures.Add(id, texture);
         _frameResources.Add(texture);
@@ -725,6 +741,14 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     /// <param name="overlays">Depth-disabled editor meshes drawn after scene and camera effects.</param>
     public void EndFrame(uint destinationGlTexture, VeldridPostProcessor? postProcessor = null,
         IReadOnlyList<IVeldridPostEffect>? effects = null, IReadOnlyList<(mat4 Model, Mesh Mesh)>? overlays = null)
+        => FinishFrame(destinationGlTexture, postProcessor, effects, overlays);
+
+    /// <summary>The returned view belongs to the renderer and is valid until its next BeginFrame or disposal.</summary>
+    internal TextureView EndFrameNative(VeldridPostProcessor? postProcessor = null, IReadOnlyList<IVeldridPostEffect>? effects = null,
+        IReadOnlyList<(mat4 Model, Mesh Mesh)>? overlays = null) => FinishFrame(null, postProcessor, effects, overlays).ColorTextureView;
+
+    private VeldridFramebuffer FinishFrame(uint? destinationGlTexture, VeldridPostProcessor? postProcessor,
+        IReadOnlyList<IVeldridPostEffect>? effects, IReadOnlyList<(mat4 Model, Mesh Mesh)>? overlays)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_recording) throw new InvalidOperationException("BeginFrame must be called before EndFrame.");
@@ -742,80 +766,82 @@ public sealed partial class VeldridSceneRenderer : IDisposable
                     if (!mesh.PickOnly && mesh.Vertices.Count > 0 && mesh.Alpha > 0)
                         DrawNativeScene(mesh, model, true, final.ColorOnlyFramebuffer);
                 }
-            _commands.CopyTexture(final.ColorTexture, _staging!);
+            if (destinationGlTexture.HasValue) Stage(final);
             _commands.End();
             _recording = false;
-            _device.SubmitCommands(_commands);
-            _device.WaitForIdle();
-            var mapped = _device.Map(_staging!, MapMode.Read);
-            try
-            {
-                // The target is already stored in OpenGL row order (row zero at the bottom).
-                int rowBytes = _pixels.Length / (int)_target!.Height;
-                if (mapped.RowPitch == rowBytes)
-                    Marshal.Copy(mapped.Data, _pixels, 0, _pixels.Length);
-                else
-                    for (uint y = 0; y < _target.Height; y++)
-                        Marshal.Copy(IntPtr.Add(mapped.Data, checked((int)(y * mapped.RowPitch))),
-                            _pixels, checked((int)y * rowBytes), rowBytes);
-            }
-            finally { _device.Unmap(_staging!); }
-            TransferGlTexture(destinationGlTexture, false, _target.Width, _target.Height, _pixels,
-                _target.ColorFormat == Veldrid.PixelFormat.R16_G16_B16_A16_Float ? GLEnum.HalfFloat : GLEnum.UnsignedByte);
+            _device.SubmitCommands(_commands, _frameFence);
+            _submittedProcessor = postProcessor;
+            _submitted = true;
+            _completedFrame = final;
         }
-        finally
+        catch
         {
-            // Wait before disposing even if submission/map/upload failed.
-            _device.WaitForIdle();
-            postProcessor?.ReleaseFrame();
-            _nativeScenePass?.ReleaseFrame();
-            _directionalCasters?.ReleaseFrame();
-            _pointCasters?.ReleaseFrame();
-            ReleaseFrame();
+            if (_recording) { _commands.End(); _recording = false; }
+            throw;
         }
+        if (destinationGlTexture.HasValue)
+        {
+            CompleteSubmission();
+            UploadStaged(destinationGlTexture.Value);
+        }
+        return _completedFrame;
     }
 
-    private unsafe (byte[] Pixels, uint Width, uint Height) TransferGlTexture(uint id, bool read, uint width, uint height, byte[]? pixels,
-        GLEnum uploadType = GLEnum.UnsignedByte)
+    private void CompleteSubmission()
     {
-        if (!_gl.IsTexture(id)) throw new ArgumentException("The bridge requires an existing OpenGL 2D texture.", nameof(id));
-        GLEnum bufferTarget = read ? GLEnum.PixelPackBuffer : GLEnum.PixelUnpackBuffer;
-        GLEnum bufferBinding = read ? GLEnum.PixelPackBufferBinding : GLEnum.PixelUnpackBufferBinding;
-        GLEnum[] stores = read
-            ? [GLEnum.PackAlignment, GLEnum.PackRowLength, GLEnum.PackSkipPixels, GLEnum.PackSkipRows]
-            : [GLEnum.UnpackAlignment, GLEnum.UnpackRowLength, GLEnum.UnpackSkipPixels, GLEnum.UnpackSkipRows];
-        int binding = _gl.GetInteger(GLEnum.TextureBinding2D), buffer = _gl.GetInteger(bufferBinding);
-        var previous = new int[stores.Length];
-        for (int i = 0; i < stores.Length; i++) previous[i] = _gl.GetInteger(stores[i]);
+        if (!_submitted) return;
+        _device.WaitForFence(_frameFence);
+        _device.ResetFence(_frameFence);
+        _submitted = false;
+        _submittedProcessor?.ReleaseFrame();
+        _submittedProcessor = null;
+        _nativeScenePass?.ReleaseFrame();
+        _directionalCasters?.ReleaseFrame();
+        _pointCasters?.ReleaseFrame();
+        ReleaseFrame();
+        _assets?.ReleaseRetired();
+    }
+
+    internal void CopyCompletedFrameToGl(uint texture)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_completedFrame == null) throw new InvalidOperationException("No completed Veldrid scene to capture.");
+        CompleteSubmission();
+        _commands.Begin();
+        Stage(_completedFrame);
+        _commands.End();
+        _device.SubmitCommands(_commands);
+        _device.WaitForIdle();
+        UploadStaged(texture);
+    }
+
+    private void Stage(VeldridFramebuffer final)
+    {
+        if (_staging == null)
+        {
+            _staging = _device.ResourceFactory.CreateTexture(TextureDescription.Texture2D(final.Width, final.Height,
+                1, 1, final.ColorFormat, TextureUsage.Staging));
+            _pixels = new byte[checked((int)(final.Width * final.Height) *
+                (final.ColorFormat == Veldrid.PixelFormat.R16_G16_B16_A16_Float ? 8 : 4))];
+        }
+        _commands.CopyTexture(final.ColorTexture, _staging);
+    }
+
+    private void UploadStaged(uint destination)
+    {
+        var staging = _staging!;
+        var mapped = _device.Map(staging, MapMode.Read);
         try
         {
-            _gl.BindTexture(GLEnum.Texture2D, id);
-            _gl.BindBuffer(bufferTarget, 0);
-            for (int i = 0; i < stores.Length; i++) _gl.PixelStore(stores[i], i == 0 ? 1 : 0);
-            _gl.GetTexLevelParameter(GLEnum.Texture2D, 0, GLEnum.TextureWidth, out int actualWidth);
-            _gl.GetTexLevelParameter(GLEnum.Texture2D, 0, GLEnum.TextureHeight, out int actualHeight);
-            if (actualWidth <= 0 || actualHeight <= 0) throw new InvalidOperationException("Bridge texture has no level-zero storage.");
-            if (read)
-            {
-                width = (uint)actualWidth; height = (uint)actualHeight;
-                pixels = new byte[checked(actualWidth * actualHeight * 4)];
-                fixed (byte* data = pixels) _gl.GetTexImage(GLEnum.Texture2D, 0, GLEnum.Rgba, GLEnum.UnsignedByte, data);
-            }
-            else
-            {
-                if (width != actualWidth || height != actualHeight)
-                    throw new InvalidOperationException("Destination GL texture dimensions must match BeginFrame.");
-                fixed (byte* data = pixels)
-                    _gl.TexSubImage2D(GLEnum.Texture2D, 0, 0, 0, width, height, GLEnum.Rgba, uploadType, data);
-            }
-            return (pixels!, width, height);
+            int rowBytes = _pixels.Length / (int)staging.Height;
+            for (uint y = 0; y < staging.Height; y++)
+                Marshal.Copy(IntPtr.Add(mapped.Data, checked((int)(y * mapped.RowPitch))),
+                    _pixels, checked((int)y * rowBytes), rowBytes);
         }
-        finally
-        {
-            for (int i = 0; i < stores.Length; i++) _gl.PixelStore(stores[i], previous[i]);
-            _gl.BindBuffer(bufferTarget, (uint)buffer);
-            _gl.BindTexture(GLEnum.Texture2D, (uint)binding);
-        }
+        finally { _device.Unmap(staging); }
+        GlTextureBridge.Write(_gl, destination, staging.Width, staging.Height, _pixels,
+            staging.Format == Veldrid.PixelFormat.R16_G16_B16_A16_Float ? GLEnum.HalfFloat : GLEnum.UnsignedByte);
+        SceneReadbacks++;
     }
 
     private void ReleaseFrame()
@@ -837,6 +863,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _disposed = true;
         if (_recording) { _commands.End(); _recording = false; }
         _device.WaitForIdle();
+        CompleteSubmission();
         DisposeNativeScenePass();
         _directionalCasters?.Dispose();
         _pointCasters?.Dispose();
@@ -844,6 +871,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _fillShadow?.Dispose();
         foreach (var shadow in _pointShadows) shadow?.Dispose();
         _shadowSampler.Dispose();
+        _frameFence.Dispose();
         _commands.Dispose();
         ReleaseFrame();
         foreach (var cached in _staticGeometry.Values) cached.Mesh.Dispose();

@@ -284,6 +284,9 @@ public partial class Viewport : UiPanel
 
     private uint _fbo;
     private uint _colorTex;
+    private VeldridSceneRenderer? _nativeThumbnailSource;
+    internal void InvalidateNativeThumbnail() => _nativeThumbnailSource = null;
+    internal bool UsesOpenGlScene { get; private set; }
     private uint _depthTex;
     private uint _giAlbedoTex;
     private uint _giRadianceTex;
@@ -1002,7 +1005,7 @@ public partial class Viewport : UiPanel
         if (path == _attemptedEnvironmentPath) return;
         _attemptedEnvironmentPath = path;
         SkyTextureError = "";
-        if (_environmentTexture != 0) Gl.DeleteTexture(_environmentTexture);
+        if (_environmentTexture != 0) VeldridTextureAssets.Delete(Gl, _environmentTexture);
         _environmentTexture = 0;
         _skyTextureRevision++;
         _loadedEnvironmentPath = "";
@@ -1073,7 +1076,7 @@ public partial class Viewport : UiPanel
 
         if (_moonTexture != 0)
         {
-            Gl.DeleteTexture(_moonTexture);
+            VeldridTextureAssets.Delete(Gl, _moonTexture);
             _moonTexture = 0;
         }
         _skyTextureRevision++;
@@ -1088,7 +1091,7 @@ public partial class Viewport : UiPanel
         for (int i = 0; i < _moonPhaseTextures.Length; i++)
         {
             if (_moonPhaseTextures[i] != 0)
-                Gl.DeleteTexture(_moonPhaseTextures[i]);
+                VeldridTextureAssets.Delete(Gl, _moonPhaseTextures[i]);
             _moonPhaseTextures[i] = 0;
             _loadedMoonPhasePaths[i] = "";
         }
@@ -1172,12 +1175,11 @@ public partial class Viewport : UiPanel
                     }
                 }
             }
-            if (texture != 0) Gl.DeleteTexture(texture);
+            if (texture != 0) VeldridTextureAssets.Delete(Gl, texture);
             Gl.GenTextures(1, out texture);
             _skyTextureRevision++;
             Gl.BindTexture(GLEnum.Texture2D, texture);
-            fixed (byte* pixels = image.Data)
-                Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, (uint)image.Width, (uint)image.Height, 0, GLEnum.Rgba, GLEnum.UnsignedByte, pixels);
+            VeldridTextureAssets.Upload(Gl, texture, image.Data, (uint)image.Width, (uint)image.Height, linear: preserveColor);
             Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)(preserveColor ? GLEnum.Linear : GLEnum.Nearest));
             Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)(preserveColor ? GLEnum.Linear : GLEnum.Nearest));
             Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)(repeat ? GLEnum.Repeat : GLEnum.ClampToEdge));
@@ -1461,12 +1463,7 @@ public partial class Viewport : UiPanel
             Gl.GenTextures(1, out _backgroundTexture);
             _backgroundTextureRevision++;
             Gl.BindTexture(GLEnum.Texture2D, _backgroundTexture);
-            fixed (byte* p = flipped)
-            {
-                Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8,
-                    (uint)img.Width, (uint)img.Height, 0,
-                    PixelFormat.Rgba, GLEnum.UnsignedByte, p);
-            }
+            VeldridTextureAssets.Upload(Gl, _backgroundTexture, flipped, (uint)img.Width, (uint)img.Height, linear: true);
 
             Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Linear);
             Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)TextureMagFilter.Linear);
@@ -1485,7 +1482,7 @@ public partial class Viewport : UiPanel
     {
         if (_backgroundTexture != 0)
         {
-            Gl.DeleteTexture(_backgroundTexture);
+            VeldridTextureAssets.Delete(Gl, _backgroundTexture);
             _backgroundTexture = 0;
             _backgroundTextureRevision++;
         }
@@ -2088,12 +2085,7 @@ public partial class Viewport : UiPanel
         uint tex = Gl.GenTexture();
         Gl.BindTexture(GLEnum.Texture2D, tex);
 
-        fixed (byte* p = flipped)
-        {
-            Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8,
-                (uint)img.Width, (uint)img.Height, 0,
-                PixelFormat.Rgba, GLEnum.UnsignedByte, p);
-        }
+        VeldridTextureAssets.Upload(Gl, tex, flipped, (uint)img.Width, (uint)img.Height, linear: !nearest);
 
         var filter = nearest ? TextureMinFilter.Nearest : TextureMinFilter.Linear;
         Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)filter);
@@ -2105,6 +2097,7 @@ public partial class Viewport : UiPanel
 
     private unsafe void ResizeFramebuffer(uint width, uint height)
     {
+        _nativeThumbnailSource = null;
         _viewportWidth  = width;
         _viewportHeight = height;
 
@@ -2216,6 +2209,7 @@ public partial class Viewport : UiPanel
 
     public void DisposeFramebufferResources()
     {
+        _nativeThumbnailSource = null;
         if (Gl == null)
             return;
 
@@ -2467,6 +2461,7 @@ public partial class Viewport : UiPanel
         int srcStride = srcWidth * 3;
         byte[] source = new byte[srcStride * srcHeight];
 
+        _nativeThumbnailSource?.CopyCompletedFrameToGl(_colorTex);
         Gl.BindFramebuffer(GLEnum.Framebuffer, _fbo);
         Gl.PixelStore(GLEnum.PackAlignment, 1);
         fixed (byte* p = source)
@@ -2868,9 +2863,9 @@ public partial class Viewport : UiPanel
             UiText.Disabled($"OpenGL scene | {openGlSceneReason}");
         else if (VeldridContext.SceneRenderer != null)
         {
-            UiText.Disabled($"Experimental {VeldridContext.GraphicsDevice!.BackendType} scene | OpenGL UI and editor overlays");
+            UiText.Disabled($"Experimental {VeldridContext.GraphicsDevice!.BackendType} scene | {(VeldridContext.Presenter == null ? "OpenGL bridge" : "native presentation")}");
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Veldrid draws the sky, background and scene, including ambient occlusion, indirect lighting, glow and camera effects such as Outline. Camera previews, exports and editor overlays use OpenGL; viewport presentation still uses GPU readback.");
+                ImGui.SetTooltip("Veldrid presents the editor and samples the finished scene directly. Frames requiring legacy editor overlays use a compatibility copy. Camera previews and exports still use OpenGL.");
         }
 
         var size = ImGui.GetContentRegionAvail();
@@ -2923,19 +2918,23 @@ public partial class Viewport : UiPanel
 
         // ── 3D render into FBO ────────────────────────────────────────────────
         bool renderedWithVeldrid = false;
+        ulong displayTexture = _colorTex;
+        _nativeThumbnailSource = null;
         bool renderNuxT = _useNuxT && _viewportRenderMode == ViewportRenderMode.Rendered &&
                           _renderedPassMode == RenderedPassMode.Combined;
         if (!graphFallback && !renderNuxT && VeldridContext.SceneRenderer is { } sceneRenderer)
         {
             try
             {
-                RenderVeldridScene(sceneRenderer, VeldridContext.PostProcessor!, activeCamera, activeCamObj, w, h, imageMin, imageSize);
+                displayTexture = RenderVeldridScene(sceneRenderer, VeldridContext.PostProcessor!, activeCamera, activeCamObj,
+                    w, h, imageMin, imageSize, VeldridContext.Presenter);
                 renderedWithVeldrid = true;
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[Veldrid] Scene rendering failed: {ex}. Reverting to OpenGL.");
-                VeldridContext.Dispose();
+                _nativeThumbnailSource = null;
+                VeldridContext.DisableSceneRenderer();
             }
         }
 
@@ -3260,12 +3259,12 @@ public partial class Viewport : UiPanel
                 ExecutePendingPick(imageMin, imageSize);
         }
 
-        uint displayTexture = _colorTex;
+        UsesOpenGlScene = !renderedWithVeldrid;
 
         // ── Display renderer image as ImGui image (flip V for OpenGL→ImGui convention) ────
         RenderTransparencyBackground(imageMin, imageSize);
         ImGui.Image(
-            new ImTextureRef(texId: (ulong)displayTexture),
+            new ImTextureRef(texId: displayTexture),
             size,
             new Vector2(0, 1),
             new Vector2(1, 0));
@@ -3829,9 +3828,9 @@ public partial class Viewport : UiPanel
         return effects;
     }
 
-    internal void RenderVeldridScene(
+    internal ulong RenderVeldridScene(
         VeldridSceneRenderer renderer, VeldridPostProcessor processor, Camera activeCamera, CameraSceneObject? activeCamObj,
-        uint width, uint height, Vector2 imageMin, Vector2 imageSize)
+        uint width, uint height, Vector2 imageMin, Vector2 imageSize, VeldridImGuiRenderer? presenter = null)
     {
         using var mainSceneScope = FrameProfiler.Shared.Measure(ProfileStage.MainScene);
         FrameProfiler.Shared.Count(ProfileCounter.MainRenderInvocations);
@@ -3916,7 +3915,20 @@ public partial class Viewport : UiPanel
         }
         var nativeEffects = BuildVeldridEffects(activeCamObj, camera, renderer, width, height,
             renderMode == SceneRenderMode.Rendered && combinedPass, combinedPass, out bool openGlTail);
-        renderer.EndFrame(_colorTex, processor, nativeEffects, OverlaysEnabled && !openGlTail ? _cachedOverlays : null);
+        bool glOverlays = OverlaysEnabled && (presenter == null || SelectionManager.Instance?.SelectedObjects.Count > 0 ||
+            SceneObjects.Any(HasLegacyOverlay));
+        bool direct = presenter != null && !openGlTail && !glOverlays;
+        var meshOverlays = OverlaysEnabled && !openGlTail ? _cachedOverlays : null;
+        if (direct)
+        {
+            presenter!.SceneView = renderer.EndFrameNative(processor, nativeEffects, meshOverlays);
+            _nativeThumbnailSource = renderer;
+        }
+        else
+        {
+            _nativeThumbnailSource = null;
+            renderer.EndFrame(_colorTex, processor, nativeEffects, meshOverlays);
+        }
         if (openGlTail)
         {
             // The watermark could not be imported by Veldrid; keep it and the bars on OpenGL.
@@ -3932,14 +3944,14 @@ public partial class Viewport : UiPanel
         Mesh.ShadowDebugMode = 0;
         Mesh.IndirectWorldEnabled = false;
         Array.Clear(Mesh.PointShadowCubeTextures);
-        Gl.BindFramebuffer(GLEnum.Framebuffer, _fbo);
-        Gl.DrawBuffer(GLEnum.ColorAttachment0);
-        Gl.ReadBuffer(GLEnum.ColorAttachment0);
-        Gl.Viewport(0, 0, width, height);
-        Gl.DepthMask(true);
-        Gl.Clear(ClearBufferMask.DepthBufferBit);
-        if (OverlaysEnabled)
+        if (glOverlays)
         {
+            Gl.BindFramebuffer(GLEnum.Framebuffer, _fbo);
+            Gl.DrawBuffer(GLEnum.ColorAttachment0);
+            Gl.ReadBuffer(GLEnum.ColorAttachment0);
+            Gl.Viewport(0, 0, width, height);
+            Gl.DepthMask(true);
+            Gl.Clear(ClearBufferMask.DepthBufferBit);
             if (openGlTail)
                 foreach (var (model, mesh) in _cachedOverlays)
                     mesh.Render(model, view, projection, useSceneLighting: false);
@@ -3956,6 +3968,18 @@ public partial class Viewport : UiPanel
         Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
         if (!float.IsNaN(_pendingPickX))
             ExecutePendingPick(imageMin, imageSize);
+        return direct ? VeldridImGuiRenderer.SceneImage : _colorTex;
+
+        bool HasLegacyOverlay(SceneObject obj)
+        {
+            if (!obj.GetEffectiveVisibility()) return false;
+            if ((_showHiddenObjects || !obj.IsHiddenForRendering()) &&
+                (obj is LightSceneObject or ParticleSpawnerSceneObject { IsRuntimeTransient: false } or FluidSceneObject { Settings.ShowBounds: true } ||
+                obj is BoneSceneObject { IndicatorMesh: not null } bone && ShouldShowBoneIndicator(bone))) return true;
+            foreach (var child in obj.Children)
+                if (HasLegacyOverlay(child)) return true;
+            return false;
+        }
 
         void DrawItems(List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> items,
             bool? translucentOnly)

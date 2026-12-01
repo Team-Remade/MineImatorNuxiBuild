@@ -1082,6 +1082,8 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Veldrid GLSL", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--veldrid-post-graphics", StringComparer.Ordinal))
             tests = [("Veldrid post-process effects match their OpenGL references pixel for pixel", VeldridPostGraphics)];
+        if (args.Contains("--veldrid-presentation-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid texture ownership and native editor presentation", VeldridPresentationGraphics)];
         int miBenchmark = Array.IndexOf(args, "--mi-benchmark-project");
         if (miBenchmark >= 0)
         {

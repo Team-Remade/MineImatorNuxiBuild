@@ -1,0 +1,240 @@
+using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using GlmSharp;
+using Hexa.NET.ImGui;
+using MineImatorSimplyRemade.core.graphics;
+using MineImatorSimplyRemade.core.mdl;
+using MineImatorSimplyRemade.core.mdl.mineImator;
+using MineImatorSimplyRemade.core.window;
+using MineImatorSimplyRemadeNuxi.core.objs;
+using PanelViewport = MineImatorSimplyRemade.core.ui.Panels.Viewport;
+using Silk.NET.GLFW;
+using Veldrid;
+using GL = Silk.NET.OpenGL.GL;
+using GLEnum = Silk.NET.OpenGL.GLEnum;
+
+internal static partial class Program
+{
+    private sealed class PresentationWindow(Glfw glfw) : Window(240, 140, "Native presentation regression", glfw, visible: false)
+    {
+        internal Action? DrawFrame;
+        protected override void RenderUi() => DrawFrame!();
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static unsafe void KeepTestWindowHidden(ImGuiViewport* viewport) { }
+
+    private static unsafe void VeldridPresentationGraphics(Fixture fixture)
+    {
+        using var glfw = Glfw.GetApi();
+        Check(glfw.Init(), "GLFW initialization");
+        int ran = 0;
+        try
+        {
+            glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
+            glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
+            glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
+            using var window = new PresentationWindow(glfw);
+            Check(window.WindowHandle != null, "GL compatibility window");
+            glfw.MakeContextCurrent(window.WindowHandle);
+            using var gl = GL.GetApi(glfw.GetProcAddress);
+            window.SetGL(gl);
+            foreach (var backend in new[] { GraphicsBackend.Direct3D11, GraphicsBackend.Vulkan })
+            {
+                if (!GraphicsDevice.IsBackendSupported(backend)) continue;
+                glfw.SetWindowSize(window.WindowHandle, 240, 140);
+                window.EnableVeldridPresentation(backend);
+                Check(window.WindowHandle != window.GlContextHandle && glfw.GetCurrentContext() == window.GlContextHandle,
+                    "The visible window is separate from the retained GL context");
+                window.SetupImgui(null);
+                var io = ImGui.GetIO();
+                io.LogFilename = null;
+                var platform = ImGui.GetPlatformIO();
+                platform.PlatformShowWindow = (void*)(delegate* unmanaged[Cdecl]<ImGuiViewport*, void>)&KeepTestWindowHidden;
+                var device = VeldridContext.GraphicsDevice!;
+                var scene = VeldridContext.SceneRenderer!;
+                var presenter = VeldridContext.Presenter!;
+                byte[] colors = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
+                string path = fixture.NewPath(".png");
+                PanelViewport.WritePng(path, colors, 2, 2, bottomUp: false, rgba: true);
+                MineImatorLoader.Instance.Initialize(gl);
+                uint asset = MineImatorLoader.Instance.LoadTextureFromFile(path);
+                Check(asset != 0, "Production loader created the scene asset");
+                using var quad = new Mesh(gl) { TextureId = asset, DoubleSided = true, Unlit = true };
+                quad.Vertices.AddRange([new(-1,-1,0), new(1,-1,0), new(1,1,0), new(-1,1,0)]);
+                quad.Normals.AddRange(Enumerable.Repeat(vec3.UnitZ, 4));
+                quad.TexCoords.AddRange([new(0,0), new(1,0), new(1,1), new(0,1)]);
+                quad.Indices = [0,1,2,0,2,3];
+                var viewport = new PanelViewport { Gl = gl, OverlaysEnabled = false };
+                viewport.InitFramebuffer(32, 32);
+                var obj = new SceneObject { PivotOffset = vec3.Zero };
+                obj.Visuals.Add(quad);
+                viewport.SceneObjects.Add(obj);
+                var camera = new MineImatorSimplyRemade.core.Camera { Pitch = 0, Yaw = 0, Distance = 1, FovY = MathF.PI / 2 };
+                uint legacy = gl.GenTexture();
+                gl.BindTexture(GLEnum.Texture2D, legacy);
+                byte[] legacyPixel = [0, 255, 255, 255];
+                void UpdateLegacy()
+                {
+                    gl.BindTexture(GLEnum.Texture2D, legacy);
+                    fixed (byte* p = legacyPixel)
+                        gl.TexImage2D(GLEnum.Texture2D, 0, Silk.NET.OpenGL.InternalFormat.Rgba8, 1, 1, 0, GLEnum.Rgba, GLEnum.UnsignedByte, p);
+                }
+                UpdateLegacy();
+                int reads = presenter.LegacyImageReads;
+                bool showLegacy = false, detached = false, injectInvalidId = false;
+                uint transient = 0;
+                ulong lastSceneImage = 0;
+                window.DrawFrame = () =>
+                {
+                    ulong image = viewport.RenderVeldridScene(scene, VeldridContext.PostProcessor!, camera, null, 32, 32,
+                        Vector2.Zero, new Vector2(32), presenter);
+                    lastSceneImage = image;
+                    var vp = ImGui.GetMainViewport();
+                    var origin = vp.Pos;
+                    ImGui.SetNextWindowViewport(vp.ID);
+                    ImGui.SetNextWindowPos(origin);
+                    ImGui.SetNextWindowSize(vp.Size);
+                    ImGui.Begin("Presentation fixture", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoBackground);
+                    var list = ImGui.GetWindowDrawList();
+                    list.PushClipRect(origin, origin + vp.Size, false);
+                    list.AddImage(new ImTextureRef(texId: injectInvalidId ? ulong.MaxValue : image), origin, origin + new Vector2(32),
+                        new Vector2(0, 1), new Vector2(1, 0));
+                    list.PushClipRect(origin + new Vector2(40, 4), origin + new Vector2(56, 20), true);
+                    list.AddImage(new ImTextureRef(texId: (ulong)asset), origin + new Vector2(32,0), origin + new Vector2(64,32));
+                    list.PopClipRect();
+                    list.AddText(origin + new Vector2(4, 36), uint.MaxValue, showLegacy ? "XYZ" : "Atlas");
+                    if (transient != 0)
+                    {
+                        list.AddImage(new ImTextureRef(texId: (ulong)transient), origin, origin + new Vector2(8));
+                        VeldridTextureAssets.Delete(gl, transient);
+                    }
+                    if (showLegacy)
+                        list.AddImage(new ImTextureRef(texId: (ulong)legacy), origin + new Vector2(68,0), origin + new Vector2(92,24));
+                    list.PopClipRect();
+                    ImGui.End();
+                    if (detached)
+                    {
+                        ImGui.SetNextWindowPos(origin + vp.Size + new Vector2(12));
+                        ImGui.SetNextWindowSize(new Vector2(160, 80));
+                        ImGui.Begin("Detached fixture", ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoFocusOnAppearing);
+                        ImGui.TextUnformatted("Detached font and image");
+                        ImGui.Image(new ImTextureRef(texId: image), new Vector2(32));
+                        ImGui.End();
+                    }
+                };
+                byte[] ReadUi()
+                {
+                    var fb = device.MainSwapchain.Framebuffer;
+                    using var target = new VeldridFramebuffer(device, fb.Width, fb.Height, hasDepth: false);
+                    presenter.Draw(ImGui.GetDrawData(), target.Framebuffer, RgbaFloat.Black);
+                    presenter.ReleaseImages();
+                    using var staging = device.ResourceFactory.CreateTexture(TextureDescription.Texture2D(
+                        fb.Width, fb.Height, 1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Staging));
+                    using var commands = device.ResourceFactory.CreateCommandList();
+                    commands.Begin();
+                    commands.CopyTexture(target.ColorTexture, staging);
+                    commands.End();
+                    device.SubmitCommands(commands);
+                    device.WaitForIdle();
+                    var mapped = device.Map(staging, MapMode.Read);
+                    var pixels = new byte[fb.Width * fb.Height * 4];
+                    try
+                    {
+                        for (int y = 0; y < fb.Height; y++)
+                            Marshal.Copy(mapped.Data + (int)(y * mapped.RowPitch), pixels, y * (int)fb.Width * 4, (int)fb.Width * 4);
+                    }
+                    finally { device.Unmap(staging); }
+                    return pixels;
+                }
+                void Pixel(byte[] image, int x, int y, byte r, byte g, byte b)
+                {
+                    int at = (y * (int)device.MainSwapchain.Framebuffer.Width + x) * 4;
+                    Check(image[at] == r && image[at+1] == g && image[at+2] == b,
+                        $"{backend} pixel ({x},{y}): expected {r},{g},{b}, got {image[at]},{image[at+1]},{image[at+2]}");
+                }
+                try
+                {
+                    glfw.PollEvents();
+                    window.Render();
+                    var first = ReadUi();
+                    Equal(VeldridImGuiRenderer.SceneImage, lastSceneImage, "Viewport queued a native texture, not a GL name");
+                    Pixel(first, 8, 8, 0, 0, 255);
+                    Pixel(first, 24, 24, 0, 255, 0);
+                    Pixel(first, 41, 5, 255, 0, 0);
+                    Pixel(first, 38, 5, 0, 0, 0);
+                    Check(first.Where((_, i) => i / 4 / device.MainSwapchain.Framebuffer.Width >= 36 && i % 4 == 0).Any(value => value > 128), "Font atlas glyphs reach the UI");
+                    Equal(0, scene.SceneReadbacks, "Native presentation does not stage/map the scene");
+                    Equal(0, scene.LegacyTextureImports, "Material pixels never imported from GL");
+                    Equal(reads, presenter.LegacyImageReads, "No GL UI reads for native scene, atlas or owned assets");
+                    PanelViewport.WritePng(path, [255,0,255,255], 1, 1, bottomUp: false, rgba: true);
+                    Equal(asset, MineImatorLoader.Instance.LoadTextureFromFile(path, reload: true), "Reload preserved the GL alias");
+                    glfw.SetWindowSize(window.WindowHandle, 283, 157);
+                    glfw.PollEvents();
+                    showLegacy = true;
+                    window.Render();
+                    Equal((uint)283, device.MainSwapchain.Framebuffer.Width, "Native swapchain resized");
+                    var updated = ReadUi();
+                    Pixel(updated, 8, 8, 255, 0, 255);
+                    Pixel(updated, 41, 5, 255, 0, 255);
+                    Pixel(updated, 75, 12, 0, 255, 255);
+                    legacyPixel[2] = 0;
+                    UpdateLegacy();
+                    window.Render();
+                    Pixel(ReadUi(), 75, 12, 0, 255, 0);
+                    Equal(0, scene.SceneReadbacks, "Legacy UI images do not force a scene readback");
+                    Check(presenter.PresentedWindows >= 3, "Native swapchain presented every frame");
+                    transient = gl.GenTexture();
+                    gl.BindTexture(GLEnum.Texture2D, transient);
+                    VeldridTextureAssets.Upload(gl, transient, [240, 40, 20, 255], 1, 1);
+                    window.Render();
+                    Check(!gl.IsTexture(transient) && VeldridContext.Presenter != null, "Queued UI deletion survived the draw and released its GL name");
+                    transient = 0;
+                    detached = true;
+                    window.Render();
+                    int before = presenter.PresentedWindows;
+                    window.Render();
+                    Check(platform.Viewports.Size > 1 && presenter.PresentedWindows >= before + 2, "Detached panel presented on its own swapchain");
+                    detached = false;
+                    for (int i = 0; i < 4; i++) window.Render();
+                    Equal(1, platform.Viewports.Size, "Detached swapchain window was closed");
+                    string thumb = fixture.NewPath(".png");
+                    Check(viewport.SaveThumbnail(thumb, 8, 8), "On-demand thumbnail from native scene");
+                    using (var stream = File.OpenRead(thumb))
+                    {
+                        var png = StbImageSharp.ImageResult.FromStream(stream, StbImageSharp.ColorComponents.RedGreenBlue);
+                        Check(png.Data[0] == 255 && png.Data[1] == 0 && png.Data[2] == 255, "Thumbnail captures the latest frame");
+                    }
+                    Equal(1, scene.SceneReadbacks, "Only the explicit thumbnail requested a readback");
+                    var light = new MineImatorSimplyRemadeNuxi.core.objs.sceneObjects.LightSceneObject();
+                    viewport.SceneObjects.Add(light);
+                    viewport.OverlaysEnabled = true;
+                    window.Render();
+                    Check(lastSceneImage <= uint.MaxValue && scene.SceneReadbacks == 2, "A legacy light overlay uses the compatibility image");
+                    viewport.SceneObjects.Remove(light);
+                    window.Render();
+                    Equal(VeldridImGuiRenderer.SceneImage, lastSceneImage, "Removing the overlay restores direct presentation");
+                    injectInvalidId = true;
+                    window.Render();
+                    Check(VeldridContext.GraphicsDevice == null && window.WindowHandle == window.GlContextHandle,
+                        "A presentation failure restores the original window and GL backend");
+                    window.DrawFrame = () => ImGui.TextUnformatted("OpenGL after native fallback");
+                    window.Render();
+                    Console.WriteLine($"  {backend}: native main/detached swaps, resize, assets and font pixels, no scene readbacks before capture; restored OpenGL");
+                }
+                finally
+                {
+                    viewport.DisposeFramebufferResources();
+                    VeldridTextureAssets.Delete(gl, asset);
+                    gl.DeleteTexture(legacy);
+                    MineImatorLoader.Instance.Initialize(null!);
+                    window.ShutdownImgui();
+                }
+                ran++;
+            }
+        }
+        finally { glfw.Terminate(); }
+        Check(ran > 0, "A Vulkan or D3D11 presentation backend is required");
+    }
+}

@@ -159,6 +159,7 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --instancing-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-glsl
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-post-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-presentation-graphics
 ```
 
 Coverage and prerequisites:
@@ -275,6 +276,12 @@ Coverage and prerequisites:
   that created them. The scene-pass cases compare the live Veldrid viewport with a rendered
   OpenGL camera preview: shadow maps and caster toggles, AO/exclusions, depth and normal
   outlines, reduced-resolution multi-bounce GI, and unclipped HDR highlights.
+- `--veldrid-presentation-graphics`: desktop GLFW/OpenGL plus D3D11 or Vulkan. Presents
+  real main and detached swapchains and checks the same UI draw data on a readable
+  target (swapchain images are not portably readable). Covers clipped images, font
+  pixels, native scene orientation, same-handle asset reload/resize, dynamic GL images,
+  explicit thumbnail capture, overlay routing and runtime recovery. A deliberate bad
+  native image ID logs a presentation failure before the OpenGL recovery assertion.
 - `--block-rotation-graphics`: OpenGL 3.3; button mounting/facing (including legacy
   stone and wooden buttons), trapdoors, both door halves, multipart rotations,
   legacy and modern wood/nether fences, gate alignment, pane connections and
@@ -872,9 +879,11 @@ renderer. Veldrid renders the main viewport (sky, background image, geometry,
 lighting, fog and the camera effects listed below) into an offscreen target and
 submits real GPU draw commands. Static, non-deforming mesh buffers persist across
 frames and are invalidated by `Mesh.GeometryVersion`; dynamic geometry stays
-frame-scoped. The finished image is read back and uploaded into the existing
-OpenGL UI. The window, texture and mesh uploads, editor overlays, camera previews,
-exports and picking still use OpenGL.
+frame-scoped. The editor draws ImGui and presents on the selected device. Its visible
+GLFW window has **no client API**; a separate hidden GL window owns the compatibility
+context. Use `WindowHandle` for input, placement, docking and title changes;
+`GlContextHandle` for current-context calls and camera-window resource sharing.
+The startup splash and separate camera window still use their OpenGL ImGui backends.
 
 What the Veldrid viewport covers:
 
@@ -895,7 +904,7 @@ What the Veldrid viewport covers:
   OpenGL order): transparent-background alpha resolve, colour management, colour correction
   with the camera material, vignette, chromatic aberration, distort, heat distort, FXAA, film
   grain, pixelate, Glow, Outline, Bloom, Depth of Field, Lens Dirt, watermark and cinematic bars.
-  Enabling colour management uses a half-float scene and readback so highlights reach the
+  Enabling colour management uses a half-float scene so highlights reach the
   display transform before clipping. Bloom and Depth of Field
   match their production OpenGL passes within two channel levels on the graphics regression;
   watermark texture pixels match within one level.
@@ -934,12 +943,26 @@ How the port works:
 - `VeldridFullscreenPass` runs one adapted shader over a target (`Set("uSize", 4f)`,
   `SetTexture("uScene", view, sampler)`), from a vertex-less triangle or from the shared backdrop
   quad. `VeldridPostProcessor` owns the passes, samplers and the ping-pong target and runs an
-  ordered `IVeldridPostEffect` list; `VeldridSceneRenderer.EndFrame(texture, processor, effects)`
-  runs it before the readback.
-- `VeldridSceneRenderer.ImportPersistentTexture` keeps static OpenGL textures (sky, background)
-  across frames, keyed by texture id and a revision that `Viewport` bumps whenever it replaces
-  them (`_skyTextureRevision`, `_backgroundTextureRevision`). Mesh textures are still copied from
-  OpenGL every frame; moving texture ownership to Veldrid is a prerequisite for removing OpenGL.
+  ordered `IVeldridPostEffect` list. `EndFrameNative` returns a borrowed final view (including
+  ping-pong results and native mesh overlays) valid until the next `BeginFrame`. Scene
+  and UI commands use the same device queue; wait for the scene fence before reusing its
+  resources, not for a CPU copy. Staging is allocated only for explicit captures and the
+  GL composition path (`EndFrame`). Keep the main viewport's flipped image UVs.
+- Pass decoded material/UI pixels through `VeldridTextureAssets.Upload` after binding the
+  compatibility GL name. The active device takes a pixel snapshot, uploads it on first
+  use, drops the CPU snapshot, and owns the texture/view until replacement or deletion.
+  Publish in-place changes (including leaf alpha and file reloads) too. `Delete` defers
+  name recycling until queued UI draws finish; use it for the matching owner cleanup.
+  OpenGL-only runs create no native snapshots. Unregistered GL render targets, camera
+  feeds and plug-in textures are not immutable assets: bridge their current contents
+  for the frame. Never persist one of those copies by GL name alone.
+- `VeldridImGuiRenderer` handles draw-list offsets, clipping, DPI, atlas create/update/
+  destroy and the swapchains of detached editor panels. ImGui IDs above the GL `uint`
+  range identify native views; no framebuffer readback is needed to show the scene.
+  Active legacy gizmos/selection outlines and the GL watermark tail still require
+  composition over a GL scene copy. Saving a thumbnail explicitly captures the latest
+  native frame. A scene failure leaves native UI presentation alive; a presentation
+  failure restores the original GL window/ImGui backend and logs the exception.
 - Direct3D cannot compile implicit-derivative lookups (`texture()`) inside divergent loops, so
   `sky.frag` and the directional/point shadow lookups in `simple.frag` use `textureLod(..., 0.0)`
   for their mipmap-less textures. Use explicit levels for lookups inside loops in any shader
@@ -953,15 +976,11 @@ pass's settings, skip rules and uniforms; add a case to `VeldridEffectParity`
 `Viewport.BuildVeldridEffects` (or remove its type from `GetVeldridFallbackReason`); and list new
 shaders in `VeldridFullscreenShaders` so the CPU compile check covers them.
 
-The next steps toward removing OpenGL are backend-owned material textures and render
-destinations instead of GL texture IDs. These are prerequisites for moving camera feeds,
-previews and exports without another readback bridge. Shader-graph materials, screen-space
-optics, fog volumes, NuxT compute, picking, gizmos and the editor window also remain.
-
-The bridge incurs GPU synchronization and CPU-transfer overhead and is not a performance
-upgrade. The viewport labels the experimental backend, and initialization or rendering failures
-are logged before falling back to OpenGL. Verify the active backend and logs when testing; a
-successful launch alone does not prove the requested backend is working.
+The next steps are moving GL editor overlays, camera feeds/previews and exports to
+native render destinations, then retiring compatibility texture aliases. Shader graphs,
+screen-space optics, fog volumes, NuxT, picking and the GLFW platform backend remain.
+Native presentation is not a claim that the whole editor is GL-free or faster: GL-only
+images still incur transfers. Verify the active backend and transfer counts when testing.
 `VeldridPostProcessPipeline`, `VeldridShadowPass` and the other unused scaffolding in
 `src/core/graphics` predate this port and are not wired in.
 

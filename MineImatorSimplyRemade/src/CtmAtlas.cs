@@ -205,15 +205,7 @@ public static class CtmAtlas
             uint texId = existing == 0 ? _gl.GenTexture() : existing;
             _gl.BindTexture(GLEnum.Texture2D, texId);
 
-            unsafe
-            {
-                fixed (byte* ptr = img.Data)
-                {
-                    _gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba,
-                                   (uint)img.Width, (uint)img.Height, 0,
-                                   PixelFormat.Rgba, GLEnum.UnsignedByte, ptr);
-                }
-            }
+            core.graphics.VeldridTextureAssets.Upload(_gl, texId, img.Data, (uint)img.Width, (uint)img.Height);
 
             _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Nearest);
             _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)TextureMagFilter.Nearest);

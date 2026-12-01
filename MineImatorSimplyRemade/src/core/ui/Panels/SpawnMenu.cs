@@ -1542,8 +1542,8 @@ public partial class SpawnMenu : UiPanel
                     if (result.IsOk && !string.IsNullOrWhiteSpace(result.Path) && File.Exists(result.Path))
                     {
                         // Clean up old texture
-                        if (_selectedPrimitiveTextureId != 0)
-                            Gl?.DeleteTexture(_selectedPrimitiveTextureId);
+                        if (_selectedPrimitiveTextureId != 0 && Gl != null)
+                            graphics.VeldridTextureAssets.Delete(Gl, _selectedPrimitiveTextureId);
 
                         // Load new texture
                         _selectedPrimitiveTexturePath = result.Path;
@@ -1564,8 +1564,8 @@ public partial class SpawnMenu : UiPanel
 
                 if (ImGui.Button(Localization.Label("text.common.clear", "Clear"), new Vector2(-1, 0)))
                 {
-                    if (_selectedPrimitiveTextureId != 0)
-                        Gl?.DeleteTexture(_selectedPrimitiveTextureId);
+                    if (_selectedPrimitiveTextureId != 0 && Gl != null)
+                        graphics.VeldridTextureAssets.Delete(Gl, _selectedPrimitiveTextureId);
                     _selectedPrimitiveTextureId = 0;
                     _selectedPrimitiveTexturePath = "";
                     _selectedVariantIndex = 0;
@@ -2687,7 +2687,7 @@ public partial class SpawnMenu : UiPanel
             // Reset texture if switching away from textured primitive
             if (_selectedPrimitiveTextureId != 0)
             {
-                Gl?.DeleteTexture(_selectedPrimitiveTextureId);
+                if (Gl != null) graphics.VeldridTextureAssets.Delete(Gl, _selectedPrimitiveTextureId);
                 _selectedPrimitiveTextureId = 0;
             }
             _selectedPrimitiveTexturePath = "";
@@ -2699,7 +2699,7 @@ public partial class SpawnMenu : UiPanel
             // Clean up texture if switching to non-textured primitive
             if (_selectedPrimitiveTextureId != 0)
             {
-                Gl?.DeleteTexture(_selectedPrimitiveTextureId);
+                if (Gl != null) graphics.VeldridTextureAssets.Delete(Gl, _selectedPrimitiveTextureId);
                 _selectedPrimitiveTextureId = 0;
             }
             _selectedPrimitiveTexturePath = "";
@@ -6225,10 +6225,7 @@ public partial class SpawnMenu : UiPanel
             uint tex = Gl.GenTexture();
             Gl.BindTexture(GLEnum.Texture2D, tex);
 
-            fixed (byte* p = img.Data)
-                Gl.TexImage2D(GLEnum.Texture2D, 0, (int)GLEnum.Rgba,
-                    (uint)img.Width, (uint)img.Height,
-                    0, GLEnum.Rgba, GLEnum.UnsignedByte, p);
+            graphics.VeldridTextureAssets.Upload(Gl, tex, img.Data, (uint)img.Width, (uint)img.Height, linear: true);
 
             // Use linear filtering for better image quality
             Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Linear);

@@ -722,9 +722,7 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
             }
             gl.GenTextures(1, out _playerHeadTexture);
             gl.BindTexture(GLEnum.Texture2D, _playerHeadTexture);
-            fixed (byte* data = pixels)
-                gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, (uint)pixelsPerSide, (uint)pixelsPerSide, 0,
-                    GLEnum.Rgba, GLEnum.UnsignedByte, data);
+            graphics.VeldridTextureAssets.Upload(gl, _playerHeadTexture, pixels, (uint)pixelsPerSide, (uint)pixelsPerSide);
             gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
             gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
             gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)GLEnum.ClampToEdge);
@@ -1624,7 +1622,7 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
         _specialBlocks = null;
         ClearPreview();
         _renderer.Dispose();
-        if (_playerHeadTexture != 0) gl.DeleteTexture(_playerHeadTexture);
+        if (_playerHeadTexture != 0) graphics.VeldridTextureAssets.Delete(gl, _playerHeadTexture);
         _playerHeadTexture = 0;
         _playerHeadTextureLoaded = false;
     }

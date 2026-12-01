@@ -1278,12 +1278,7 @@ public class MineImatorLoader
 
         uint tex = _gl.GenTexture();
         _gl.BindTexture(GLEnum.Texture2D, tex);
-        unsafe
-        {
-            fixed (byte* p = rgbaPixels)
-                _gl.TexImage2D(GLEnum.Texture2D, 0, (int)GLEnum.Rgba, (uint)width, (uint)height,
-                    0, GLEnum.Rgba, GLEnum.UnsignedByte, p);
-        }
+        graphics.VeldridTextureAssets.Upload(_gl, tex, rgbaPixels, (uint)width, (uint)height);
 
         _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
         _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
@@ -1996,12 +1991,7 @@ public class MineImatorLoader
 
             uint tex = cached != 0 ? cached : _gl.GenTexture();
             _gl.BindTexture(GLEnum.Texture2D, tex);
-            unsafe
-            {
-                fixed (byte* p = pixels)
-                    _gl.TexImage2D(GLEnum.Texture2D, 0, (int)GLEnum.Rgba, (uint)width, (uint)height,
-                        0, GLEnum.Rgba, GLEnum.UnsignedByte, p);
-            }
+            graphics.VeldridTextureAssets.Upload(_gl, tex, pixels, (uint)width, (uint)height, linear: flipVertically);
 
             _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)(flipVertically ? GLEnum.Linear : GLEnum.Nearest));
             _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)(flipVertically ? GLEnum.Linear : GLEnum.Nearest));

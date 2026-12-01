@@ -136,7 +136,7 @@ public static class main
             {
                 try
                 {
-                    VeldridContext.CreateSceneRenderer(_gl, renderer == "vulkan"
+                    MainWindow.EnableVeldridPresentation(renderer == "vulkan"
                         ? Veldrid.GraphicsBackend.Vulkan
                         : Veldrid.GraphicsBackend.Direct3D11);
                 }
@@ -179,7 +179,7 @@ public static class main
             Glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
             Glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
 
-            CameraWindow = new CameraWindow(Glfw, _gl, MainWindow.WindowHandle);
+            CameraWindow = new CameraWindow(Glfw, _gl, MainWindow);
             CameraWindow.RenderingDebugRequested = MainWindow.ToggleRenderingDebug;
             CameraWindow.MetricsOverlay = MainWindow.MetricsOverlay;
             CameraWindow.SetClearColor(new vec4(0.1f, 0.1f, 0.1f, 1f));
@@ -190,7 +190,7 @@ public static class main
             // load/save for the same reason as the startup window above.
             CameraWindow.SetupImgui(null);
             // Restore main window context after camera window setup.
-            Glfw.MakeContextCurrent(MainWindow.WindowHandle);
+            Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
 
             // CameraWindow.SetupImgui() gave it its own independent ImGui context/style,
             // which otherwise stays on ImGui's default blue theme forever. Apply the
@@ -225,7 +225,7 @@ public static class main
 
                     Glfw.MakeContextCurrent(CameraWindow.WindowHandle);
                     CameraWindow.Show();
-                    Glfw.MakeContextCurrent(MainWindow.WindowHandle);
+                    Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
                 }
 
                 // Pop button → show the window and mark undocked.
@@ -235,7 +235,7 @@ public static class main
                 {
                     Glfw.MakeContextCurrent(CameraWindow.WindowHandle);
                     CameraWindow.Hide();
-                    Glfw.MakeContextCurrent(MainWindow.WindowHandle);
+                    Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
                 };
 
                 // Restore undocked preview window between launches.
@@ -270,7 +270,7 @@ public static class main
 
                         using (profiler.Measure(ProfileStage.MainWindow))
                         {
-                            Glfw.MakeContextCurrent(MainWindow.WindowHandle);
+                            Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
                             MainWindow.Render();
                         }
 
@@ -286,7 +286,7 @@ public static class main
                             using (profiler.Measure(ProfileStage.PreviewWindow))
                             {
                                 CameraWindow.Render();
-                                Glfw.MakeContextCurrent(MainWindow.WindowHandle);
+                                Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
                             }
                         }
                         using (profiler.Measure(ProfileStage.BackendEnd))
@@ -319,12 +319,15 @@ public static class main
             MainWindow.ShutdownWorldImporter();
             MainWindow.ShutdownViewportFramebuffers();
             MainWindow.ShutdownImgui();
+            Glfw.MakeContextCurrent(CameraWindow.WindowHandle);
             CameraWindow.ShutdownImgui();
 
+            Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
             VeldridContext.Dispose();
 
             _gl.Dispose();
             Glfw.DestroyWindow(CameraWindow.WindowHandle);
+            if (MainWindow.GlContextHandle != MainWindow.WindowHandle) Glfw.DestroyWindow(MainWindow.GlContextHandle);
             Glfw.DestroyWindow(MainWindow.WindowHandle);
             Glfw.Terminate();
 
@@ -339,6 +342,8 @@ public static class main
         }
         finally
         {
+            if (VeldridContext.IsInitialized && MainWindow?.GlContextHandle != null)
+                Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
             VeldridContext.Dispose();
             Logger.Shutdown();
         }
@@ -495,6 +500,6 @@ public static class main
         }
 
         if (MainWindow?.WindowHandle != null)
-            Glfw.MakeContextCurrent(MainWindow.WindowHandle);
+            Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
     }
 }

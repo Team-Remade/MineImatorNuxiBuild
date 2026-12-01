@@ -16,6 +16,8 @@ public static class VeldridContext
     private static bool _hasMainSwapchain;
 
     public static VeldridSceneRenderer? SceneRenderer { get; private set; }
+    internal static VeldridImGuiRenderer? Presenter { get; private set; }
+    private static VeldridTextureAssets? _assets;
     /// <summary>Runs the camera effects natively on <see cref="GraphicsDevice"/> (offscreen scene path only).</summary>
     public static VeldridPostProcessor? PostProcessor { get; private set; }
 
@@ -27,13 +29,11 @@ public static class VeldridContext
 
     public static bool IsInitialized => GraphicsDevice != null;
 
-    public static void CreateSceneRenderer(Silk.NET.OpenGL.GL gl, GraphicsBackend backend)
+    public static void CreateSceneRenderer(Silk.NET.OpenGL.GL gl, GraphicsBackend backend, SwapchainDescription? presentation = null)
     {
         if (IsInitialized)
             throw new InvalidOperationException("A Veldrid device is already initialized.");
 
-        // The editor still owns an OpenGL window. Do not attach a competing
-        // swapchain to it: render the scene offscreen and bridge its output.
         var options = new GraphicsDeviceOptions(
             debug: false,
             swapchainDepthFormat: null,
@@ -46,13 +46,18 @@ public static class VeldridContext
         {
             GraphicsDevice = backend switch
             {
-                GraphicsBackend.Vulkan => Veldrid.GraphicsDevice.CreateVulkan(options),
-                GraphicsBackend.Direct3D11 => Veldrid.GraphicsDevice.CreateD3D11(options),
+                GraphicsBackend.Vulkan => presentation is { } vk ? Veldrid.GraphicsDevice.CreateVulkan(options, vk) :
+                    Veldrid.GraphicsDevice.CreateVulkan(options),
+                GraphicsBackend.Direct3D11 => presentation is { } dx ? Veldrid.GraphicsDevice.CreateD3D11(options, dx) :
+                    Veldrid.GraphicsDevice.CreateD3D11(options),
                 _ => throw new NotSupportedException($"Unsupported scene backend: {backend}")
             };
-            SceneRenderer = new VeldridSceneRenderer(GraphicsDevice, gl);
+            _hasMainSwapchain = presentation.HasValue;
+            _assets = new VeldridTextureAssets(GraphicsDevice, gl);
+            if (_hasMainSwapchain) Presenter = new VeldridImGuiRenderer(GraphicsDevice, gl, _assets);
+            SceneRenderer = new VeldridSceneRenderer(GraphicsDevice, gl, _assets);
             PostProcessor = new VeldridPostProcessor(GraphicsDevice);
-            Console.WriteLine($"[Veldrid] Experimental scene renderer: Backend={GraphicsDevice.BackendType}, DeviceName={GraphicsDevice.DeviceName}. UI, previews and exports remain OpenGL.");
+            Console.WriteLine($"[Veldrid] Scene: {GraphicsDevice.BackendType} ({GraphicsDevice.DeviceName}); presentation: {(Presenter == null ? "OpenGL bridge" : "native ImGui swapchain")}. Camera previews and exports use OpenGL.");
         }
         catch
         {
@@ -141,6 +146,7 @@ public static class VeldridContext
     public static void EndFrame()
     {
         CommandRecorder?.SubmitPending();
+        if (Presenter == null) _assets?.EndUiFrame();
     }
 
     public static unsafe SwapchainSource CreateSwapchainSource(Glfw glfw, WindowHandle* windowHandle)
@@ -175,13 +181,23 @@ public static class VeldridContext
         throw new PlatformNotSupportedException("Unsupported operating system or display server for Veldrid swapchain.");
     }
 
-    public static void Dispose()
+    internal static void DisableSceneRenderer()
     {
         GraphicsDevice?.WaitForIdle();
-        PostProcessor?.Dispose();
-        PostProcessor = null;
+        if (Presenter != null) Presenter.SceneView = null;
         SceneRenderer?.Dispose();
         SceneRenderer = null;
+        PostProcessor?.Dispose();
+        PostProcessor = null;
+    }
+
+    public static void Dispose()
+    {
+        DisableSceneRenderer();
+        Presenter?.Dispose();
+        Presenter = null;
+        _assets?.Dispose();
+        _assets = null;
         CommandRecorder?.Dispose();
         CommandRecorder = null;
         UploadManager?.Dispose();

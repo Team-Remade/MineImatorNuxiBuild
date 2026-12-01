@@ -35,7 +35,11 @@ or, on Windows, `--renderer=d3d11`. The backend label above the viewport shows w
 renderer drew the scene. The **Rendered** view supports shadow maps (including tinted
 shadows), ambient occlusion, indirect lighting, and camera effects including Outline.
 Custom shader graphs and screen-space reflection/refraction still switch the scene to
-OpenGL. The editor window, camera previews, picking and exports still require OpenGL.
+OpenGL. With either Veldrid option, the main editor and detached ImGui panels present
+through native swapchains. Ordinary scene frames stay on the GPU; decoded material
+textures are reused until they change. Selections, light gizmos and other OpenGL
+overlays still need a compatibility copy. The startup splash, separate camera window,
+camera feeds, picking and exports still need OpenGL and GLFW.
 
 Open **Properties > Render Settings > NuxT Path Tracer** to adjust samples per
 pixel, maximum bounces, render scale, exposure, and the deterministic sampling

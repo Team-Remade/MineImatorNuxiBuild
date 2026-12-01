@@ -353,10 +353,7 @@ public static class AssimpModelLoader
     {
         uint tex = gl.GenTexture();
         gl.BindTexture(GLEnum.Texture2D, tex);
-        fixed (byte* p = pixels)
-            gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8,
-                (uint)width, (uint)height, 0,
-                PixelFormat.Rgba, GLEnum.UnsignedByte, p);
+        graphics.VeldridTextureAssets.Upload(gl, tex, pixels, (uint)width, (uint)height, linear: !nearest);
 
         if (nearest)
         {

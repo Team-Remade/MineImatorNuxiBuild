@@ -28,12 +28,12 @@ public class CameraWindow : Window
 
     /// <summary>The main window's GLFW handle, used to restore its GL context
     /// after this window finishes its ImGui frame.</summary>
-    private unsafe WindowHandle* _mainHandle;
+    private readonly MainWindow _main;
 
-    public unsafe CameraWindow(Glfw glfw, GL gl, WindowHandle* shareWith)
-        : base(640, 420, Localization.T("text.common.camera_view"), glfw, gl, shareWith)
+    public unsafe CameraWindow(Glfw glfw, GL gl, MainWindow main)
+        : base(640, 420, Localization.T("text.common.camera_view"), glfw, gl, main.GlContextHandle)
     {
-        _mainHandle = shareWith;
+        _main = main;
     }
 
     public Viewport? Panel
@@ -63,7 +63,7 @@ public class CameraWindow : Window
         }
 
         // ── Step 1: scene render on the main context ──────────────────────────
-        Glfw.MakeContextCurrent(_mainHandle);
+        Glfw.MakeContextCurrent(_main.GlContextHandle);
 
         var spawned   = _panel.GetSpawnedCamerasPublic();
         var (activeCam, sceneObj) = _panel.DrawCameraDropdownInternal(spawned);
@@ -115,6 +115,7 @@ public class CameraWindow : Window
             using var platformScope = FrameProfiler.Shared.Measure(ProfileStage.PlatformWindows);
             ImGui.UpdatePlatformWindows();
             ImGui.RenderPlatformWindowsDefault();
+            Glfw.MakeContextCurrent(WindowHandle);
         }
 
         {
@@ -123,7 +124,7 @@ public class CameraWindow : Window
         }
 
         // ── Step 3: restore main context ──────────────────────────────────────
-        Glfw.MakeContextCurrent(_mainHandle);
+        Glfw.MakeContextCurrent(_main.GlContextHandle);
     }
 
     protected override void RenderUi() { } // unused; overridden by the typed version below
@@ -166,7 +167,7 @@ public class CameraWindow : Window
         {
             _panel.DockToInlineVisible();
             // Reset the camera viewport's GLFW references back to the main window
-            _panel.GlfwWindowPreview = _mainHandle;
+            _panel.GlfwWindowPreview = _main.WindowHandle;
             Hide();
         }
 

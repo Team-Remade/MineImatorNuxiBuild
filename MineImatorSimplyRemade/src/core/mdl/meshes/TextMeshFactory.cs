@@ -72,7 +72,7 @@ public static class TextMeshFactory
             old.Dispose();
             // Only the generated mask is owned here. External and camera-feed
             // textures may be shared and are managed by their respective caches.
-            if (oldMaskTexture != 0) _gl.DeleteTexture(oldMaskTexture);
+            if (oldMaskTexture != 0) graphics.VeldridTextureAssets.Delete(_gl, oldMaskTexture);
         }
         obj.AddMesh(replacement);
         // Rebuilding text replaces its Mesh instance. Reapply the object's
@@ -237,9 +237,7 @@ public static class TextMeshFactory
     {
         uint texture = gl.GenTexture();
         gl.BindTexture(GLEnum.Texture2D, texture);
-        fixed (byte* p = pixels)
-            gl.TexImage2D(GLEnum.Texture2D, 0, (int)GLEnum.Rgba, (uint)width, (uint)height,
-                0, GLEnum.Rgba, GLEnum.UnsignedByte, p);
+        graphics.VeldridTextureAssets.Upload(gl, texture, pixels, (uint)width, (uint)height, linear: true);
         gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Linear);
         gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)TextureMagFilter.Linear);
         gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)TextureWrapMode.ClampToEdge);

@@ -637,7 +637,12 @@ public class MainWindow : Window
         string glVersion = Silk.NET.Core.Native.SilkMarshal.PtrToString((IntPtr)GL.GetString(StringName.Version)) ?? "Unknown";
         var sceneDevice = MineImatorSimplyRemade.core.graphics.VeldridContext.GraphicsDevice;
         string sceneBackend = sceneDevice == null ? "OpenGL" : $"{sceneDevice.BackendType} ({sceneDevice.DeviceName})";
-        return $"Scene backend: {sceneBackend}\nUI / previews / exports: OpenGL\nGPU (OpenGL): {gpu}\nOpenGL: {glVersion}\nWindow framebuffer: {WindowWidth}x{WindowHeight}\n" +
+        string transfers = VeldridContext.Presenter is { } ui
+            ? $"Native UI window presents: {ui.PresentedWindows}; legacy UI image imports: {ui.LegacyImageReads}; " +
+              $"scene readbacks: {VeldridContext.SceneRenderer?.SceneReadbacks}; legacy material imports: {VeldridContext.SceneRenderer?.LegacyTextureImports}\n"
+            : "";
+        return $"Scene backend: {(_mainViewport?.UsesOpenGlScene == true ? "OpenGL" : sceneBackend)}\nUI: {(VeldridContext.Presenter == null ? "OpenGL" : sceneDevice!.BackendType.ToString())}; camera previews / exports: OpenGL\nGPU (OpenGL): {gpu}\nOpenGL: {glVersion}\nWindow framebuffer: {WindowWidth}x{WindowHeight}\n" +
+               transfers +
                $"FPS cap: {_preferencesPanel?.TargetFps ?? 60} (0 = unlimited)\n" +
                $"Main viewport: {_mainViewport?.GetProfilingDescription()}\n" +
                $"Preview: {_cameraViewport?.GetProfilingDescription()}, inline={_cameraViewport?.InlineVisible}, detached={_cameraViewport?.Undocked}\n" +
@@ -672,14 +677,26 @@ public class MainWindow : Window
 
     public unsafe void ShutdownViewportFramebuffers()
     {
-        Glfw.MakeContextCurrent(windowHandle);
+        Glfw.MakeContextCurrent(GlContextHandle);
         _mainViewport?.DisposeFramebufferResources();
         _cameraViewport?.DisposeFramebufferResources();
     }
 
+    protected override unsafe void OnPresentationWindowRestored(WindowHandle* old)
+    {
+        if (_mainViewport != null)
+        {
+            _mainViewport.GlfwWindow = windowHandle;
+            _mainViewport.InvalidateNativeThumbnail();
+        }
+        if (_cameraViewport != null && _cameraViewport.GlfwWindowPreview == old)
+            _cameraViewport.GlfwWindowPreview = windowHandle;
+        UpdateFileDropCallbacks();
+    }
+
     public unsafe void ShutdownWorldImporter()
     {
-        Glfw.MakeContextCurrent(windowHandle);
+        Glfw.MakeContextCurrent(GlContextHandle);
         _worldImporter?.Dispose();
     }
 
@@ -3013,13 +3030,7 @@ public class MainWindow : Window
 
             GL.GenTextures(1, out uint texId);
             GL.BindTexture(GLEnum.Texture2D, texId);
-            unsafe
-            {
-                fixed (byte* p = img.Data)
-                {
-                    GL.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, (uint)img.Width, (uint)img.Height, 0, PixelFormat.Rgba, GLEnum.UnsignedByte, p);
-                }
-            }
+            VeldridTextureAssets.Upload(GL, texId, img.Data, (uint)img.Width, (uint)img.Height, linear: true);
 
             GL.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Linear);
             GL.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)TextureMagFilter.Linear);
@@ -3069,7 +3080,7 @@ public class MainWindow : Window
 
         if (_thumbnailTextures.TryGetValue(thumbnailPath, out uint texId))
         {
-            GL.DeleteTextures(1, in texId);
+            VeldridTextureAssets.Delete(GL, texId);
             _thumbnailTextures.Remove(thumbnailPath);
             _thumbnailDimensions.Remove(thumbnailPath);
         }
