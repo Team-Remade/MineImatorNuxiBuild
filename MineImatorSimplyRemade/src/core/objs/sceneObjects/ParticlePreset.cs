@@ -7,6 +7,12 @@ namespace MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 // Keep the Mine-imator parameter names and random ranges intact in project files.
 public sealed class ParticlePreset
 {
+    internal const string RigidBodyKey = "nuxi_rigid_body";
+    internal const string RestitutionKey = "nuxi_rigid_bounciness";
+    internal const string DestroyOnContactKey = "nuxi_destroy_on_scene_contact";
+    internal const string DeathSpawnerKey = "nuxi_death_spawner";
+    internal const string DeathDurationKey = "nuxi_death_duration";
+
     public JsonObject Document { get; }
     public JsonObject Settings => (JsonObject)Document["particles"]!;
     public JsonObject[] Types { get; }
@@ -26,6 +32,13 @@ public sealed class ParticlePreset
             throw new InvalidDataException("Unknown particle bounding box type.");
         foreach (JsonObject type in Types)
         {
+            _ = Flag(type, RigidBodyKey);
+            _ = Flag(type, DestroyOnContactKey);
+            _ = Text(type, DeathSpawnerKey);
+            if (Number(type, RestitutionKey, 0.35f) is < 0 or > 1)
+                throw new InvalidDataException("Particle rigid body bounciness must be between 0 and 1.");
+            if (Number(type, DeathDurationKey, 1) is < 0.05f or > 10)
+                throw new InvalidDataException("Follow-up emission duration must be between 0.05 and 10 seconds.");
             string source = Text(type, "temp_type", "template");
             if (source == "template")
                 _ = Sprite(Text(type, "sprite_template", "generic"));

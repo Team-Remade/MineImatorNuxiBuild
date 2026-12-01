@@ -1375,6 +1375,8 @@ public static class ProjectSceneSerializer
 
     private static void ClearScene(Viewport viewport)
     {
+        foreach (var spawner in Viewport.EnumerateClothObjects(viewport.SceneObjects).OfType<ParticleSpawnerSceneObject>().ToArray())
+            spawner.ResetRuntime();
         foreach (var mesh in viewport.SceneObjects.ToList().SelectMany(obj => obj.GetMeshInstancesRecursively()))
         {
             mesh.Dispose();
@@ -1537,12 +1539,17 @@ public static class ProjectSceneSerializer
         }
         if (!string.IsNullOrEmpty(obj.PathFollowObjectId) && objectIds.TryGetValue(obj.PathFollowObjectId, out string? pathId))
             obj.PathFollowObjectId = pathId;
-        if (obj is ParticleSpawnerSceneObject particle &&
-            objectIds.TryGetValue(particle.AttractorObjectId, out string? attractorId))
-            particle.AttractorObjectId = attractorId;
-        if (obj is ParticleSpawnerSceneObject regionParticle &&
-            objectIds.TryGetValue(regionParticle.SpawnRegionPathObjectId, out string? regionPathId))
-            regionParticle.SpawnRegionPathObjectId = regionPathId;
+        if (obj is ParticleSpawnerSceneObject particle)
+        {
+            if (objectIds.TryGetValue(particle.AttractorObjectId, out string? attractorId))
+                particle.AttractorObjectId = attractorId;
+            if (objectIds.TryGetValue(particle.SpawnRegionPathObjectId, out string? regionPathId))
+                particle.SpawnRegionPathObjectId = regionPathId;
+            if (particle.Preset?["particles"]?["types"] is System.Text.Json.Nodes.JsonArray types)
+                foreach (var type in types.OfType<System.Text.Json.Nodes.JsonObject>())
+                    if (objectIds.TryGetValue(ParticlePreset.Text(type, ParticlePreset.DeathSpawnerKey), out string? spawnerId))
+                        type[ParticlePreset.DeathSpawnerKey] = spawnerId;
+        }
         if (objectIds.TryGetValue(obj.CameraTextureObjectId, out string? cameraId))
             obj.CameraTextureObjectId = cameraId;
         foreach (var pair in obj.Keyframes)

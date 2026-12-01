@@ -502,6 +502,135 @@ internal static partial class Program
         Check(!JsonNode.DeepEquals(clonedEntry.ParticlePreset, entry.ParticlePreset), "Library clone must own its preset");
     }
 
+    private static vec3[] ParticleTestFloor() =>
+        [new(-10, 0, -10), new(10, 0, -10), new(10, 0, 10), new(-10, 0, -10), new(10, 0, 10), new(-10, 0, 10)];
+
+    private static void ParticleRigidBodyMotion(Fixture f)
+    {
+        ParticlePreset preset = BasicParticlePreset();
+        var block = (JsonObject)preset.Types[0].DeepClone();
+        block["temp_type"] = "templateobj";
+        block["temp"] = "block";
+        block[ParticlePreset.RigidBodyKey] = true;
+        block[ParticlePreset.RestitutionKey] = 0.8f;
+        block["scale"] = 0.2f;
+        block["spd_extend"] = true;
+        block["spd"] = new JsonArray(0, -320, 0);
+        block["rot_spd"] = new JsonArray(30, 30, 30);
+        ((JsonArray)preset.Settings["types"]!).Add(block);
+        preset.Document["templates"] = new JsonArray(new JsonObject
+        {
+            ["id"] = "block", ["type"] = "block", ["block"] = new JsonObject { ["name"] = "stone" }
+        });
+        vec3[] floor = ParticleTestFloor();
+        ClothTriangle[] triangles = [new(floor[0], floor[1], floor[2]), new(floor[3], floor[4], floor[5])];
+        using var sim = new ParticlePresetSimulation(new ParticlePreset(preset.Document), 1, 8)
+        {
+            SceneColliders = () => triangles
+        };
+        vec3 origin = new(0, 2, 0);
+        float minY = origin.y;
+        bool bounced = false;
+        for (int i = 0; i < 30; i++)
+        {
+            sim.Advance(ParticlePresetSimulation.TimeStep, true, origin, mat4.Identity);
+            Near(origin, sim.Particles[0].Position, "Smoke keeps its non-rigid motion");
+            float y = sim.Particles[1].Position.y;
+            minY = Math.Min(minY, y);
+            bounced |= minY < 0.25f && y > minY + 0.2f;
+        }
+        Check(minY >= -0.02f && bounced, $"Fast block falls and rebounds without crossing the floor, min Y = {minY}");
+        Check(sim.Particles[1].RigidRotation is { } pose && MathF.Abs(pose.m01) > 0.001f,
+            "Jolt advances the rigid visual rotation");
+    }
+
+    private static void ParticleImpactFollowUp(Fixture f)
+    {
+        var source = new ParticleSpawnerSceneObject { Name = "Rain", ObjectId = "rain", Emitting = true };
+        var splash = new ParticleSpawnerSceneObject { Name = "Splash template", ObjectId = "splash", Emitting = false };
+        source.SetLocalPosition(new vec3(2, 2, -1));
+        splash.SetLocalPosition(new vec3(20, 10, 20));
+        ParticlePreset targetPreset = BasicParticlePreset();
+        targetPreset.Types[0]["sprite_template"] = "splash";
+        splash.SetPreset(targetPreset.Document);
+        ParticlePreset raindrop = BasicParticlePreset();
+        raindrop.Types[0][ParticlePreset.RigidBodyKey] = true;
+        raindrop.Types[0][ParticlePreset.DestroyOnContactKey] = true;
+        raindrop.Types[0][ParticlePreset.DeathSpawnerKey] = splash.ObjectId;
+        raindrop.Types[0]["scale"] = 0.1f;
+        raindrop.Types[0]["spd_extend"] = true;
+        raindrop.Types[0]["spd"] = new JsonArray(0, -480, 0);
+        source.SetPreset(raindrop.Document);
+        var floor = Node("Floor");
+        floor.PivotOffset = new vec3(0, 0.5f, 0);
+        var mesh = new Mesh(null!);
+        mesh.Vertices.AddRange(ParticleTestFloor());
+        floor.Visuals.Add(mesh);
+        var viewport = new Viewport();
+        viewport.SceneObjects.AddRange([source, splash, floor]);
+        var spawn = new SpawnMenu { Viewport = viewport };
+        try
+        {
+            source.SimulateToTime(1f / 60f, viewport, spawn);
+            SceneObject drop = viewport.SceneObjects.Single(obj => obj.IsRuntimeTransient);
+            source.SimulateToTime(0.25f, viewport, spawn);
+            var impact = viewport.SceneObjects.OfType<ParticleSpriteSceneObject>().SingleOrDefault(obj => obj.IsRuntimeTransient);
+            Check(impact != null && impact.SpriteTemplate == "splash", $"Scene contact spawns the selected splash: {source.RuntimeError}");
+            Check(impact != drop, "The impact removes the drop and creates exactly one follow-up sprite");
+            var contact = impact!.GetWorldPosition();
+            Near(2, contact.x, "Splash contact x");
+            Near(-1, contact.z, "Splash contact z");
+            Check(MathF.Abs(contact.y - 0.5f) < 0.005f, $"Splash starts on the transformed floor: {contact.y}");
+            Equal(0, splash.ActiveParticleCount, "Disabled template does not emit on its own");
+            Near(new vec3(20, 10, 20), splash.GetWorldPosition(), "Follow-up does not move the template");
+
+            source.SimulateToTime(0, viewport, spawn);
+            Check(!viewport.SceneObjects.Any(obj => obj.IsRuntimeTransient), "Rewind removes follow-up roots");
+            source.SimulateToTime(0.25f, viewport, spawn);
+            Near(contact, viewport.SceneObjects.Single(obj => obj.IsRuntimeTransient).GetWorldPosition(),
+                "Rewind reproduces the splash on a static scene");
+
+            var root = Node("Effects");
+            root.AddChild(source);
+            root.AddChild(splash);
+            var (manifest, _) = f.Roundtrip(root);
+            var entry = manifest.Root.Children[0];
+            Check(JsonNode.DeepEquals(source.Preset, entry.ParticlePreset), "Project roundtrip stores physics and follow-up");
+            SceneObject imported = ProjectSceneSerializer.SpawnObjectFromEntry(manifest.Root, viewport, spawn)!;
+            var importedSource = (ParticleSpawnerSceneObject)imported.Children[0];
+            var importedType = importedSource.Preset!["particles"]!["types"]![0]!.AsObject();
+            Equal(imported.Children[1].ObjectId, ParticlePreset.Text(importedType, ParticlePreset.DeathSpawnerKey),
+                "Import redirects follow-up to the imported template");
+        }
+        finally { source.ResetRuntime(); }
+    }
+
+    private static void ParticleLifetimeFollowUp(Fixture f)
+    {
+        ParticlePreset source = BasicParticlePreset();
+        source.Settings["destroy_at_time"] = true;
+        source.Settings["destroy_at_time_seconds"] = 0.1f;
+        source.Types[0][ParticlePreset.DeathSpawnerKey] = "smoke";
+        source.Types[0][ParticlePreset.DeathDurationKey] = 0.25f;
+        ParticlePreset smoke = BasicParticlePreset();
+        smoke.Settings["spawn_constant"] = true;
+        smoke.Settings["spawn_amount"] = 600;
+        using var sim = new ParticlePresetSimulation(source, 1, 8) { ResolveFollowUp = _ => smoke };
+        vec3 origin = new(2, 3, 4);
+        sim.Advance(0.1f, true, origin, mat4.Identity);
+        Equal(0, sim.Particles.Count, "Parent lifetime completes before its follow-up emits");
+        sim.Advance(1, false, origin, mat4.Identity);
+        Equal(2, sim.Particles.Count, "Continuous template emits only for its configured period");
+        Check(sim.Particles.All(p => p.Preset == smoke && p.Position == origin), "Lifetime follow-up uses the death origin");
+
+        using var cycle = new ParticlePresetSimulation(source, 1, 2);
+        int resolutions = 0;
+        cycle.ResolveFollowUp = _ => { resolutions++; return source; };
+        cycle.Advance(1, true, origin, mat4.Identity);
+        Equal(4, resolutions, "Cyclic follow-ups stop at the chain depth limit");
+        Equal(0, cycle.Particles.Count, "No live particles remain after a bounded cycle");
+    }
+
     private static void ParticleTimeline(Fixture f)
     {
         var timeline = new Timeline();

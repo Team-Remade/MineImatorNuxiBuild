@@ -386,12 +386,14 @@ public partial class Viewport
             vertices.ToArray(), triangles.ToArray(), ids.ToArray());
     }
 
-    private List<ClothTriangle> CollectClothColliders(SceneObject[] objects, HashSet<Mesh> clothMeshes)
+    private List<ClothTriangle> CollectClothColliders(IReadOnlyList<SceneObject> objects, HashSet<Mesh> clothMeshes,
+        List<ClothTriangle>? particleSnapshot = null)
     {
         using var profile = FrameProfiler.Shared.Measure(ProfileStage.ClothColliderCollection);
         using var evaluation = SceneObject.BeginRenderEvaluation();
         const int maxTriangles = 200000;
-        var triangles = ReferenceEquals(_clothColliders, _clothColliderBufferA) ? _clothColliderBufferB : _clothColliderBufferA;
+        var triangles = particleSnapshot ??
+            (ReferenceEquals(_clothColliders, _clothColliderBufferA) ? _clothColliderBufferB : _clothColliderBufferA);
         triangles.Clear();
         var modifiers = new ModifierEvaluation(SceneObjects);
         var rootBones = new Dictionary<SceneObject, Dictionary<string, BoneSceneObject>>();
@@ -421,7 +423,7 @@ public partial class Viewport
                             throw new InvalidDataException($"{obj.Name}: nonfinite collision geometry.");
                         triangles.Add(triangle);
                         if (triangles.Count > maxTriangles)
-                            throw new InvalidDataException($"Cloth collision geometry exceeds {maxTriangles} triangles. Hide unused collision objects.");
+                            throw new InvalidDataException($"{(particleSnapshot != null ? "Particle" : "Cloth")} collision geometry exceeds {maxTriangles} triangles. Hide unused collision objects.");
                     }
                 }
             }

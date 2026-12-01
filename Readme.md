@@ -274,6 +274,31 @@ Limits are 12,000 cloth source vertices per scene, 256 groups
 per modifier, and 200,000 visible collider triangles. Invalid setups are reported
 in the modifier panel rather than partially simulated.
 
+## Particle physics and follow-up effects
+
+Open **Properties > Particles > Types** on a preset spawner. Turn on **Rigid
+Body** for the types that should collide with the scene, such as blocks in a
+burst. Leave it off for smoke or other particles that should use their normal
+motion. Rigid particles use the project's gravity and bounce against visible
+scene geometry without pushing it or colliding with each other. Blocks use box
+colliders and sprites use spheres, sized at birth. Scene collisions replace the
+preset's bounding-box collision for that type; they do not require a bake.
+
+Set **Spawn on destroy** to another preset spawner to play its effect at the
+particle's last position. Leave **Emitting** off on the target if it is only a
+template. A burst plays once; a continuous effect emits for the configured
+**Follow-up emission (seconds)**. For rain, enable **Destroy on scene contact**
+on the rigid raindrop type and select a splash spawner. The splash starts at
+the contact point. Lifetime, animation, and fade deaths can also trigger
+follow-ups, but particle-limit eviction and resets do not.
+
+Follow-ups use the target's preset, not its scene transform, path, or attractor.
+They share the original spawner's particle limit and can chain up to four levels.
+Scene collision is limited to 200,000 visible triangles; hide unused geometry
+if the spawner reports that the limit was exceeded.
+Rigid particles use the scene pose evaluated for each update; jumping directly
+to a time does not replay intermediate poses of animated colliders.
+
 ## Rigid body physics
 
 Rigid bodies are simulated with [Jolt Physics](https://github.com/jrouwe/JoltPhysics)

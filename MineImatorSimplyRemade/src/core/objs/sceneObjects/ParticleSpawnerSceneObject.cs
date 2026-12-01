@@ -83,6 +83,8 @@ public class ParticleSpawnerSceneObject : SceneObject
     public bool TopLevelParticles = false;
 
     public int ActiveParticleCount => _presetSimulation?.Particles.Count ?? _particles.Count;
+    internal string? RuntimeError { get; private set; }
+    private IReadOnlyList<ClothTriangle>? _particleColliders;
 
     public vec3 EmissionExtents => _preset == null ? SpawnBoxExtents :
         !ParticlePreset.Flag(_preset.Settings, "spawn_region_use") ? vec3.Zero :
@@ -132,16 +134,20 @@ public class ParticleSpawnerSceneObject : SceneObject
         foreach (SceneObject obj in _presetObjects.Values)
             RemoveRuntimeNode(obj, _runtimeViewport);
         _presetObjects.Clear();
+        _presetSimulation?.Dispose();
         _presetSimulation = null;
+        _particleColliders = null;
+        RuntimeError = null;
     }
 
     public void Step(float deltaTime, Viewport viewport, SpawnMenu spawnMenu)
     {
         ApplyPerformanceLimit();
-        if (deltaTime <= 0f || IsRuntimeTransient)
+        if (deltaTime <= 0f || IsRuntimeTransient || RuntimeError != null)
             return;
 
         _runtimeViewport = viewport;
+        _particleColliders = null;
 
         float dt = MathF.Min(deltaTime, 0.1f);
         StepInternal(dt, viewport, spawnMenu);
@@ -152,10 +158,11 @@ public class ParticleSpawnerSceneObject : SceneObject
     public void SimulateToTime(float timelineSeconds, Viewport viewport, SpawnMenu spawnMenu)
     {
         ApplyPerformanceLimit();
-        if (IsRuntimeTransient)
+        if (IsRuntimeTransient || RuntimeError != null)
             return;
 
         _runtimeViewport = viewport;
+        _particleColliders = null;
 
         float target = Math.Max(0f, timelineSeconds);
         if (target + 0.0001f < _simulatedTimeSeconds)
@@ -268,8 +275,13 @@ public class ParticleSpawnerSceneObject : SceneObject
 
     private void AdvancePreset(float dt, Viewport viewport)
     {
-        if (Freeze) return;
-        _presetSimulation ??= new ParticlePresetSimulation(_preset!, Seed, _maxParticles);
+        if (Freeze || RuntimeError != null) return;
+        _presetSimulation ??= new ParticlePresetSimulation(_preset!, Seed, _maxParticles)
+        {
+            ResolveFollowUp = ResolveFollowUp,
+            SceneColliders = GetParticleColliders
+        };
+        _presetSimulation.Gravity = ProjectManager.Instance.Manifest.Settings.RigidBodyWorld.Gravity;
         SceneObject? attractor = FindSceneObject(viewport.SceneObjects, AttractorObjectId);
         _presetSimulation.AttractorPosition = attractor?.GetWorldPosition();
         _presetSimulation.AttractorForce = AttractorForce;
@@ -283,8 +295,23 @@ public class ParticleSpawnerSceneObject : SceneObject
         mat4 rotation = world * mat4.Scale(new vec3(1f / Math.Max(scale.x, 1e-6f),
             1f / Math.Max(scale.y, 1e-6f), 1f / Math.Max(scale.z, 1e-6f)));
         rotation.m30 = rotation.m31 = rotation.m32 = 0;
-        _presetSimulation.Advance(dt, Emitting, GetWorldPosition(), rotation);
+        try
+        {
+            _presetSimulation.Advance(dt, Emitting, GetWorldPosition(), rotation);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
+        {
+            ResetRuntime();
+            RuntimeError = ex.Message;
+            Console.Error.WriteLine($"Particle simulation '{Name}' stopped: {ex.Message}");
+        }
     }
+
+    private ParticlePreset? ResolveFollowUp(string id) =>
+        (FindSceneObject(_runtimeViewport!.SceneObjects, id) as ParticleSpawnerSceneObject)?._preset;
+
+    private IReadOnlyList<ClothTriangle> GetParticleColliders() =>
+        _particleColliders ??= _runtimeViewport!.GetParticleColliders();
 
     private void SyncPresetObjects(Viewport viewport, SpawnMenu spawnMenu)
     {
@@ -301,13 +328,14 @@ public class ParticleSpawnerSceneObject : SceneObject
         {
             if (!_presetObjects.TryGetValue(particle, out SceneObject? root))
             {
-                root = spawnMenu.CreatePresetParticle(_preset!, particle.TypeIndex);
+                root = spawnMenu.CreatePresetParticle(particle.Preset, particle.TypeIndex);
                 MarkRuntimeNode(root);
                 viewport.SceneObjects.Add(root);
                 _presetObjects.Add(particle, root);
             }
             root.SetLocalPosition(particle.Position);
-            mat4 rotation = particle.RotationPrefix * ParticlePresetSimulation.DegreesRotation(particle.Rotation);
+            mat4 rotation = particle.RigidRotation ??
+                particle.RotationPrefix * ParticlePresetSimulation.DegreesRotation(particle.Rotation);
             root.SetLocalRotationMatrix(rotation,
                 MineImatorSimplyRemade.core.mdl.mineImator.MineImatorLoader.MatrixToEulerRzRyRx(rotation));
             root.SetLocalScale(new vec3(particle.Scale));
@@ -336,6 +364,7 @@ public class ParticleSpawnerSceneObject : SceneObject
         if (string.IsNullOrEmpty(id)) return null;
         foreach (SceneObject obj in objects)
         {
+            if (obj.IsRuntimeTransient) continue;
             if (obj.ObjectId == id) return obj;
             SceneObject? nested = FindSceneObject(obj.Children, id);
             if (nested != null) return nested;

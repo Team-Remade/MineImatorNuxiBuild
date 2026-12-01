@@ -6617,6 +6617,18 @@ public partial class Viewport : UiPanel
         }
     }
 
+    private IReadOnlyList<ClothTriangle>? _particleColliderSnapshot;
+    private bool _updatingParticleSpawners;
+
+    internal IReadOnlyList<ClothTriangle> GetParticleColliders()
+    {
+        if (_particleColliderSnapshot != null) return _particleColliderSnapshot;
+        var objects = EnumerateClothObjects(SceneObjects).Where(obj => !obj.IsRuntimeTransient).ToArray();
+        var snapshot = CollectClothColliders(objects, [], []);
+        if (_updatingParticleSpawners) _particleColliderSnapshot = snapshot;
+        return snapshot;
+    }
+
     private void UpdateParticleSpawners(IReadOnlyList<SceneObject> objects, float deltaTime, bool timelinePlaying)
     {
         if (SpawnMenu == null)
@@ -6625,6 +6637,7 @@ public partial class Viewport : UiPanel
         SelectionManager? selection = SelectionManager.Instance;
         float timelineSeconds = GetTimelineEffectTimeSeconds();
         _particleSpawnersToUpdate.Clear();
+        _updatingParticleSpawners = true;
         try
         {
             // Discover first: simulation can insert/remove roots and child nodes.
@@ -6644,6 +6657,8 @@ public partial class Viewport : UiPanel
         }
         finally
         {
+            _updatingParticleSpawners = false;
+            _particleColliderSnapshot = null;
             _particleSpawnersToUpdate.Clear();
         }
     }
