@@ -165,7 +165,10 @@ public sealed partial class VeldridSceneRenderer
         pass.Set("uEmissionEnergy", mesh.EmissionEnergy);
         pass.Set("uEmissionIndirectOnly", mesh.EmissionIndirectOnly);
         pass.Set("uMetallic", mesh.Metallic);
-        pass.Set("uRoughness", mesh.Roughness);
+        pass.Set("uRoughness", mesh.UsesDefaultWaterMaterial ? Mesh.WaterSurface.Roughness : mesh.Roughness);
+        pass.Set("uDefaultWaterMaterial", mesh.UsesDefaultWaterMaterial);
+        if (mesh.UsesDefaultWaterMaterial)
+            pass.Set("uWaterWaves", Mesh.WaterSurface.Waves(Mesh.EffectTime));
         pass.Set("uPbrEnabled", mesh.PbrEnabled);
         pass.Set("uNormalStrength", mesh.NormalStrength);
         pass.Set("uOcclusionStrength", mesh.OcclusionStrength);

@@ -1,4 +1,5 @@
 #version 430 core
+#include "water_waves.glsl"
 
 #ifndef NUXT_SURFACE_GRAPHS
 #define NUXT_SURFACE_GRAPHS 1
@@ -117,7 +118,7 @@ uniform float uVolumeStepSize;
 const float Pi = 3.14159265358979323846;
 const float RayEpsilon = 0.0005;
 // Texels per material: 11 surface texels, then graph info, bounds min and frame, bounds size, path rows.
-const int MaterialStride = 15;
+const int MaterialStride = 17;
 
 uint RandomState;
 
@@ -445,7 +446,8 @@ vec4 SampleAlbedo(Triangle triangle, vec2 uv)
         if (any(notEqual(triangle.SubtractHsv.xyz, vec3(0.0))))
             color = HsvToRgb(RgbToHsv(max(color, vec3(0.0))) - triangle.SubtractHsv.xyz);
     }
-    float alpha = triangle.Albedo.a * texel.a * SampleTexture(transformedUv, triangle.AlphaTexture).a;
+    float textureAlpha = triangle.Material.w > 1.5 && triangle.Flags.x <= 0.5 && texel.a > 0.0 ? 1.0 : texel.a;
+    float alpha = triangle.Albedo.a * textureAlpha * SampleTexture(transformedUv, triangle.AlphaTexture).a;
     return vec4(color, clamp(alpha, 0.0, 1.0));
 }
 
@@ -609,6 +611,7 @@ bool SurfaceBlocksLight(Triangle triangle, int instanceIndex, vec3 barycentric)
         surface.a *= evaluated.alpha * (1.0 - evaluated.transmission * (1.0 - evaluated.metallic));
     }
 #endif
+    if (triangle.Material.w > 1.5 && triangle.Flags.x <= 0.5) surface.a *= 1.0 - triangle.AddRgb.w;
     bool clipped = triangle.Flags.x > 0.5 && surface.a < triangle.Material.z;
     bool transparent = triangle.Flags.x > 0.5 ? clipped : surface.a <= 0.0 ||
         surface.a < 1.0 && RandomFloat() > surface.a;
@@ -1153,6 +1156,14 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
 
         normal = shadingNormal;
         vec3 position = origin + direction * distance;
+        bool water = triangle.Material.w > 0.5;
+        bool rtxWater = triangle.Material.w > 1.5;
+        if (water && triangle.Flags.y <= 0.5) {
+            vec4 waterWaves = texelFetch(uMaterials, TexelCoordinate(triangle.MaterialIndex * MaterialStride + 15, uMaterialsWidth), 0);
+            vec3 waveNormal = waterWaveNormal(backfacing ? -normal : normal, position, waterWaves);
+            if (backfacing) waveNormal = -waveNormal;
+            if (dot(direction, waveNormal) < 0.0) normal = waveNormal;
+        }
         float metallic = clamp(triangle.Material.x, 0.0, 1.0);
         float roughness = clamp(triangle.Material.y, 0.0, 1.0);
         float transmission = clamp(triangle.AddRgb.w, 0.0, 1.0) * (1.0 - metallic);
@@ -1176,9 +1187,9 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
         }
 #endif
         float cosine = clamp(dot(-direction, normal), 0.0, 1.0);
-        float f0 = pow((ior - 1.0) / (ior + 1.0), 2.0) * specular * 2.0;
+        float f0 = water ? 0.02 : pow((ior - 1.0) / (ior + 1.0), 2.0) * specular * 2.0;
         float fresnel = f0 + (1.0 - f0) * pow(1.0 - cosine, 5.0);
-        float specularReflection = reflection > 0.0 ? mix(fresnel, 1.0, reflection) : 0.0;
+        float specularReflection = water ? fresnel : reflection > 0.0 ? mix(fresnel, 1.0, reflection) : 0.0;
         float reflectionProbability = clamp(metallic + (1.0 - metallic) * specularReflection, 0.0, 1.0);
         if (triangle.Flags.y > 0.5)
             return radiance + throughput * (emission + albedo);
@@ -1203,7 +1214,9 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
             if (roughness > 0.001)
                 nextDirection = SafeNormalize(nextDirection + RandomInUnitSphere() * roughness * roughness,
                     refracted ? -normal : normal);
-            throughput *= albedo;
+            if (!rtxWater) throughput *= albedo;
+            else if (refracted)
+                throughput *= texelFetch(uMaterials, TexelCoordinate(triangle.MaterialIndex * MaterialStride + 16, uMaterialsWidth), 0).rgb;
         }
         else if (RandomFloat() < reflectionProbability)
         {

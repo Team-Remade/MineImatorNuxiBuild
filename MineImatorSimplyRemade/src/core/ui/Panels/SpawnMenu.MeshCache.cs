@@ -96,7 +96,7 @@ public partial class SpawnMenu
                     AutoEmissionLevel = (byte)Math.Clamp((material.Emission * 15 + 127) / 255, 0, 15),
                     TerrainWindKind = material.Wave == 0 ? 0 :
                         WindSettings.ClassifyTexture(key) is var kind && kind != 0 ? kind :
-                        material.Wave == 2 ? 2 : 1
+                        material.Wave == 2 ? WindSettings.WaterKind : 1
                 };
                 root.AddMesh(mesh);
                 for (int ty = 0; ty < tileY; ty++)

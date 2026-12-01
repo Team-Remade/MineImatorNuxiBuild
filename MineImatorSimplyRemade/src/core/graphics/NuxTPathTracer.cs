@@ -87,8 +87,12 @@ public readonly record struct NuxTMaterial(
     float Ior = 1.45f,
     float Transmission = 0f,
     float Specular = 0.5f,
-    float RefractionDepth = 0.2f)
+    float RefractionDepth = 0.2f,
+    Vector4 WaterWaves = default,
+    Vector3 WaterTransmissionTint = default)
 {
+    internal bool IsRtxWater => WaterWaves.W > 0f && WaterTransmissionTint != Vector3.Zero;
+
     /// <summary>The mesh is a fog volume; only the GPU tracer renders its medium.</summary>
     public bool IsFogVolume => ShaderGraph is { IsVolume: true };
 
@@ -113,8 +117,9 @@ public readonly record struct NuxTMaterial(
             Albedo.Z * SrgbToLinear(texel.Z));
         if (HasColorAdjustments)
             color = ApplyColorAdjustments(color);
+        float textureAlpha = IsRtxWater && !AlphaClip && texel.W > 0f ? 1f : texel.W;
         return new Vector4(color,
-            Math.Clamp(Alpha * texel.W * (AlphaTexture?.Sample(TransformUv(uv)).W ?? 1f), 0f, 1f));
+            Math.Clamp(Alpha * textureAlpha * (AlphaTexture?.Sample(TransformUv(uv)).W ?? 1f), 0f, 1f));
     }
 
     public Vector3 SampleEmission(Vector2 uv)
@@ -725,6 +730,13 @@ public sealed class NuxTScene
             bool backfacing = Vector3.Dot(normal, ray.Direction) > 0f;
             if (backfacing)
                 normal = -normal;
+            bool water = material.WaterWaves.W > 0f;
+            if (water && !material.Unlit)
+            {
+                Vector3 waveNormal = mdl.WaterSurfaceSettings.WaveNormal(backfacing ? -normal : normal, hit.Position, material.WaterWaves);
+                if (backfacing) waveNormal = -waveNormal;
+                if (Vector3.Dot(ray.Direction, waveNormal) < 0f) normal = waveNormal;
+            }
 
             float metallic = Math.Clamp(material.Metallic, 0f, 1f);
             float transmission = Math.Clamp(material.Transmission, 0f, 1f) * (1f - metallic);
@@ -735,9 +747,9 @@ public sealed class NuxTScene
             if (material.Unlit)
                 return radiance + throughput * (emission + albedo);
             float cosine = Math.Clamp(Vector3.Dot(-ray.Direction, normal), 0f, 1f);
-            float f0 = MathF.Pow((ior - 1f) / (ior + 1f), 2f) * Math.Clamp(material.Specular, 0f, 1f) * 2f;
+            float f0 = water ? 0.02f : MathF.Pow((ior - 1f) / (ior + 1f), 2f) * Math.Clamp(material.Specular, 0f, 1f) * 2f;
             float fresnel = f0 + (1f - f0) * MathF.Pow(1f - cosine, 5f);
-            float specularReflection = reflection > 0f ? float.Lerp(fresnel, 1f, reflection) : 0f;
+            float specularReflection = water ? fresnel : reflection > 0f ? float.Lerp(fresnel, 1f, reflection) : 0f;
             float reflectionProbability = Math.Clamp(metallic + (1f - metallic) * specularReflection, 0f, 1f);
             Vector3 diffuse = albedo * (1f - metallic) * (1f - transmission) * (1f - specularReflection);
             radiance += throughput * (emission + diffuse *
@@ -751,17 +763,14 @@ public sealed class NuxTScene
             {
                 float eta = backfacing ? ior : 1f / ior;
                 Vector3 refractedDirection = Refract(ray.Direction, normal, eta);
-                if (refractedDirection.LengthSquared() < 1e-12f || random.NextFloat() < fresnel)
-                    nextDirection = Vector3.Reflect(ray.Direction, normal);
-                else
-                {
-                    nextDirection = refractedDirection;
-                }
+                bool refracted = refractedDirection.LengthSquared() >= 1e-12f && random.NextFloat() >= fresnel;
+                nextDirection = refracted ? refractedDirection : Vector3.Reflect(ray.Direction, normal);
                 if (material.Roughness > 0.001f)
                     nextDirection = Vector3.Normalize(nextDirection + RandomInUnitSphere(ref random) * material.Roughness * material.Roughness);
-                throughput *= albedo;
+                if (!material.IsRtxWater) throughput *= albedo;
+                else if (refracted) throughput *= material.WaterTransmissionTint;
             }
-            else if (branch < transmission + reflectionProbability)
+            else if (branch < transmission + reflectionProbability * (material.IsRtxWater ? 1f - transmission : 1f))
             {
                 nextDirection = Vector3.Reflect(ray.Direction, normal);
                 if (material.Roughness > 0.001f)
@@ -851,6 +860,7 @@ public sealed class NuxTScene
                          hit.Triangle.UvB * hit.Barycentric.Y +
                          hit.Triangle.UvC * hit.Barycentric.Z;
             float alpha = material.SampleAlbedo(uv).W;
+            if (material.IsRtxWater && !material.AlphaClip) alpha *= 1f - material.Transmission;
             bool transparent = material.IsFogVolume || (material.AlphaClip
                 ? alpha < material.AlphaClipThreshold
                 : alpha <= 0f || alpha < 1f && random.NextFloat() > alpha);

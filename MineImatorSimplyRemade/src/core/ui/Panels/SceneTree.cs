@@ -1218,6 +1218,7 @@ public partial class SceneTree : UiPanel
         dup.IncludeInFog        = original.IncludeInFog;
         dup.AffectedByWind      = original.AffectedByWind;
         dup.TerrainAffectedByWind = original.TerrainAffectedByWind;
+        dup.WaterAffectedByWind = original.WaterAffectedByWind;
         dup.RenderInHighQuality = original.RenderInHighQuality;
         dup.RenderInLowQuality  = original.RenderInLowQuality;
         dup.RenderDepthOffset   = original.RenderDepthOffset;

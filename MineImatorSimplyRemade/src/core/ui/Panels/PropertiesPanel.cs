@@ -146,6 +146,18 @@ public partial class PropertiesPanel : UiPanel
     public float ReflectionThickness = 0.2f;
     public int ReflectionBounces = 1;
     public int ReflectionResolutionDivisor = 1;
+    public bool WaterReflections = true;
+    public float WaterRoughness;
+    public float WaterWaveStrength = 1f;
+    public float WaterWaveSpeed = 1f;
+    public float WaterWaveScale = 1f;
+    public int WaterWaveDetail = 6;
+    public bool WaterMimicRtx;
+    public int WaterRtxStyle;
+
+    internal WaterSurfaceSettings GetWaterSurface() =>
+        new WaterSurfaceSettings(WaterReflections, WaterRoughness, WaterWaveStrength, WaterWaveSpeed,
+            WaterWaveScale, WaterWaveDetail, WaterMimicRtx, WaterRtxStyle).Validated();
     public bool ShadowsEnabled = true;
     public bool TransparentShadows;
     public int SunShadowBufferSize = 2048;
@@ -471,6 +483,11 @@ public partial class PropertiesPanel : UiPanel
         ReflectionThickness = Math.Clamp(settings.ReflectionThickness, 0.01f, 4f);
         ReflectionBounces = Math.Clamp(settings.ReflectionBounces, 1, MaxReflectionBounces);
         ReflectionResolutionDivisor = NormalizeRenderResolutionDivisor(settings.ReflectionResolutionDivisor);
+        (WaterReflections, WaterRoughness, WaterWaveStrength, WaterWaveSpeed, WaterWaveScale, WaterWaveDetail,
+            WaterMimicRtx, WaterRtxStyle) =
+            new WaterSurfaceSettings(settings.WaterReflections, settings.WaterRoughness, settings.WaterWaveStrength,
+                settings.WaterWaveSpeed, settings.WaterWaveScale, settings.WaterWaveDetail,
+                settings.WaterMimicRtx, settings.WaterRtxStyle).Validated();
         ShadowsEnabled = settings.ShadowsEnabled;
         TransparentShadows = settings.TransparentShadows;
         SunShadowBufferSize = NormalizeShadowBufferSize(settings.SunShadowBufferSize, 2048);
@@ -665,6 +682,10 @@ public partial class PropertiesPanel : UiPanel
         manifest.Settings.ReflectionThickness = Math.Clamp(ReflectionThickness, 0.01f, 4f);
         manifest.Settings.ReflectionBounces = Math.Clamp(ReflectionBounces, 1, MaxReflectionBounces);
         manifest.Settings.ReflectionResolutionDivisor = NormalizeRenderResolutionDivisor(ReflectionResolutionDivisor);
+        (manifest.Settings.WaterReflections, manifest.Settings.WaterRoughness, manifest.Settings.WaterWaveStrength,
+            manifest.Settings.WaterWaveSpeed, manifest.Settings.WaterWaveScale, manifest.Settings.WaterWaveDetail,
+            manifest.Settings.WaterMimicRtx, manifest.Settings.WaterRtxStyle) =
+            GetWaterSurface();
         manifest.Settings.ShadowsEnabled = ShadowsEnabled;
         manifest.Settings.TransparentShadows = TransparentShadows;
         manifest.Settings.SunShadowBufferSize = NormalizeShadowBufferSize(SunShadowBufferSize, 2048);
@@ -1196,6 +1217,7 @@ public partial class PropertiesPanel : UiPanel
             IncludeInFog = source.IncludeInFog,
             AffectedByWind = source.AffectedByWind,
             TerrainAffectedByWind = source.TerrainAffectedByWind,
+            WaterAffectedByWind = source.WaterAffectedByWind,
             RenderInHighQuality = source.RenderInHighQuality,
             RenderInLowQuality = source.RenderInLowQuality,
             RenderDepthOffset = source.RenderDepthOffset,
@@ -3254,6 +3276,37 @@ public partial class PropertiesPanel : UiPanel
             RegisterProjectPropertyContext(nameof(ReflectionBounces), 1, MaxReflectionBounces);
             changed |= DrawRenderResolution(Localization.Label("text.panel.properties.indirect_resolution", "Resolution##reflections"),
                 nameof(ReflectionResolutionDivisor), ref ReflectionResolutionDivisor);
+            ImGui.TreePop();
+        }
+
+        if (ImGui.TreeNode(Localization.Label("text.panel.properties.water_material", "Water Material")))
+        {
+            changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.water_reflections", "Water Reflections"), ref WaterReflections);
+            RegisterProjectPropertyContext(nameof(WaterReflections));
+            if (WaterReflections)
+            {
+                changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.water_mimic_rtx", "Mimmic RTX"), ref WaterMimicRtx);
+                RegisterProjectPropertyContext(nameof(WaterMimicRtx));
+                if (WaterMimicRtx)
+                {
+                    string[] styles = [Localization.T("text.panel.properties.water_rtx_clear"),
+                        Localization.T("text.panel.properties.water_rtx_tinted")];
+                    changed |= ImGui.Combo(Localization.Label("text.panel.properties.water_rtx_style", "Water Style"),
+                        ref WaterRtxStyle, styles, styles.Length);
+                    RegisterProjectPropertyContext(nameof(WaterRtxStyle), 0, 1);
+                }
+                changed |= PercentageSlider(Localization.Label("text.panel.properties.water_roughness", "Roughness##water"), ref WaterRoughness, 0f, 100f);
+                RegisterProjectPropertyContext(nameof(WaterRoughness), 0f, 1f);
+                changed |= PercentageSlider(Localization.Label("text.panel.properties.water_wave_strength", "Wave Strength##water"), ref WaterWaveStrength, 0f, 100f);
+                RegisterProjectPropertyContext(nameof(WaterWaveStrength), 0f, 1f);
+                changed |= PercentageSlider(Localization.Label("text.panel.properties.water_wave_speed", "Wave Speed##water"), ref WaterWaveSpeed, 0f, 1000f);
+                RegisterProjectPropertyContext(nameof(WaterWaveSpeed), 0f, 10f);
+                changed |= PercentageSlider(Localization.Label("text.panel.properties.water_wave_scale", "Wave Scale##water"), ref WaterWaveScale, 1f, 1000f);
+                RegisterProjectPropertyContext(nameof(WaterWaveScale), 0.01f, 10f);
+                changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.water_wave_detail", "Wave Detail##water"),
+                    ref WaterWaveDetail, 1, 8, "%d", ImGuiSliderFlags.AlwaysClamp);
+                RegisterProjectPropertyContext(nameof(WaterWaveDetail), 1, 8);
+            }
             ImGui.TreePop();
         }
 
@@ -6119,6 +6172,17 @@ public partial class PropertiesPanel : UiPanel
                     (obj, value) => obj.TerrainAffectedByWind = value, includeDescendants: true);
                 if (ImGui.IsItemHovered())
                     ImGui.SetTooltip(Localization.T("text.panel.properties.terrain_wind_tooltip"));
+
+                bool waterWind = _currentObject.WaterAffectedByWind;
+                if (ImGui.Checkbox(Localization.Label("text.panel.properties.water_affected_by_wind", "Water Effected by Wind"), ref waterWind))
+                {
+                    ApplyToSelectedSubtrees(obj => obj.WaterAffectedByWind = waterWind);
+                    ProjectManager.Instance.SetDirty(true);
+                }
+                RegisterObjectPropertyContext("water_affected_by_wind", obj => obj.WaterAffectedByWind,
+                    (obj, value) => obj.WaterAffectedByWind = value, includeDescendants: true);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(Localization.T("text.panel.properties.water_wind_tooltip"));
             }
 
             int blendMode = (int)(_currentObject.MaterialSettings?.BlendMode ?? MaterialBlendMode.Normal);

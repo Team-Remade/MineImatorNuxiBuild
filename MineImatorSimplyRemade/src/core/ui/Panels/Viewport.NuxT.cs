@@ -749,6 +749,13 @@ public partial class Viewport
         hash.Add(mesh.Metallic);
         hash.Add(mesh.Roughness);
         hash.Add(mesh.PbrEnabled);
+        hash.Add(mesh.UsesDefaultWaterMaterial);
+        if (mesh.UsesDefaultWaterMaterial)
+        {
+            hash.Add(Mesh.WaterSurface.Roughness);
+            hash.Add(Mesh.WaterSurface.Waves(Mesh.EffectTime));
+            hash.Add(Mesh.WaterSurface.RtxOptics);
+        }
         hash.Add(mesh.Unlit);
         hash.Add(mesh.BlendColor);
         hash.Add(mesh.MixColor);
@@ -1034,12 +1041,15 @@ public partial class Viewport
     private NuxTMaterial CreateNuxTMaterial(Viewport owner, NuxTMeshInstance instance)
     {
         Mesh mesh = instance.Mesh;
+        bool water = mesh.UsesDefaultWaterMaterial;
+        vec4 waves = water ? Mesh.WaterSurface.Waves(Mesh.EffectTime) : default;
+        vec4 rtx = water && !mesh.Unlit ? Mesh.WaterSurface.RtxOptics : default;
         NuxTShaderGraph? shaderGraph = mesh.CustomShader is { Enabled: true } custom
             ? NuxTShaderGraph.Create(custom, ToNumerics(mesh.BoundsMin), ToNumerics(mesh.BoundsMax - mesh.BoundsMin),
                 (float)Mesh.EffectTime, Mesh.EffectFrame, id => ResolveNuxTPath(owner, id))
             : null;
         NuxTTexture? albedoTexture = ReadNuxTTexture(mesh.TextureId);
-        NuxTTexture? emissionTexture = mesh.EmissionEnabled
+        NuxTTexture? emissionTexture = mesh.EmissionEnabled && !water
             ? ReadNuxTTexture(mesh.EmissionTexture != 0 ? mesh.EmissionTexture : mesh.TextureId)
             : null;
         NuxTTexture? alphaTexture = ReadNuxTTexture(mesh.AlphaMaskTextureId);
@@ -1057,9 +1067,9 @@ public partial class Viewport
         }
         return new NuxTMaterial(
             ToNumerics(mesh.RenderAlbedo),
-            mesh.EmissionEnabled ? ToNumerics(mesh.EmissionColor) * mesh.EmissionEnergy : Vector3.Zero,
+            mesh.EmissionEnabled && !water ? ToNumerics(mesh.EmissionColor) * mesh.EmissionEnergy : Vector3.Zero,
             mesh.PbrEnabled ? mesh.Metallic : 0f,
-            mesh.PbrEnabled ? mesh.Roughness : 1f,
+            water ? Mesh.WaterSurface.Roughness : mesh.PbrEnabled ? mesh.Roughness : 1f,
             mesh.Alpha,
             mesh.AlphaClipThreshold,
             mesh.AlphaMode == MaterialAlphaMode.Clip,
@@ -1082,10 +1092,12 @@ public partial class Viewport
             !colorAdjustments.IsNeutral,
             shaderGraph,
             mesh.Reflection,
-            mesh.Ior,
-            mesh.Transmission,
+            rtx.w > 0f ? WaterSurfaceSettings.WaterIor : mesh.Ior,
+            water ? rtx.w : mesh.Transmission,
             mesh.Specular,
-            mesh.RefractionDepth);
+            mesh.RefractionDepth,
+            new Vector4(waves.x, waves.y, waves.z, waves.w),
+            new Vector3(rtx.x, rtx.y, rtx.z));
     }
 
     private unsafe NuxTTexture? ReadNuxTTexture(uint textureId)

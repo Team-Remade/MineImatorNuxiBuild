@@ -16,6 +16,7 @@ uniform vec3 uSubtractRgb;
 uniform vec3 uSubtractHsv;
 
 #include "material_colors.glsl"
+#include "water_waves.glsl"
 uniform float uAlpha;
 uniform bool  uPremultiplyBlend;
 uniform bool  uAlphaClipEnabled;
@@ -72,6 +73,11 @@ uniform float uShadowBlurStrength;
 uniform bool  uIsUnlit;
 uniform bool  uEndPortalSurface;
 uniform float uEffectTime;
+uniform bool uDefaultWaterMaterial;
+uniform vec4 uWaterWaves;
+#ifndef NX_VELDRID_NO_SHADER_GRAPH
+uniform vec4 uRtxWaterOptics; // Linear transmission tint and transmission amount.
+#endif
 uniform sampler2D uGlintTexture;
 uniform bool uUseEnchantmentGlint;
 uniform float uGlintScale;
@@ -239,18 +245,31 @@ bool traceReflection(mat4 viewProj, vec3 origin, vec3 direction, out vec2 hitUv,
     return false;
 }
 
-vec3 sampleReflection(mat4 viewProj, vec3 position, vec3 normal, vec3 direction, vec2 fallbackUv, out float fade)
+vec3 readReflectionColor(vec2 uv, float blur)
+{
+    vec3 center = textureLod(uShaderGraphSceneColor, clamp(uv, 0.0, 1.0), 0.0).rgb;
+    if (blur <= 0.0) return center;
+    vec2 size = vec2(textureSize(uShaderGraphSceneColor, 0));
+    vec2 radius = (blur * blur * 0.02) * vec2(size.y / size.x, 1.0);
+    vec3 taps = textureLod(uShaderGraphSceneColor, clamp(uv + vec2(radius.x, 0.0), 0.0, 1.0), 0.0).rgb
+              + textureLod(uShaderGraphSceneColor, clamp(uv - vec2(radius.x, 0.0), 0.0, 1.0), 0.0).rgb
+              + textureLod(uShaderGraphSceneColor, clamp(uv + vec2(0.0, radius.y), 0.0, 1.0), 0.0).rgb
+              + textureLod(uShaderGraphSceneColor, clamp(uv - vec2(0.0, radius.y), 0.0, 1.0), 0.0).rgb;
+    return (center * 2.0 + taps) / 6.0;
+}
+
+vec3 sampleReflection(mat4 viewProj, vec3 position, vec3 normal, vec3 direction, vec2 fallbackUv, float blur, out float fade)
 {
     vec2 uv;
     vec3 hit;
     int bounces = int(uReflectionTraceSettings.w);
     if (bounces == 0 || !traceReflection(viewProj, position + normal * 0.01, direction, uv, hit)) {
         fade = reflectionEdgeFade(fallbackUv);
-        return textureLod(uShaderGraphSceneColor, clamp(fallbackUv, 0.0, 1.0), 0.0).rgb;
+        return readReflectionColor(fallbackUv, blur);
     }
 
     fade = reflectionEdgeFade(uv);
-    vec3 previousColor = textureLod(uShaderGraphSceneColor, uv, 0.0).rgb;
+    vec3 previousColor = readReflectionColor(uv, blur);
     vec3 color = previousColor;
     float weight = 1.0;
     for (int bounce = 1; bounce < bounces; ++bounce) {
@@ -264,7 +283,7 @@ vec3 sampleReflection(mat4 viewProj, vec3 position, vec3 normal, vec3 direction,
         if (!traceReflection(viewProj, hit + n * 0.01, direction, uv, nextHit)) break;
         hit = nextHit;
         weight *= (surface.a - 1.0) * mix(0.04, 1.0, pow(1.0 - incidence, 5.0)) * reflectionEdgeFade(uv);
-        vec3 nextColor = textureLod(uShaderGraphSceneColor, uv, 0.0).rgb;
+        vec3 nextColor = readReflectionColor(uv, blur);
         color += weight * (nextColor - previousColor);
         previousColor = nextColor;
     }
@@ -987,7 +1006,8 @@ void main() {
 #else
     bool custom = false;
 #endif
-    bool pbr = (uPbrEnabled || custom) && !uIsUnlit && !uIsTextAlphaMask && !uEndPortalSurface;
+    bool water = uDefaultWaterMaterial && !custom && !uIsUnlit;
+    bool pbr = (uPbrEnabled || custom || water) && !uIsUnlit && !uIsTextAlphaMask && !uEndPortalSurface;
     // Derivatives must be evaluated before the alpha discard, including for cutouts.
     vec3 vertexNormal = pbr ? safeDirection(vNormal, vec3(0.0, 1.0, 0.0)) : normalize(vNormal);
     if (!uIsUnlit && uBendEnabled && uBendSharp) {
@@ -1047,12 +1067,13 @@ void main() {
     }
     alpha *= uAlpha * uBlendColor.a;
 
-    if (!custom && !uIsUnlit) vertexNormal = mappedNormal(vertexNormal, uv, uvDx, uvDy);
+    if (water) vertexNormal = waterWaveNormal(vertexNormal, vFragPos, uWaterWaves);
+    else if (!custom && !uIsUnlit) vertexNormal = mappedNormal(vertexNormal, uv, uvDx, uvDy);
 
     // With no map the scalar sliders still work; their defaults give roughness=1, metallic=0.
     vec4 surface = !custom && pbr && uUseSurfaceTexture ? textureGrad(uSurfaceTexture, uv, uvDx, uvDy) : vec4(1.0, 1.0, 1.0, 0.5);
     float roughness = clamp(uRoughness * surface.g, 0.045, 1.0);
-    float metallic = clamp(uMetallic * surface.b, 0.0, 1.0);
+    float metallic = water ? 0.0 : clamp(uMetallic * surface.b, 0.0, 1.0);
     float occlusion = pbr ? mix(1.0, clamp(surface.r, 0.0, 1.0), clamp(uOcclusionStrength, 0.0, 1.0)) : 1.0;
     vec3 graphEmission = vec3(0.0);
     float graphTransmission = 0.0, graphIor = 1.45, graphRefractionDepth = 0.0, graphReflection = 0.0;
@@ -1077,13 +1098,18 @@ void main() {
             vertexNormal = graphBump(vertexNormal, vFragPos, material.height * material.bumpStrength);
     }
 #endif
-    float opticalTransmission = custom ? graphTransmission : clamp(uTransmission, 0.0, 1.0) * (1.0 - metallic);
+    float waterTransmission = 0.0;
+#ifndef NX_VELDRID_NO_SHADER_GRAPH
+    if (water) waterTransmission = uRtxWaterOptics.w;
+#endif
+    bool rtxWater = waterTransmission > 0.0;
+    float opticalTransmission = custom ? graphTransmission : water ? waterTransmission : clamp(uTransmission, 0.0, 1.0) * (1.0 - metallic);
     float opticalIor = custom ? graphIor : clamp(uIor, 1.0, 4.0);
-    float opticalDepth = custom ? graphRefractionDepth : clamp(uRefractionDepth, 0.0, 16.0);
-    float opticalReflection = custom ? graphReflection : clamp(uReflection, 0.0, 1.0);
+    float opticalDepth = custom ? graphRefractionDepth : rtxWater ? 0.55 : clamp(uRefractionDepth, 0.0, 16.0);
+    float opticalReflection = custom ? graphReflection : water ? 1.0 : clamp(uReflection, 0.0, 1.0);
     if (!custom) {
         float dielectricRatio = (opticalIor - 1.0) / (opticalIor + 1.0);
-        gDielectricF0 = (uIor == 1.45 && uSpecular == 0.5) ? 0.04 :
+        gDielectricF0 = water ? 0.02 : (uIor == 1.45 && uSpecular == 0.5) ? 0.04 :
             clamp(dielectricRatio * dielectricRatio * 2.0 * clamp(uSpecular, 0.0, 1.0), 0.0, 1.0);
         gDiffuseWeight = 1.0 - opticalTransmission;
     }
@@ -1307,8 +1333,15 @@ void main() {
                 behind += texture(uShaderGraphSceneColor, clamp(target + vec2(0.0, radius.y), 0.0, 1.0));
                 behind += texture(uShaderGraphSceneColor, clamp(target - vec2(0.0, radius.y), 0.0, 1.0));
                 behind /= 6.0;
-                result += (pbr ? toLinear(behind.rgb) : behind.rgb) * baseColor * transmitted;
-                alpha *= 1.0 - transmitted * (1.0 - clamp(behind.a, 0.0, 1.0));
+                float coverage = clamp(behind.a, 0.0, 1.0);
+                if (rtxWater) {
+                    // The captured backdrop is already behind this pixel. Do not blend it in a second time.
+                    result += toLinear(behind.rgb) * uRtxWaterOptics.rgb * opticalTransmission;
+                    alpha = mix(alpha * (1.0 - transmitted), 1.0, coverage);
+                } else {
+                    result += (pbr ? toLinear(behind.rgb) : behind.rgb) * baseColor * transmitted;
+                    alpha *= 1.0 - transmitted * (1.0 - coverage);
+                }
             }
             if (opticalReflection > 0.0) {
                 vec3 reflectionView = v;
@@ -1319,8 +1352,10 @@ void main() {
                 vec2 reflectedUv = reflectedClip.w > 1e-6
                     ? reflectedClip.xy / reflectedClip.w * 0.5 + 0.5 : pixelUv;
                 float fade;
-                vec3 reflected = sampleReflection(viewProj, vFragPos, n, reflectedDirection, reflectedUv, fade);
-                float reflectionFresnel = mix(gDielectricF0, 1.0, pow(1.0 - clamp(dot(reflectionView, n), 0.0, 1.0), 5.0));
+                vec3 reflected = sampleReflection(viewProj, vFragPos, n, reflectedDirection, reflectedUv,
+                    water ? uRoughness : 0.0, fade);
+                float reflectionFresnel = rtxWater ? fresnel :
+                    mix(gDielectricF0, 1.0, pow(1.0 - clamp(dot(reflectionView, n), 0.0, 1.0), 5.0));
                 float reflectionWeight = opticalReflection * reflectionFresnel * fade;
                 vec3 reflectedColor = pbr ? toLinear(reflected) : reflected;
                 result = mix(result, reflectedColor, reflectionWeight);
@@ -1335,9 +1370,9 @@ void main() {
     if (custom) {
         result += graphEmission;
         bounceSource += pbr ? graphEmission : pow(graphEmission, vec3(2.2));
-    } else if (uEmissionEnabled) {
+    } else if (uEmissionEnabled && !water) {
 #else
-    if (uEmissionEnabled) {
+    if (uEmissionEnabled && !water) {
 #endif
         vec3 emission = (uEmissionColor * emissionMask) * max(uEmissionEnergy, 0.0);
         if (pbr) emission = toLinear(uEmissionColor) * toLinear(emissionMask) * max(uEmissionEnergy, 0.0);

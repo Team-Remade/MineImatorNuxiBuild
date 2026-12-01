@@ -178,7 +178,7 @@ public readonly record struct ShaderStageSource(GLEnum Stage, string Name, strin
 public static class ShaderSourceLoader
 {
     private static readonly ConcurrentDictionary<string, string> Sources = new(StringComparer.Ordinal);
-    private static readonly string[] Includes = ["wind.glsl", "end_portal.glsl", "material_colors.glsl", "shader_graph.glsl"];
+    private static readonly string[] Includes = ["wind.glsl", "end_portal.glsl", "material_colors.glsl", "shader_graph.glsl", "water_waves.glsl"];
 
     public static string Load(string shaderName)
     {

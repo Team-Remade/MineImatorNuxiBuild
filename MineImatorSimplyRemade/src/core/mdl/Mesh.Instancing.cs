@@ -97,7 +97,7 @@ public partial class Mesh
     internal bool IsInstanceable =>
         InstancingEnabled && _vao != 0 && _shader != null && _baseVertexData != null && Vertices.Count > 0 &&
         ShapeKeys.Count == 0 && !HasClothGeometry && !IsSkinned && (GpuBend == null || GpuBend.Angle == vec3.Zero) &&
-        !WindActive &&
+        !WindActive && !UsesDefaultWaterMaterial &&
         string.IsNullOrEmpty(AnimationKey) && CustomShader is not { Enabled: true } &&
         !DepthTestDisabled && !PickOnly && !EndPortalSurface && !IsTextAlphaMask &&
         GlintMode == MaterialGlintMode.None;
@@ -140,6 +140,7 @@ public partial class Mesh
         if (AnimationKey != other.AnimationKey || EndPortalSurface != other.EndPortalSurface ||
             MinecraftTextureKey != other.MinecraftTextureKey || MinecraftItemTexture != other.MinecraftItemTexture ||
             AffectedByWind != other.AffectedByWind || TerrainAffectedByWind != other.TerrainAffectedByWind ||
+            WaterAffectedByWind != other.WaterAffectedByWind ||
             TerrainWindKind != other.TerrainWindKind ||
             DepthTestDisabled != other.DepthTestDisabled || DepthWriteDisabled != other.DepthWriteDisabled ||
             IsTranslucent != other.IsTranslucent || PickOnly != other.PickOnly ||

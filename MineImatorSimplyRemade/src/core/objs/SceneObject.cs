@@ -735,6 +735,7 @@ public class SceneObject
     public bool IncludeInFog = true;
     public bool AffectedByWind;
     public bool TerrainAffectedByWind = true;
+    public bool WaterAffectedByWind = true;
 
     /// <summary>
     /// Controls whether this object renders while the viewport is in rendered mode.

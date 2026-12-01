@@ -201,8 +201,8 @@ internal static partial class Program
                 {
                     void CheckBatches()
                     {
-                        Check(terrain.Visuals.Any(m => m.TextureId == waterTexture && m.RequiresTranslucentPass),
-                            "Imported water retains its translucent batch");
+                        Check(terrain.Visuals.Any(m => m.TextureId == waterTexture && m.RequiresTranslucentPass &&
+                            m.UsesDefaultWaterMaterial), "Imported water retains its translucent, reflective material batch");
                         Check(terrain.Visuals.Any(m => m.TextureId == stoneTexture && !m.RequiresTranslucentPass),
                             "Opaque terrain remains separate from water");
                     }
@@ -241,6 +241,7 @@ internal static partial class Program
                 int center = (32 * 64 + 32) * 4;
                 float depth = 0;
                 bool splitAoPasses = false;
+                bool forceUnshaded = true;
                 byte[] Draw(params (Mesh mesh, mat4 model)[] draws)
                 {
                     preview.Render([], "clear", 0, camera: camera);
@@ -252,14 +253,14 @@ internal static partial class Program
                         var participants = items.Where(d => d.mesh != stone).ToList();
                         var excluded = items.Where(d => d.mesh == stone).ToList();
                         render.Invoke(viewport, [camera.GetViewMatrix(), camera.GetProjectionMatrix(1),
-                            participants, lights, true, false]);
+                            participants, lights, true, false, false]);
                         render.Invoke(viewport, [camera.GetViewMatrix(), camera.GetProjectionMatrix(1),
-                            excluded, lights, true, false]);
+                            excluded, lights, true, false, false]);
                         render.Invoke(viewport, [camera.GetViewMatrix(), camera.GetProjectionMatrix(1),
-                            items, lights, true, true]);
+                            items, lights, true, true, false]);
                     }
                     else
-                        render.Invoke(viewport, [camera.GetViewMatrix(), camera.GetProjectionMatrix(1), items, lights, true, null]);
+                        render.Invoke(viewport, [camera.GetViewMatrix(), camera.GetProjectionMatrix(1), items, lights, forceUnshaded, null, false]);
                     Check(gl.GetBoolean(GLEnum.DepthWritemask), "Scene pass restores depth writes");
                     float value;
                     gl.ReadPixels(32, 32, 1, 1, GLEnum.DepthComponent, GLEnum.Float, &value);
@@ -272,6 +273,63 @@ internal static partial class Program
                     Check(pixels[center] is >= 120 and <= 135 && pixels[center + 2] is >= 120 and <= 135,
                         label + ": water blends over terrain, not the background");
                     Equal((byte)255, pixels[center + 3], label + ": terrain remains fully covered");
+                }
+
+                using (var surface = new PlaneMesh(gl, 3, 3, PlaneOrientation.XZ)
+                       { MinecraftTextureKey = "water_still", WaterAffectedByWind = false, DoubleSided = true, IsTranslucent = true })
+                {
+                    var surfaceCamera = new Camera { Target = vec3.Zero, Pitch = MathF.PI / 4f, Distance = 4f };
+                    var saved = (Mesh.WaterSurface, Mesh.EffectTime, Mesh.GlobalCameraPosition);
+                    byte[] SurfaceAt(float seconds)
+                    {
+                        Mesh.EffectTime = seconds;
+                        preview.Render([surface], "waves", 0, camera: surfaceCamera, isolatedLighting: true);
+                        return Read(preview.ColorTexture);
+                    }
+                    try
+                    {
+                        Mesh.WaterSurface = WaterSurfaceSettings.Default;
+                        byte[] first = SurfaceAt(0f);
+                        Check(!first.SequenceEqual(SurfaceAt(1.5f)),
+                            "Lit water waves change pixels even with water wind disabled");
+                        Check(first.SequenceEqual(SurfaceAt(0f)), "Seeking back reproduces wave pixels");
+                        Mesh.WaterSurface = Mesh.WaterSurface with { Strength = 0f };
+                        byte[] calm = SurfaceAt(0f);
+                        Check(!first.SequenceEqual(calm) && calm.SequenceEqual(SurfaceAt(1.5f)),
+                            "Zero wave strength keeps the water material but stops normal animation");
+
+                        forceUnshaded = false;
+                        camera.Pitch = .25f;
+                        Mesh.GlobalCameraPosition = camera.Position;
+                        byte[] reflected = Draw((surface, mat4.Identity), (stone, behind));
+                        Mesh.WaterSurface = Mesh.WaterSurface with { Enabled = false };
+                        byte[] plain = Draw((surface, mat4.Identity), (stone, behind));
+                        Check(reflected[center] >= plain[center] + 8,
+                            "Default water reflects a red scene object through the production render pass");
+
+                        using var floor = new PlaneMesh(gl, 4, 4, PlaneOrientation.XZ)
+                            { Unlit = true, DoubleSided = true };
+                        var below = mat4.Translate(new vec3(0, -.5f, 0));
+                        camera.Pitch = .85f;
+                        Mesh.GlobalCameraPosition = camera.Position;
+                        Mesh.WaterSurface = WaterSurfaceSettings.Default with { Strength = 0f, MimicRtx = true };
+                        byte[] clear = Draw((surface, mat4.Identity), (floor, below));
+                        Mesh.WaterSurface = Mesh.WaterSurface with { RtxStyle = 1 };
+                        byte[] tinted = Draw((surface, mat4.Identity), (floor, below));
+                        Check(clear[center] >= tinted[center] + 25 && tinted[center + 2] >= tinted[center] + 15,
+                            $"Clear preserves more red than tinted blue-green water ({clear[center]}, {tinted[center]}, {tinted[center + 2]})");
+                        Mesh.WaterSurface = Mesh.WaterSurface with { MimicRtx = false };
+                        byte[] off = Draw((surface, mat4.Identity), (floor, below));
+                        Mesh.WaterSurface = Mesh.WaterSurface with { RtxStyle = 0 };
+                        Check(off.SequenceEqual(Draw((surface, mat4.Identity), (floor, below))),
+                            "Turning off Mimmic RTX restores the same appearance regardless of its saved style");
+                    }
+                    finally
+                    {
+                        (Mesh.WaterSurface, Mesh.EffectTime, Mesh.GlobalCameraPosition) = saved;
+                        camera.Pitch = 0f;
+                        forceUnshaded = true;
+                    }
                 }
 
                 byte[] solid = Draw((stone, behind));

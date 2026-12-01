@@ -184,6 +184,7 @@ public partial class Mesh : IDisposable
     public static WindSettings Wind;
     public bool AffectedByWind;
     public bool TerrainAffectedByWind;
+    public bool WaterAffectedByWind = true;
     public int TerrainWindKind;
     private string? _windTextureKey;
     private int _textureWindKind;
@@ -200,7 +201,13 @@ public partial class Mesh : IDisposable
             return _textureWindKind;
         }
     }
+    internal bool IsTerrainWater => !MinecraftItemTexture && EffectiveWindKind == WindSettings.WaterKind;
+    internal static WaterSurfaceSettings WaterSurface = WaterSurfaceSettings.Default;
+    internal bool UsesDefaultWaterMaterial => WaterSurface.Enabled && IsTerrainWater && !PbrEnabled &&
+        Reflection <= 0f && Transmission <= 0f && CustomShader is not { Enabled: true };
+
     public bool WindActive => Wind.Enabled && !PickOnly && !DepthTestDisabled &&
+        (!IsTerrainWater || WaterAffectedByWind) &&
         (AffectedByWind || (TerrainAffectedByWind && EffectiveWindKind != 0));
     public int WindKind => AffectedByWind ? 0 : EffectiveWindKind;
     public float WindBoundsPadding => WindActive ? Wind.MaximumDisplacement * (WindKind == 4 ? 2f : 1f) : 0f;
@@ -990,6 +997,7 @@ public partial class Mesh : IDisposable
         clone.TerrainWindKind = TerrainWindKind;
         clone.AffectedByWind = AffectedByWind;
         clone.TerrainAffectedByWind = TerrainAffectedByWind;
+        clone.WaterAffectedByWind = WaterAffectedByWind;
         clone.MinecraftItemTexture = MinecraftItemTexture;
         clone.BaseTint            = BaseTint;
         clone.BaseDoubleSided     = BaseDoubleSided;
@@ -1564,7 +1572,7 @@ public partial class Mesh : IDisposable
     internal bool UsesShaderGraphTransmission =>
         CustomShader is { Enabled: true } graph && graph.Program is { Error: null, Transmissive: true };
 
-    internal bool UsesScreenSpaceReflections => DefaultMaterial.Reflection > 0f ||
+    internal bool UsesScreenSpaceReflections => DefaultMaterial.Reflection > 0f || (!Unlit && UsesDefaultWaterMaterial) ||
         CustomShader is { Enabled: true } graph && graph.Program is { Error: null, Reflective: true };
 
     internal bool UsesScreenSpaceOptics => UsesShaderGraphTransmission || UsesScreenSpaceReflections ||
@@ -2049,6 +2057,12 @@ public partial class Mesh : IDisposable
         SetUniformBool("uEmissionEnabled", EmissionEnabled);
         SetUniformBool("uEndPortalSurface", EndPortalSurface);
         SetUniformFloat("uEffectTime", EffectTime);
+        SetUniformBool("uDefaultWaterMaterial", UsesDefaultWaterMaterial);
+        if (UsesDefaultWaterMaterial)
+        {
+            SetUniformVec4("uWaterWaves", WaterSurface.Waves(EffectTime));
+            SetUniformVec4("uRtxWaterOptics", WaterSurface.RtxOptics);
+        }
         SetUniformBool("uUseEnchantmentGlint", useGlintTexture);
         SetUniformFloat("uGlintScale", GlintScale);
         SetUniformFloat("uGlintSpeed", GlintSpeed);
@@ -2057,10 +2071,11 @@ public partial class Mesh : IDisposable
         SetUniformFloat("uEmissionEnergy", EmissionEnergy);
         SetUniformBool("uEmissionIndirectOnly", EmissionIndirectOnly);
         SetUniformFloat("uMetallic", Math.Clamp(DefaultMaterial.Metallic, 0f, 1f));
-        SetUniformFloat("uRoughness", Math.Clamp(Roughness, 0f, 1f));
+        SetUniformFloat("uRoughness", UsesDefaultWaterMaterial ? WaterSurface.Roughness : Math.Clamp(Roughness, 0f, 1f));
         SetUniformFloat("uReflection", Math.Clamp(DefaultMaterial.Reflection, 0f, 1f));
         SetUniformFloat("uTransmission", Math.Clamp(DefaultMaterial.Transmission, 0f, 1f));
-        SetUniformFloat("uIor", Math.Clamp(DefaultMaterial.Ior, 1f, 4f));
+        SetUniformFloat("uIor", UsesDefaultWaterMaterial && WaterSurface.MimicRtx
+            ? WaterSurfaceSettings.WaterIor : Math.Clamp(DefaultMaterial.Ior, 1f, 4f));
         SetUniformFloat("uSpecular", Math.Clamp(DefaultMaterial.Specular, 0f, 1f));
         SetUniformFloat("uRefractionDepth", Math.Clamp(DefaultMaterial.RefractionDepth, 0f, 16f));
         SetUniformFloat("uNormalStrength", Math.Max(NormalStrength, 0f));

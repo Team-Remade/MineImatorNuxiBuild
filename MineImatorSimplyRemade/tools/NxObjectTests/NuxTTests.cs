@@ -1172,6 +1172,40 @@ internal static partial class Program
             var totalInternalCamera = new NuxTCamera(new Vector3(-1.95f, 0f, -1.5f),
                 Vector3.Normalize(new Vector3(1.3f, 0f, 1f)), Vector3.UnitY, 0.1f);
             CompareGpuAndCpu(totalInternalReflectionScene, "total internal reflection", totalInternalCamera);
+            var waterCamera = new NuxTCamera(new Vector3(0f, 1f, 0f), -Vector3.UnitY, Vector3.UnitZ, 0.1f);
+            NuxTScene WaterScene(float seconds)
+            {
+                var water = NuxTTriangleAtZ(0f, new NuxTMaterial(Vector3.One, Vector3.Zero, Roughness: 0f,
+                    WaterWaves: new Vector4(1f, seconds, 1f, 6f))) with
+                {
+                    A = new Vector3(-2f, 0f, -2f), B = new Vector3(0f, 0f, 2f), C = new Vector3(2f, 0f, -2f),
+                    NormalA = Vector3.UnitY, NormalB = Vector3.UnitY, NormalC = Vector3.UnitY
+                };
+                return new NuxTScene([water], Vector3.Zero, directionalLights:
+                    [new NuxTDirectionalLight(Vector3.Normalize(new Vector3(1f, 0.04f, 0f)), new Vector3(8f), false)]);
+            }
+            NuxTScene firstWater = WaterScene(0f), laterWater = WaterScene(1.5f);
+            CompareGpuAndCpu(firstWater, "terrain water at timeline start", waterCamera);
+            CompareGpuAndCpu(laterWater, "terrain water after seeking", waterCamera);
+            byte[] WaterPixel(NuxTScene scene) => scene.RenderSample(waterCamera, 1, 1, 0, settings.Seed, settings);
+            NuxTAssert(!WaterPixel(firstWater).SequenceEqual(WaterPixel(laterWater)),
+                "The water normal animation must change the lit pixel.");
+            NuxTScene RtxWaterScene(Vector3 tint)
+            {
+                var plane = NuxTTriangleAtZ(0f, new NuxTMaterial(Vector3.One, Vector3.Zero, Roughness: 0f,
+                    WaterWaves: new Vector4(0f, 0f, 1f, 6f), Transmission: 1f, Ior: 1.333f,
+                    WaterTransmissionTint: tint));
+                return new NuxTScene([plane, NuxTTriangleAtZ(-2f,
+                    new NuxTMaterial(Vector3.One, Vector3.Zero, Unlit: true))], Vector3.Zero);
+            }
+            NuxTScene clearWater = RtxWaterScene(new Vector3(.94f, .99f, 1f));
+            NuxTScene tintedWater = RtxWaterScene(new Vector3(.35f, .78f, .82f));
+            CompareGpuAndCpu(clearWater, "clear RTX water");
+            CompareGpuAndCpu(tintedWater, "tinted RTX water");
+            byte[] clearWaterPixel = clearWater.RenderSample(camera, 1, 1, 0, settings.Seed, settings);
+            byte[] tintedWaterPixel = tintedWater.RenderSample(camera, 1, 1, 0, settings.Seed, settings);
+            NuxTAssert(clearWaterPixel[0] > tintedWaterPixel[0] + 25 && tintedWaterPixel[2] > tintedWaterPixel[0] + 15,
+                "The underwater target must remain visible and pick up the transmission tint.");
             NuxTAssert(gl.GetError() == Silk.NET.OpenGL.GLEnum.NoError,
                 "NuxT optical compute dispatches must leave OpenGL error-free.");
         }

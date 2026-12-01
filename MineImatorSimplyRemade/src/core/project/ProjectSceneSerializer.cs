@@ -396,6 +396,7 @@ public static class ProjectSceneSerializer
             IncludeInFog = obj.IncludeInFog,
             AffectedByWind = obj.AffectedByWind,
             TerrainAffectedByWind = obj.TerrainAffectedByWind,
+            WaterAffectedByWind = obj.WaterAffectedByWind,
             RenderInHighQuality = obj.RenderInHighQuality,
             RenderInLowQuality = obj.RenderInLowQuality,
             RenderDepthOffset = obj.RenderDepthOffset,
@@ -1087,6 +1088,7 @@ public static class ProjectSceneSerializer
         obj.IncludeInFog = entry.IncludeInFog;
         obj.AffectedByWind = entry.AffectedByWind;
         obj.TerrainAffectedByWind = entry.TerrainAffectedByWind;
+        obj.WaterAffectedByWind = entry.WaterAffectedByWind;
         obj.RenderInHighQuality = entry.RenderInHighQuality;
         obj.RenderInLowQuality = entry.RenderInLowQuality;
         obj.RenderDepthOffset = entry.RenderDepthOffset;

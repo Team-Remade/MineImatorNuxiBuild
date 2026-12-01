@@ -18,6 +18,7 @@ internal static partial class Program
     {
         var defaults = JsonSerializer.Deserialize("{}", AppJsonContext.Default.ProjectRenderSettings)!;
         Check(!defaults.WindEnabled, "Old projects keep wind disabled");
+        Check(!defaults.WaterMimicRtx, "Old projects keep the default water appearance");
         Near(.1f, defaults.WindSpeed, "Default speed is 10%");
         Near(.5f, defaults.WindStrength, "Default strength");
         Near(45f, defaults.WindDirection, "Default direction in degrees");
@@ -29,7 +30,10 @@ internal static partial class Program
             var panel = new PropertiesPanel
             {
                 WindEnabled = true, WindSpeed = .37f, WindStrength = .8f,
-                WindDirection = -73f, WindDirectionalSpeed = .62f, WindDirectionalStrength = 2.4f
+                WindDirection = -73f, WindDirectionalSpeed = .62f, WindDirectionalStrength = 2.4f,
+                WaterReflections = false, WaterRoughness = .2f, WaterWaveStrength = .4f,
+                WaterWaveSpeed = .7f, WaterWaveScale = 1.4f, WaterWaveDetail = 3,
+                WaterMimicRtx = true, WaterRtxStyle = 1
             };
             var manifest = new ProjectManifest();
             panel.WriteProjectSettingsToManifest(manifest);
@@ -38,6 +42,7 @@ internal static partial class Program
             var loaded = new PropertiesPanel();
             loaded.LoadProjectSettingsFromManifest(restored);
             Check(loaded.WindEnabled, "Enabled persists");
+            Equal(panel.GetWaterSurface(), loaded.GetWaterSurface(), "Water material and wave controls persist");
             string[] properties = ["WindSpeed", "WindStrength", "WindDirection", "WindDirectionalSpeed", "WindDirectionalStrength"];
             foreach (string property in properties)
                 Equal(typeof(PropertiesPanel).GetField(property)!.GetValue(panel)!,
@@ -63,15 +68,20 @@ internal static partial class Program
         }
         finally { ProjectManager.Instance.Manifest.Settings = saved; }
 
-        var obj = new SceneObject { AffectedByWind = true, TerrainAffectedByWind = false };
+        var oldEntry = JsonSerializer.Deserialize("{}", AppJsonContext.Default.ProjectSceneObjectEntry)!;
+        Check(oldEntry.WaterAffectedByWind, "Older scene objects retain water wind");
+        var obj = new SceneObject { AffectedByWind = true, TerrainAffectedByWind = false, WaterAffectedByWind = false };
         var (archive, _) = fixture.Roundtrip(obj);
-        Check(archive.Root.AffectedByWind && !archive.Root.TerrainAffectedByWind, "Archive preserves both toggles");
+        Check(archive.Root.AffectedByWind && !archive.Root.TerrainAffectedByWind && !archive.Root.WaterAffectedByWind,
+            "Archive preserves all wind toggles");
         var cloneEntry = (ProjectSceneObjectEntry)typeof(PropertiesPanel).GetMethod("CloneLibraryEntryRecursive",
             BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [archive.Root])!;
-        Check(cloneEntry.AffectedByWind && !cloneEntry.TerrainAffectedByWind, "Library preserves toggles");
+        Check(cloneEntry.AffectedByWind && !cloneEntry.TerrainAffectedByWind && !cloneEntry.WaterAffectedByWind,
+            "Library preserves toggles");
         var duplicate = (SceneObject)typeof(SceneTree).GetMethod("CreateSceneObjectDuplicate",
             BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(new SceneTree(), [obj, new Dictionary<string, string>()])!;
-        Check(duplicate.AffectedByWind && !duplicate.TerrainAffectedByWind, "Duplicate preserves toggles");
+        Check(duplicate.AffectedByWind && !duplicate.TerrainAffectedByWind && !duplicate.WaterAffectedByWind,
+            "Duplicate preserves toggles");
         var snapshot = ProjectSceneSerializer.SerializeObjectForLibrary(obj);
         var fingerprint = typeof(ProjectSceneSerializer).Assembly.GetType("MineImatorSimplyRemade.core.project.SceneObjectFingerprint")!
             .GetMethod("Compute", BindingFlags.Static | BindingFlags.Public)!;
@@ -82,6 +92,9 @@ internal static partial class Program
         obj.AffectedByWind = true;
         obj.TerrainAffectedByWind = true;
         Check(before != Hash(), "Terrain wind participates in dirty detection");
+        obj.TerrainAffectedByWind = false;
+        obj.WaterAffectedByWind = true;
+        Check(before != Hash(), "Water wind participates in dirty detection");
         typeof(ProjectSceneSerializer).GetMethod("ApplyEntryToObject", BindingFlags.Static | BindingFlags.NonPublic)!
             .Invoke(null, [obj, snapshot, null]);
         Equal(before, Hash(), "Undo restores wind flags");
@@ -113,6 +126,19 @@ internal static partial class Program
                 "Scene preparation applies global and independent child wind settings");
             Check(wholeMesh.AffectedByWind && !wholeMesh.TerrainAffectedByWind &&
                 !terrainMesh.AffectedByWind && terrainMesh.TerrainAffectedByWind, "Per-object toggles are not conflated");
+            var foliage = new Mesh(null!) { MinecraftTextureKey = "oak_leaves" };
+            child.AddMesh(foliage);
+            child.WaterAffectedByWind = false;
+            var prepare = typeof(Viewport).GetMethod("PrepareSceneEnvironment", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            prepare.Invoke(viewport, [new Camera()]);
+            Check(!terrainMesh.WindActive && foliage.WindActive && terrainMesh.UsesDefaultWaterMaterial,
+                "Stopping water wind leaves foliage and the independent water material active");
+            child.AffectedByWind = true;
+            prepare.Invoke(viewport, [new Camera()]);
+            Check(!terrainMesh.WindActive && foliage.WindActive, "Whole-mesh wind respects the water opt-out");
+            child.AffectedByWind = false;
+            child.WaterAffectedByWind = true;
+            prepare.Invoke(viewport, [new Camera()]);
             var signature = typeof(Viewport).GetMethod("ComputeShadowCacheSignature", BindingFlags.Instance | BindingFlags.NonPublic)!;
             foreach (bool pointLights in new[] { false, true })
             {

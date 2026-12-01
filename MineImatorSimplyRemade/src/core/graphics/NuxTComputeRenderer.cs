@@ -30,7 +30,7 @@ public sealed class NuxTComputeRenderer : IDisposable
     // Rows of compiled shader graphs, then rows of path polylines; see shader_graph.glsl.
     private const int ShaderGraphTexture = 15;
     // 11 surface texels, then graph info, bounds minimum and frame, bounds size, and path rows (nuxt.comp).
-    private const int MaterialStride = 15;
+    private const int MaterialStride = 17;
     private readonly uint[] _sceneTextures = new uint[16];
     private readonly int[] _textureWidths = new int[16];
     private readonly int _maxTextureSize;
@@ -483,7 +483,8 @@ public sealed class NuxTComputeRenderer : IDisposable
             int material = index / MaterialStride, field = index % MaterialStride;
             SetVector(row, offset, field < 11
                 ? GetMaterialValue(materials[material], field)
-                : graphTexels[material * 4 + field - 11]);
+                : field < 15 ? graphTexels[material * 4 + field - 11]
+                : field == 15 ? materials[material].WaterWaves : new Vector4(materials[material].WaterTransmissionTint, 0f));
         });
         CheckUploadError("materials");
         UploadGraphTexture(graphPrograms, pathPolylines, textureOffsets);
@@ -629,7 +630,8 @@ public sealed class NuxTComputeRenderer : IDisposable
         {
             0 => new Vector4(material.Albedo, material.Alpha),
             1 => new Vector4(material.Emission, 0f),
-            2 => new Vector4(material.Metallic, material.Roughness, material.AlphaClipThreshold, 0f),
+            2 => new Vector4(material.Metallic, material.Roughness, material.AlphaClipThreshold,
+                material.IsRtxWater ? 2f : material.WaterWaves.W > 0f ? 1f : 0f),
             3 => new Vector4(material.TextureOffset.X, material.TextureOffset.Y, repeat.X, repeat.Y),
             4 => new Vector4(material.TextureFrameScale, material.TextureFrameOffset,
                 material.MirrorU ? 1f : 0f, material.MirrorV ? 1f : 0f),

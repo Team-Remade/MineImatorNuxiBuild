@@ -267,6 +267,7 @@ internal static class SceneObjectFingerprint
         hash.Add(obj.IncludeInFog);
         hash.Add(obj.AffectedByWind);
         hash.Add(obj.TerrainAffectedByWind);
+        hash.Add(obj.WaterAffectedByWind);
         hash.Add(obj.RenderInHighQuality);
         hash.Add(obj.RenderInLowQuality);
         hash.Add(obj.RenderDepthOffset);

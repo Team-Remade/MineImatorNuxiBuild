@@ -194,7 +194,11 @@ Coverage and prerequisites:
 - `--world-preview`: nonblocking preview polling, cancellation, empty terrain,
   and worker error propagation without a GPU. `--water-terrain-graphics` also
   checks asynchronous terrain geometry/material parity, filter snapshots, and
-  full-height tile UI-stage timing with OpenGL 3.3.
+  full-height tile UI-stage timing with OpenGL 3.3. It also checks water compositing,
+  animated wave pixels with wind off, and the default material's reflection.
+- `--wind`: water wind opt-out, terrain/foliage independence, and saved object and
+  project settings. `--wind-graphics` checks deformation across color, shadow,
+  picking and silhouette passes.
 - `--frames`: keyframe import/export, timeline navigation, mouse-anchored zoom,
   interactive playhead-pivot scaling and endpoint stretching, including frame
   bounds, collisions, reversible previews, custom bindings, and undo/redo.
@@ -306,7 +310,7 @@ Coverage and prerequisites:
   anisotropy, top cutoff, voxel snapping, Path node windows and fog shadows) and
   compares real radiance values (`NuxTShaderGraphTests.cs`).
 - `--nuxt-optics-graphics`: OpenGL 4.3; focused Basic-variant GPU reflection and
-  IOR-1 refraction scenes whose pixels are compared with the CPU path tracer,
+  IOR-1 refraction and animated water scenes whose pixels are compared with the CPU path tracer,
   without running the long fog-heavy `--nuxt-graphics` suite.
   `--nuxt-project "path\to\project.nxProj"`
   restores a supplied project read-only, prepares its NuxT scene and reports one
@@ -351,8 +355,10 @@ NuxT shader graphs and fog volumes:
   row of the `uShaderGraphData` texture (binding 15) and the per-hit state (graph row,
   bounds, frame, path slots, `uModel`) is set by `BindGraph`. Path polylines follow the
   program rows in the same texture, resampled to `NuxTShaderGraph.PathSamples` points
-  by arc length. Material texels are `MaterialStride` (15): the 11 surface texels, then
-  graph info, bounds minimum and frame, bounds size and the four path rows.
+  by arc length. Material texels are `MaterialStride` (17): the 11 surface texels, then
+  graph info, bounds minimum and frame, bounds size, the four path rows, and water wave
+  parameters and RTX-style water transmission tint. Raster and compute share `water_waves.glsl`; the CPU tracer mirrors its
+  world-space normal calculation in `WaterSurfaceSettings`.
 - `NuxTMaterial.ShaderGraph` is a `NuxTShaderGraph`: the compiled program plus bounds,
   time and resolved path points. It compares by content so unchanged scenes keep
   their fingerprint. `Viewport.NuxT.cs` hashes graph identity and followed path points

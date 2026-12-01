@@ -166,6 +166,14 @@ public class ProjectRenderSettings
     public float ReflectionThickness { get; set; } = 0.2f;
     public int ReflectionBounces { get; set; } = 1;
     public int ReflectionResolutionDivisor { get; set; } = 1;
+    public bool WaterReflections { get; set; } = true;
+    public float WaterRoughness { get; set; }
+    public float WaterWaveStrength { get; set; } = 1f;
+    public float WaterWaveSpeed { get; set; } = 1f;
+    public float WaterWaveScale { get; set; } = 1f;
+    public int WaterWaveDetail { get; set; } = 6;
+    public bool WaterMimicRtx { get; set; }
+    public int WaterRtxStyle { get; set; }
     public bool ShadowsEnabled { get; set; } = true;
     public bool TransparentShadows { get; set; }
     public int SunShadowBufferSize { get; set; } = 2048;
@@ -644,6 +652,7 @@ public class ProjectSceneObjectEntry
     public bool IncludeInFog { get; set; } = true;
     public bool AffectedByWind { get; set; }
     public bool TerrainAffectedByWind { get; set; } = true;
+    public bool WaterAffectedByWind { get; set; } = true;
     public bool RenderInHighQuality { get; set; } = true;
     public bool RenderInLowQuality { get; set; } = true;
     public float RenderDepthOffset { get; set; } = 0f;

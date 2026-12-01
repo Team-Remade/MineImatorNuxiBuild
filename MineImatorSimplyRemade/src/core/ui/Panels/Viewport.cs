@@ -1227,6 +1227,7 @@ public partial class Viewport : UiPanel
         Mesh.GlobalCameraPosition = camera.Position;
         Mesh.EffectTime = GetTimelineEffectTimeSeconds();
         Mesh.EffectFrame = Timeline.Instance?.CurrentFrame ?? 0;
+        Mesh.WaterSurface = PropertiesPanel?.GetWaterSurface() ?? WaterSurfaceSettings.Default;
         var p = PropertiesPanel;
         if (p == null) return (vec3.Zero, vec3.Zero, vec3.Zero);
         Mesh.Wind = new WindSettings(p.WindEnabled, p.WindSpeed, p.WindStrength, p.WindDirection,
@@ -1292,6 +1293,7 @@ public partial class Viewport : UiPanel
             {
                 mesh.AffectedByWind = obj.AffectedByWind;
                 mesh.TerrainAffectedByWind = obj.TerrainAffectedByWind && !mesh.MinecraftItemTexture;
+                mesh.WaterAffectedByWind = obj.WaterAffectedByWind;
             }
             ConfigureWind(obj.Children);
         }
@@ -2864,6 +2866,7 @@ public partial class Viewport : UiPanel
 
         // The active camera decides which camera effects run, so resolve it before choosing the scene renderer.
         var (activeCamera, activeCamObj) = GetActiveRenderCamera();
+        Mesh.WaterSurface = PropertiesPanel?.GetWaterSurface() ?? WaterSurfaceSettings.Default;
         string? openGlSceneReason = VeldridContext.SceneRenderer == null ? null : GetVeldridFallbackReason(activeCamObj);
         bool graphFallback = openGlSceneReason != null;
         if (graphFallback)
@@ -4478,6 +4481,7 @@ public partial class Viewport : UiPanel
             hash.Add(obj.IgnoreDepth);
             hash.Add(obj.AffectedByWind);
             hash.Add(obj.TerrainAffectedByWind);
+            hash.Add(obj.WaterAffectedByWind);
             hash.Add(obj.RenderInHighQuality);
             hash.Add(obj.Position.x);
             hash.Add(obj.Position.y);
