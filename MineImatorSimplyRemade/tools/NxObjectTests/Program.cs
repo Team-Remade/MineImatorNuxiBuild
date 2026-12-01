@@ -665,6 +665,7 @@ internal static partial class Program
             ("Build Mode places and pairs both bed halves in all four directions", BuildModeBedPlacement),
             ("Schematic fixtures parse and all used blocks have mappings/assets", SchematicFixtureAudit),
             ("Camera spawn local properties and view transforms without cursor placement", CameraSpawnTransforms),
+            ("Camera render distance uses 16 px per metre, clips and persists", CameraRenderDistance),
             ("Camera orbit defaults, transforms, look-at, poles and parented navigation", CameraOrbitTransforms),
             ("Camera orbit project/archive/library, duplication, undo and dirty detection", CameraOrbitPersistence),
             ("Camera orbit timeline discovery, read/write, interpolation and seeking", CameraOrbitTimeline),
@@ -932,6 +933,8 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Snap ", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--camera-spawn", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Camera spawn", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--camera-render-distance", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Camera render distance", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--schematic-placement", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Schematic placement", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--build-mode", StringComparer.Ordinal))

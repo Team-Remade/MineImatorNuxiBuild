@@ -103,6 +103,7 @@ uniform vec3 uCameraPosition;
 uniform vec3 uCameraForward;
 uniform vec3 uCameraRight;
 uniform vec3 uCameraUp;
+uniform float uCameraFarClip = 3.402823e+38;
 uniform vec3 uEnvironment;
 uniform vec3 uAmbient;
 #if NUXT_VOLUMES
@@ -1022,13 +1023,23 @@ vec3 RandomInUnitSphere()
     return vec3(radius * cos(angle), radius * sin(angle), z);
 }
 
-// coverage is the opacity of the pixel for a transparent background: 1 once a surface is hit, otherwise how much
-// of the light the fog along the ray absorbed.
+vec3 TraceMiss(vec3 radiance, vec3 throughput, bool primaryHit, inout float coverage)
+{
+    if (uTransparentBackground != 0 && !primaryHit)
+    {
+        coverage = clamp(1.0 - dot(throughput, vec3(1.0 / 3.0)), 0.0, 1.0);
+        return radiance;
+    }
+    return radiance + throughput * uEnvironment;
+}
+
+// Coverage for a transparent background is 1 on a surface hit, or the opacity of the fog along the ray.
 vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
 {
     vec3 radiance = vec3(0.0);
     vec3 throughput = vec3(1.0);
     int transparentLayers = 0;
+    float primaryRayLimit = min(uCameraFarClip / dot(direction, uCameraForward), 3.402823e+38);
 #if NUXT_VOLUMES
     int insideInstance = -1;
     int insideMaterial = -1;
@@ -1042,15 +1053,15 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
         int instanceIndex;
         float distance;
         vec3 barycentric;
-        if (!IntersectScene(origin, direction, 3.402823e+38, triangleIndex, instanceIndex, distance, barycentric))
-        {
-            if (uTransparentBackground != 0 && !primaryHit)
-            {
-                coverage = clamp(1.0 - dot(throughput, vec3(1.0 / 3.0)), 0.0, 1.0);
-                return radiance;
-            }
-            return radiance + throughput * uEnvironment;
-        }
+        float rayLimit = bounce == 0 ? primaryRayLimit : 3.402823e+38;
+#if NUXT_VOLUMES
+        // A volume boundary beyond the plane can still tell us the ray started inside fog.
+        float searchLimit = 3.402823e+38;
+#else
+        float searchLimit = rayLimit;
+#endif
+        if (!IntersectScene(origin, direction, searchLimit, triangleIndex, instanceIndex, distance, barycentric))
+            return TraceMiss(radiance, throughput, primaryHit, coverage);
 
         Triangle triangle = LoadTriangle(triangleIndex, instanceIndex);
 #if NUXT_SURFACE_GRAPHS || NUXT_VOLUMES
@@ -1059,11 +1070,12 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
         vec3 normal = TransformInstanceNormal(instanceIndex, InterpolatedNormal(triangle, barycentric));
 
 #if NUXT_VOLUMES
+        bool beyondClip = distance > rayLimit;
         // Inside a fog volume: integrate the medium up to this hit first.
         if (insideInstance >= 0)
         {
-            AccumulateVolume(origin, direction, distance, insideInstance, insideMaterial, entryBoundary,
-                graph.volume && instanceIndex == insideInstance, throughput, radiance);
+            AccumulateVolume(origin, direction, min(distance, rayLimit), insideInstance, insideMaterial, entryBoundary,
+                !beyondClip && graph.volume && instanceIndex == insideInstance, throughput, radiance);
             if (max(throughput.r, max(throughput.g, throughput.b)) <= 0.0)
             {
                 if (!primaryHit)
@@ -1084,17 +1096,22 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
                 else
                 {
                     // The ray started inside this volume; it ends at the surface just hit.
-                    AccumulateVolume(origin, direction, distance, instanceIndex, triangle.MaterialIndex, false, true,
+                    AccumulateVolume(origin, direction, min(distance, rayLimit), instanceIndex, triangle.MaterialIndex, false, !beyondClip,
                         throughput, radiance);
                 }
             }
             else if (instanceIndex == insideInstance)
                 insideInstance = -1;
+            if (beyondClip)
+                return TraceMiss(radiance, throughput, primaryHit, coverage);
             if (++transparentLayers > 32)
                 return radiance + throughput * uEnvironment;
             origin += direction * (distance + RayEpsilon);
+            primaryRayLimit -= distance + RayEpsilon;
             continue;
         }
+        if (beyondClip)
+            return TraceMiss(radiance, throughput, primaryHit, coverage);
 #endif
 
         vec2 uv = triangle.UvAB.xy * barycentric.x + triangle.UvAB.zw * barycentric.y + triangle.UvC.xy * barycentric.z;
@@ -1124,6 +1141,7 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
             if (++transparentLayers > 32)
                 return radiance + throughput * uEnvironment;
             origin += direction * (distance + RayEpsilon);
+            primaryRayLimit -= distance + RayEpsilon;
             continue;
         }
         transparentLayers = 0;

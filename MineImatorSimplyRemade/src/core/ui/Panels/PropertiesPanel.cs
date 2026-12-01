@@ -6319,6 +6319,7 @@ public partial class PropertiesPanel : UiPanel
                 _ctxMenuPos = ImGui.GetMousePos();
                 _openPropContextMenu = true;
             }
+            DrawCameraRenderDistanceControl(selectedCamera);
             ImGui.Spacing();
             DrawCameraBladeControls(selectedCamera);
             ImGui.Spacing();
@@ -6352,6 +6353,26 @@ public partial class PropertiesPanel : UiPanel
             if (changed) ProjectManager.Instance.SetDirty(true);
             RenderActiveCameraControl();
         }
+    }
+
+    private void DrawCameraRenderDistanceControl(CameraSceneObject selectedCamera)
+    {
+        const float unitsPerMeter = 16f;
+        const float clipGap = 0.0001f;
+        float minimum = (selectedCamera.Near + clipGap) * unitsPerMeter;
+        float distance = selectedCamera.Far * unitsPerMeter;
+        if (InputFloatEditor("Render Distance (px)##cameraRenderDistance", ref distance, 1f,
+                minimum, MathF.Max(minimum, 1_000_000f), "%.2f"))
+        {
+            ApplyToSelectedObjects(obj =>
+            {
+                if (obj is CameraSceneObject camera)
+                    camera.Far = MathF.Max(distance / unitsPerMeter, camera.Near + clipGap);
+            });
+            ProjectManager.Instance.SetDirty(true);
+        }
+        if (ImGui.IsItemHovered())
+            UiText.Tooltip(Localization.T("text.panel.properties.camera_render_distance_tooltip"));
     }
 
     private void RenderActiveCameraControl()

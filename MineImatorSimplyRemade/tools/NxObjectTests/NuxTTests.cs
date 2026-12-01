@@ -178,6 +178,22 @@ internal static partial class Program
             new NuxTSettings(1, 0), transparentBackground: true);
         NuxTAssert(opaqueSurface[3] == 255,
             "A primary ray that hits an opaque surface must produce a fully covered NuxT pixel.");
+        var clippedCamera = backgroundCamera with { FarClip = 0.9f };
+        byte[] clippedSurface = coveringScene.RenderSample(clippedCamera, 1, 1, 0, 7,
+            new NuxTSettings(1, 0), transparentBackground: true);
+        NuxTAssert(clippedSurface[3] == 0, "Geometry beyond the far clip must leave the raster sky visible.");
+
+        var clipThroughCutoutScene = new NuxTScene([
+            NuxTTriangleAtZ(-0.5f, new NuxTMaterial(Vector3.One, Vector3.Zero, AlphaClip: true,
+                AlbedoTexture: new NuxTTexture([255, 255, 255, 0], 1, 1))),
+            NuxTTriangleAtZ(-1f, new NuxTMaterial(Vector3.One, Vector3.Zero, Unlit: true))
+        ], Vector3.Zero);
+        byte[] unclippedEdge = clipThroughCutoutScene.RenderSample(backgroundCamera with { FarClip = 1.001f }, 3, 1, 0, 7,
+            new NuxTSettings(1, 0), transparentBackground: true);
+        byte[] clippedEdge = clipThroughCutoutScene.RenderSample(clippedCamera, 3, 1, 0, 7,
+            new NuxTSettings(1, 0), transparentBackground: true);
+        NuxTAssert(unclippedEdge[11] == 255 && clippedEdge[11] == 0,
+            "Off-axis rays clip at camera depth, even after skipping a transparent surface.");
 
         NuxTTriangle emitter = NuxTTriangleAtZ(0f, new NuxTMaterial(Vector3.One, new Vector3(4f, 2f, 1f)));
         var emissiveScene = new NuxTScene([emitter], Vector3.Zero);
@@ -1129,11 +1145,14 @@ internal static partial class Program
                         $"GPU {path} output must match CPU pixels (byte {i}: {actual[i]} vs {expected[i]}).");
             }
 
-            CompareGpuAndCpu(new NuxTScene(
+            var reflectionScene = new NuxTScene(
             [
                 NuxTTriangleAtZ(0f, new NuxTMaterial(Vector3.One, Vector3.Zero, Roughness: 0f, Reflection: 1f)),
                 NuxTTriangleAtZ(2f, new NuxTMaterial(Vector3.Zero, new Vector3(3f), Unlit: true))
-            ], Vector3.Zero), "reflection");
+            ], Vector3.Zero);
+            CompareGpuAndCpu(reflectionScene, "reflection");
+            CompareGpuAndCpu(reflectionScene, "reflection with primary surface clipped", camera with { FarClip = 0.9f });
+            CompareGpuAndCpu(reflectionScene, "reflection with only the primary ray clipped", camera with { FarClip = 1.1f });
             CompareGpuAndCpu(new NuxTScene(
             [
                 NuxTTriangleAtZ(0f, new NuxTMaterial(Vector3.One, Vector3.Zero, Roughness: 0f,

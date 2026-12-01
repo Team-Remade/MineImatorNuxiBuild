@@ -254,7 +254,10 @@ internal sealed class NuxTGeometryBuildCache
 
 public readonly record struct NuxTCamera(Vector3 Position, Vector3 Forward, Vector3 Up, float VerticalFovRadians)
 {
+    public float FarClip { get; init; } = float.MaxValue;
     public Vector3 Right => Vector3.Normalize(Vector3.Cross(Forward, Up));
+
+    internal float PrimaryRayLimit(NuxTRay ray) => MathF.Min(FarClip / Vector3.Dot(ray.Direction, Forward), float.MaxValue);
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
@@ -665,8 +668,9 @@ public sealed class NuxTScene
             {
                 uint pixelSeed = unchecked((uint)(seed * 747796405 + sampleIndex * 2891336453L + y * 277803737 + x));
                 var random = new NuxTRandom(pixelSeed);
-                Vector3 radiance = Trace(CreateCameraRay(camera, width, height, x, y, ref random),
-                    settings.MaxBounces, ref random, out bool primaryHit);
+                NuxTRay ray = CreateCameraRay(camera, width, height, x, y, ref random);
+                Vector3 radiance = Trace(ray, settings.MaxBounces, ref random, out bool primaryHit,
+                    camera.PrimaryRayLimit(ray));
                 int offset = ((y * width) + x) * 4;
                 WriteRgba(pixels, offset, transparentBackground && !primaryHit ? Vector3.Zero : radiance,
                     settings.Exposure);
@@ -680,7 +684,8 @@ public sealed class NuxTScene
     internal Vector3 Trace(NuxTRay ray, int maxBounces, ref NuxTRandom random) =>
         Trace(ray, maxBounces, ref random, out _);
 
-    internal Vector3 Trace(NuxTRay ray, int maxBounces, ref NuxTRandom random, out bool primaryHit)
+    internal Vector3 Trace(NuxTRay ray, int maxBounces, ref NuxTRandom random, out bool primaryHit,
+        float primaryRayLimit = float.MaxValue)
     {
         Vector3 radiance = Vector3.Zero;
         Vector3 throughput = Vector3.One;
@@ -688,7 +693,7 @@ public sealed class NuxTScene
         primaryHit = false;
         for (int bounce = 0; bounce <= maxBounces;)
         {
-            if (!TryIntersect(ray, RayEpsilon, float.MaxValue, out var hit))
+            if (!TryIntersect(ray, RayEpsilon, bounce == 0 ? primaryRayLimit : float.MaxValue, out var hit))
                 return radiance + throughput * EnvironmentColor;
 
             NuxTMaterial material = hit.Triangle.Material;
@@ -701,6 +706,7 @@ public sealed class NuxTScene
             {
                 if (++transparentLayers > 32)
                     return radiance + throughput * EnvironmentColor;
+                primaryRayLimit -= hit.Distance + RayEpsilon;
                 ray = ray with { Origin = hit.Position + ray.Direction * RayEpsilon };
                 continue;
             }
@@ -1285,7 +1291,8 @@ public sealed class NuxTProgressiveRenderer : IDisposable
                             (long)sample * 2891336453L + (long)y * 277803737L + x));
                         var random = new NuxTRandom(pixelSeed);
                         NuxTRay ray = NuxTScene.CreateCameraRay(camera, width, height, x, y, ref random);
-                        Vector3 radiance = scene.Trace(ray, settings.MaxBounces, ref random, out bool primaryHit);
+                        Vector3 radiance = scene.Trace(ray, settings.MaxBounces, ref random, out bool primaryHit,
+                            camera.PrimaryRayLimit(ray));
                         if (!transparentBackground || primaryHit)
                             accumulation[index] += new Vector4(radiance, 1f);
                     }

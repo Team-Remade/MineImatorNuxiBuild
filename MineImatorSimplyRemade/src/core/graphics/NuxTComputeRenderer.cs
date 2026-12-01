@@ -976,6 +976,7 @@ public sealed class NuxTComputeRenderer : IDisposable
         SetUniform("uCameraForward", camera.Forward);
         SetUniform("uCameraRight", camera.Right);
         SetUniform("uCameraUp", camera.Up);
+        SetUniform("uCameraFarClip", camera.FarClip);
         SetUniform("uEnvironment", scene.EnvironmentColor);
         SetUniform("uAmbient", scene.AmbientLight);
         SetUniform("uShaderGraphData", ShaderGraphTexture);
