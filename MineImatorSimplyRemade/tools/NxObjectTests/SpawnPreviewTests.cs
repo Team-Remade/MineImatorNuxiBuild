@@ -133,6 +133,50 @@ internal static partial class Program
                     Mesh.PointLights.Clear();
                     Console.WriteLine($"PASS {name} {Path.GetExtension(customPath)}: {changed} visible pixels; lighting-independent output");
                 }
+
+                BlockRegistry.Initialize();
+                category.SetValue(spawn, "Blocks");
+                typeof(SpawnMenu).GetField("_placeWithCursor", flags)!.SetValue(spawn, false);
+                var trySpawnBlock = typeof(SpawnMenu).GetMethod("TrySpawnBlock", flags)!;
+                var bannerPixels = new List<byte[]>();
+                foreach (var (block, model, color) in new[]
+                {
+                    ("red_banner", "standing_banner", "red"),
+                    ("blue_banner", "standing_banner", "blue"),
+                    ("red_wall_banner", "wall_banner", "red")
+                })
+                {
+                    int blockIndex = BlockRegistry.Blocks.ToList().IndexOf(block);
+                    Check(blockIndex >= 0, $"{block} is listed in Blocks");
+                    index.SetValue(spawn, blockIndex);
+                    update.Invoke(spawn, [0d]);
+                    Check(rootField.GetValue(spawn) is SceneObject preview &&
+                          Path.GetFileNameWithoutExtension(preview.SourceAssetPath) == model &&
+                          preview.BannerBaseColor == color, $"{block} previews the correct dyed prop rig");
+                    byte[] pixels = ReadPixels((PreviewRenderer)rendererField.GetValue(spawn)!);
+                    Check(Enumerable.Range(0, pixels.Length / 4).Count(i =>
+                        Math.Abs(pixels[4 * i] - 31) > 2 || Math.Abs(pixels[4 * i + 1] - 31) > 2 ||
+                        Math.Abs(pixels[4 * i + 2] - 36) > 2) > 100, $"{block} draws visible preview pixels");
+                    bannerPixels.Add(pixels);
+                    Check(viewport.SceneObjects.Count == 0, "Banner preview is detached");
+
+                    trySpawnBlock.Invoke(spawn, []);
+                    var banner = viewport.SceneObjects.Single();
+                    Equal(block, banner.ObjectType, "Spawned banner retains the chosen block name");
+                    Check(banner.HasBannerPattern && banner.BannerBaseColor == color &&
+                          Path.GetFileNameWithoutExtension(banner.SourceAssetPath) == model &&
+                          banner.Children.Count > 0, "Spawned banner retains the correct rig and dye");
+                    var entry = ProjectSceneSerializer.SerializeObjectForLibrary(banner);
+                    var restored = ProjectSceneSerializer.SpawnObjectFromEntry(entry, viewport, spawn)!;
+                    Check(restored.HasBannerPattern && restored.BannerBaseColor == color &&
+                          restored.GetMeshInstancesRecursively().Any(), "Restored banner retains its dye and geometry");
+                    foreach (var root in viewport.SceneObjects)
+                        foreach (var mesh in root.GetMeshInstancesRecursively()) mesh.Dispose();
+                    viewport.SceneObjects.Clear();
+                }
+                Check(!bannerPixels[0].SequenceEqual(bannerPixels[1]), "Banner dye changes rendered pixels");
+                Check(!bannerPixels[0].SequenceEqual(bannerPixels[2]), "Standing and wall banners render differently");
+                Console.WriteLine("PASS Blocks banner previews, spawning and restore");
             }
             finally
             {

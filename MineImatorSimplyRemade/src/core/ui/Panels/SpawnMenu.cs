@@ -899,8 +899,14 @@ public partial class SpawnMenu : UiPanel
                     return new List<Mesh>();
 
                 string blockName = BlockRegistry.Blocks[_selectedObjectIndex];
+                if (GetBlockBannerModel(blockName) is { } bannerModel)
+                {
+                    _previewCharacter = BuildBlockBanner(blockName, bannerModel);
+                    return new List<Mesh>();
+                }
+
                 int variantIdx   = _selectedVariantIndex >= 0 ? _selectedVariantIndex : 0;
-                var variants     = BlockRegistry.GetVariants(blockName, _spawnResourcePackId);
+                var variants     = GetSpawnBlockVariants(blockName);
                 if (variants.Count == 0) return new List<Mesh>();
                 if (variantIdx >= variants.Count) variantIdx = 0;
 
@@ -2031,7 +2037,7 @@ public partial class SpawnMenu : UiPanel
         {
             string blockName = BlockRegistry.Blocks[_selectedObjectIndex];
             int variantIdx   = _selectedVariantIndex >= 0 ? _selectedVariantIndex : 0;
-            var variants     = BlockRegistry.GetVariants(blockName, _spawnResourcePackId);
+            var variants     = GetSpawnBlockVariants(blockName);
 
             if (variants.Count > 0 && variantIdx < variants.Count)
             {
@@ -2617,7 +2623,7 @@ public partial class SpawnMenu : UiPanel
             var blockList = BlockRegistry.Blocks;
             return _selectedObjectIndex >= 0 &&
                    _selectedObjectIndex < blockList.Count &&
-                   BlockRegistry.GetVariants(blockList[_selectedObjectIndex], _spawnResourcePackId).Count > 0;
+                   GetSpawnBlockVariants(blockList[_selectedObjectIndex]).Count > 0;
         }
 
         if (IsModelCatalogCategory)
@@ -2701,7 +2707,7 @@ public partial class SpawnMenu : UiPanel
     private void OnBlockSelected(string blockName)
     {
         _currentVariants.Clear();
-        var variants = BlockRegistry.GetVariants(blockName, _spawnResourcePackId);
+        var variants = GetSpawnBlockVariants(blockName);
         foreach (var v in variants)
             _currentVariants.Add(v.VariantKey);
     }
@@ -6197,10 +6203,18 @@ public partial class SpawnMenu : UiPanel
         if (_selectedObjectIndex >= blockList.Count) return;
 
         string blockName = blockList[_selectedObjectIndex];
+        if (GetBlockBannerModel(blockName) is { } bannerModel)
+        {
+            SpawnWithCursor(() => BuildBlockBanner(blockName, bannerModel) is { } banner
+                ? RegisterBannerProp(banner, blockName, "")
+                : null);
+            _isOpen = false;
+            return;
+        }
 
         // Default to first variant if none explicitly selected
         int variantIndex = _selectedVariantIndex >= 0 ? _selectedVariantIndex : 0;
-        var variants = BlockRegistry.GetVariants(blockName, _spawnResourcePackId);
+        var variants = GetSpawnBlockVariants(blockName);
         if (variants.Count == 0) return;
         if (variantIndex >= variants.Count) variantIndex = 0;
 

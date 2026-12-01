@@ -588,6 +588,8 @@ Equipment models and special-block/prop models are available as standalone
 objects in the **Equipment** and **Props** spawn categories, with model
 previews and compatible texture variants. Equipment is not automatically
 attached to a character yet.
+Standing and wall banners in **Blocks** preview and spawn the bundled banner
+props in the block's dye color, rather than using resource-pack block geometry.
 
 ## Contributing
 

@@ -201,7 +201,9 @@ Coverage and prerequisites:
   `--spawn-preview-graphics`
   also checks the armor editor's left-hand modal preview, exact pixel parity
   with original and spawned armor, and outfit reload with OpenGL 3.3 and the
-  application's full asset data.
+  application's full asset data. It also checks the Blocks tab's dyed standing
+  and wall banner previews, spawning, and restore. Run it with the harness
+  output directed to the application bin folder so the full catalog resolves.
 - `--backups`: preference defaults/persistence, timed snapshots, retention,
   failure safety, and preservation of unsaved edits without a GPU.
 - `--texture-sheets`: import validation, exact rectangular tile pixels and alpha,
