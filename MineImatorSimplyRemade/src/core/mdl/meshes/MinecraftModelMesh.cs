@@ -505,7 +505,7 @@ public static class MinecraftModelMesh
         else
         {
             mesh = new Mesh(gl);
-            vec2[] uvs = [new(0, 0), new(1, 0), new(1, 1), new(0, 1)];
+            vec2[] uvs = FullFaceUv;
             for (int z = 0; z < tileZ; z++)
             for (int y = 0; y < tileY; y++)
             for (int x = 0; x < tileX; x++)
@@ -553,10 +553,7 @@ public static class MinecraftModelMesh
 
         mesh.IsTranslucent = model?.ForceTranslucent == true || TerrainAtlas.IsTextureTranslucent(textureKey);
 
-        var uvCorners = new vec2[]
-        {
-            new vec2(0, 0), new vec2(1, 0), new vec2(1, 1), new vec2(0, 1)
-        };
+        var uvCorners = FullFaceUv;
 
         for (int tz = 0; tz < tileZ; tz++)
         for (int ty = 0; ty < tileY; ty++)
@@ -581,41 +578,8 @@ public static class MinecraftModelMesh
     {
         if (hasNeighbor) return;
 
-        var (x0, y0, z0, x1, y1, z1) = faceName switch
-        {
-            "down"  => (0f, 0f, 0f, 1f, 0f, 1f),
-            "up"    => (0f, 1f, 0f, 1f, 1f, 1f),
-            "north" => (0f, 0f, 0f, 1f, 1f, 0f),
-            "south" => (0f, 0f, 1f, 1f, 1f, 1f),
-            "west"  => (0f, 0f, 0f, 0f, 1f, 1f),
-            "east"  => (1f, 0f, 0f, 1f, 1f, 1f),
-            _       => (0f, 0f, 0f, 0f, 0f, 0f)
-        };
-
-        (vec3 v0, vec3 v1, vec3 v2, vec3 v3) = FaceQuad(faceName, x0, y0, z0, x1, y1, z1);
-        vec3 n = FaceNormal(faceName);
-        v0 += offset; v1 += offset; v2 += offset; v3 += offset;
-
-            if (faceName is "east" or "up" or "south" or "west")
-            {
-                // Positive-direction faces: (V0,V3,V2) and (V0,V2,V1) — CCW
-                mesh.Vertices.Add(v0); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[0]);
-                mesh.Vertices.Add(v3); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[3]);
-                mesh.Vertices.Add(v2); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[2]);
-                mesh.Vertices.Add(v0); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[0]);
-                mesh.Vertices.Add(v2); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[2]);
-                mesh.Vertices.Add(v1); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[1]);
-            }
-            else
-            {
-                // Negative-direction faces: (V0,V1,V2) and (V0,V2,V3) — CCW
-                mesh.Vertices.Add(v0); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[0]);
-                mesh.Vertices.Add(v1); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[1]);
-                mesh.Vertices.Add(v2); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[2]);
-                mesh.Vertices.Add(v0); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[0]);
-                mesh.Vertices.Add(v2); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[2]);
-                mesh.Vertices.Add(v3); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[3]);
-            }
+        var quad = QuadForFace(faceName, offset.x, offset.y, offset.z, offset.x + 1, offset.y + 1, offset.z + 1);
+        AppendFace(mesh.Vertices, mesh.Normals, mesh.TexCoords, quad, NormalForFace(faceName), uvCorners);
     }
 
     private static uint PickFallbackTexture(ResolvedBlockModel? model, string? blockNameHint, string resourcePackId,
@@ -722,32 +686,7 @@ public static class MinecraftModelMesh
         return mesh;
     }
 
-    // Same vertex order as QuadForFace but using direct world-space coords.
-    private static (vec3, vec3, vec3, vec3) FaceQuad(string face,
-        float x0, float y0, float z0, float x1, float y1, float z1)
-    {
-        return face switch
-        {
-            "down"  => (new vec3(x0, y0, z0), new vec3(x1, y0, z0), new vec3(x1, y0, z1), new vec3(x0, y0, z1)),
-            "up"    => (new vec3(x0, y1, z0), new vec3(x1, y1, z0), new vec3(x1, y1, z1), new vec3(x0, y1, z1)),
-            "north" => (new vec3(x0, y1, z0), new vec3(x1, y1, z0), new vec3(x1, y0, z0), new vec3(x0, y0, z0)),
-            "south" => (new vec3(x0, y1, z1), new vec3(x1, y1, z1), new vec3(x1, y0, z1), new vec3(x0, y0, z1)),
-            "west"  => (new vec3(x0, y1, z0), new vec3(x0, y1, z1), new vec3(x0, y0, z1), new vec3(x0, y0, z0)),
-            "east"  => (new vec3(x1, y1, z1), new vec3(x1, y1, z0), new vec3(x1, y0, z0), new vec3(x1, y0, z1)),
-            _       => (vec3.Zero, vec3.Zero, vec3.Zero, vec3.Zero)
-        };
-    }
-
-    private static vec3 FaceNormal(string face) => face switch
-    {
-        "down"  => new vec3( 0, -1,  0),
-        "up"    => new vec3( 0,  1,  0),
-        "north" => new vec3( 0,  0, -1),
-        "south" => new vec3( 0,  0,  1),
-        "west"  => new vec3(-1,  0,  0),
-        "east"  => new vec3( 1,  0,  0),
-        _       => vec3.UnitY
-    };
+    private static readonly vec2[] FullFaceUv = [new(0, 0), new(1, 0), new(1, 1), new(0, 1)];
 
     // ── Element geometry builder ──────────────────────────────────────────────
 
@@ -829,32 +768,7 @@ public static class MinecraftModelMesh
 
             var (verts, norms, uvs, _, _, _, _) = group;
 
-            // Determine UV from face data or derive from face extents
-            float uMin, vMin, uMax, vMax;
-            if (face.Uv != null)
-            {
-                uMin = face.Uv[0] / 16f;
-                vMin = face.Uv[1] / 16f;
-                uMax = face.Uv[2] / 16f;
-                vMax = face.Uv[3] / 16f;
-            }
-            else
-            {
-                (uMin, vMin, uMax, vMax) = DefaultUvForFace(faceName, element);
-            }
-
-            // Remap UV into CTM tile sub-region if a CTM tile is being used
-            if (ctmTile != null)
-            {
-                uMin = ctmTile.UMin + uMin * (ctmTile.UMax - ctmTile.UMin);
-                uMax = ctmTile.UMin + uMax * (ctmTile.UMax - ctmTile.UMin);
-                vMin = ctmTile.VMin + vMin * (ctmTile.VMax - ctmTile.VMin);
-                vMax = ctmTile.VMin + vMax * (ctmTile.VMax - ctmTile.VMin);
-            }
-
-            // Apply face UV rotation
-            var (ru0, rv0, ru1, rv1, ru2, rv2, ru3, rv3) =
-                RotateUv(face.Rotation, uMin, vMin, uMax, vMax);
+            var uv = GetFaceUv(faceName, element, face, ctmTile);
 
             // Build quad vertices + normals + UVs for this face
             (vec3 v0, vec3 v1, vec3 v2, vec3 v3) = QuadForFace(faceName, x0, y0, z0, x1, y1, z1);
@@ -867,43 +781,34 @@ public static class MinecraftModelMesh
             v3 = TransformPoint(transform, v3) + tileOffset;
             normal = TransformNormal(transform, normal);
 
-            if (faceName is "east" or "up" or "south" or "west" or "down")
-            {
-                // Positive-direction faces: (V0,V3,V2) and (V0,V2,V1) — CCW
-                verts.Add(v0); norms.Add(normal); uvs.Add(new vec2(ru0, rv0));
-                verts.Add(v3); norms.Add(normal); uvs.Add(new vec2(ru3, rv3));
-                verts.Add(v2); norms.Add(normal); uvs.Add(new vec2(ru2, rv2));
-                verts.Add(v0); norms.Add(normal); uvs.Add(new vec2(ru0, rv0));
-                verts.Add(v2); norms.Add(normal); uvs.Add(new vec2(ru2, rv2));
-                verts.Add(v1); norms.Add(normal); uvs.Add(new vec2(ru1, rv1));
-            }
-            else
-            {
-                // Negative-direction faces: (V0,V1,V2) and (V0,V2,V3) — CCW
-                verts.Add(v0); norms.Add(normal); uvs.Add(new vec2(ru0, rv0));
-                verts.Add(v1); norms.Add(normal); uvs.Add(new vec2(ru1, rv1));
-                verts.Add(v2); norms.Add(normal); uvs.Add(new vec2(ru2, rv2));
-                verts.Add(v0); norms.Add(normal); uvs.Add(new vec2(ru0, rv0));
-                verts.Add(v2); norms.Add(normal); uvs.Add(new vec2(ru2, rv2));
-                verts.Add(v3); norms.Add(normal); uvs.Add(new vec2(ru3, rv3));
-            }
+            AppendFace(verts, norms, uvs, (v0, v1, v2, v3), normal, uv);
         }
     }
 
     // ── Face geometry helpers ─────────────────────────────────────────────────
 
-    private static (vec3, vec3, vec3, vec3) QuadForFace(
+    internal static void AppendFace(List<vec3> vertices, List<vec3> normals, List<vec2> texCoords,
+        (vec3 v0, vec3 v1, vec3 v2, vec3 v3) quad, vec3 normal, vec2[] uv)
+    {
+        var (v0, v1, v2, v3) = quad;
+        // Reverse the exterior image corner order for counterclockwise triangles.
+        vertices.Add(v0); normals.Add(normal); texCoords.Add(uv[0]);
+        vertices.Add(v3); normals.Add(normal); texCoords.Add(uv[3]);
+        vertices.Add(v2); normals.Add(normal); texCoords.Add(uv[2]);
+        vertices.Add(v0); normals.Add(normal); texCoords.Add(uv[0]);
+        vertices.Add(v2); normals.Add(normal); texCoords.Add(uv[2]);
+        vertices.Add(v1); normals.Add(normal); texCoords.Add(uv[1]);
+    }
+
+    internal static (vec3, vec3, vec3, vec3) QuadForFace(
         string face, float x0, float y0, float z0, float x1, float y1, float z1)
     {
-        // Vertex order: V0=TL, V1=TR, V2=BR, V3=BL when viewed from outside.
-        // West and down use Mojang's original vertex order (V0=BL for up/down,
-        // V0↔V1, V2↔V3 for west); up uses the standard V0=TL convention.
-        // Down/north use negative-face winding; west uses positive-face winding.
+        // Minecraft image corners: top-left, top-right, bottom-right, bottom-left from outside.
         return face switch
         {
             "down"  => (new vec3(x0, y0, z1), new vec3(x1, y0, z1), new vec3(x1, y0, z0), new vec3(x0, y0, z0)),
             "up"    => (new vec3(x0, y1, z0), new vec3(x1, y1, z0), new vec3(x1, y1, z1), new vec3(x0, y1, z1)),
-            "north" => (new vec3(x0, y1, z0), new vec3(x1, y1, z0), new vec3(x1, y0, z0), new vec3(x0, y0, z0)),
+            "north" => (new vec3(x1, y1, z0), new vec3(x0, y1, z0), new vec3(x0, y0, z0), new vec3(x1, y0, z0)),
             "south" => (new vec3(x0, y1, z1), new vec3(x1, y1, z1), new vec3(x1, y0, z1), new vec3(x0, y0, z1)),
             "west"  => (new vec3(x0, y1, z0), new vec3(x0, y1, z1), new vec3(x0, y0, z1), new vec3(x0, y0, z0)),
             "east"  => (new vec3(x1, y1, z1), new vec3(x1, y1, z0), new vec3(x1, y0, z0), new vec3(x1, y0, z1)),
@@ -911,7 +816,7 @@ public static class MinecraftModelMesh
         };
     }
 
-    private static vec3 NormalForFace(string face)
+    internal static vec3 NormalForFace(string face)
     {
         return face switch
         {
@@ -938,46 +843,40 @@ public static class MinecraftModelMesh
 
         return face switch
         {
-            "down"  => (x0 / 16f, z0 / 16f, x1 / 16f, z1 / 16f),
-            "up"    => (x0 / 16f, z1 / 16f, x1 / 16f, z0 / 16f),
-            "north" => (x1 / 16f, (16f - y1) / 16f, x0 / 16f, (16f - y0) / 16f),
+            "down"  => (x0 / 16f, (16f - z1) / 16f, x1 / 16f, (16f - z0) / 16f),
+            "up"    => (x0 / 16f, z0 / 16f, x1 / 16f, z1 / 16f),
+            "north" => ((16f - x1) / 16f, (16f - y1) / 16f, (16f - x0) / 16f, (16f - y0) / 16f),
             "south" => (x0 / 16f, (16f - y1) / 16f, x1 / 16f, (16f - y0) / 16f),
             "west"  => (z0 / 16f, (16f - y1) / 16f, z1 / 16f, (16f - y0) / 16f),
-            "east"  => (z1 / 16f, (16f - y1) / 16f, z0 / 16f, (16f - y0) / 16f),
+            "east"  => ((16f - z1) / 16f, (16f - y1) / 16f, (16f - z0) / 16f, (16f - y0) / 16f),
             _       => (0f, 0f, 1f, 1f)
         };
     }
 
-    // ── UV rotation ───────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Applies a UV rotation (0/90/180/270 degrees) to the four corner UVs of a
-    /// quad by remapping which corner of the original UV rectangle each vertex
-    /// receives.
-    ///
-    /// All quad faces use V0=TL, V1=TR, V2=BR, V3=BL (CCW from outside).
-    /// A clockwise rotation of N degrees maps to a backward shift of N/90 steps
-    /// through the corner array: step = (4 - rotation/90) % 4.
-    /// </summary>
-    private static (float, float, float, float, float, float, float, float)
-        RotateUv(int rotation, float uMin, float vMin, float uMax, float vMax)
+    internal static vec2[] GetFaceUv(string faceName, BlockModelElement element, BlockModelFace face,
+        CtmResolvedTile? ctmTile = null)
     {
-        var corners = new[]
+        var (u0, v0, u1, v1) = face.Uv is { Length: 4 } uv
+            ? (uv[0] / 16f, uv[1] / 16f, uv[2] / 16f, uv[3] / 16f)
+            : DefaultUvForFace(faceName, element);
+
+        if (ctmTile != null)
         {
-            (uMin, vMin), // 0 = TL
-            (uMax, vMin), // 1 = TR
-            (uMax, vMax), // 2 = BR
-            (uMin, vMax)  // 3 = BL
+            u0 = ctmTile.UMin + u0 * (ctmTile.UMax - ctmTile.UMin);
+            u1 = ctmTile.UMin + u1 * (ctmTile.UMax - ctmTile.UMin);
+            v0 = ctmTile.VMin + v0 * (ctmTile.VMax - ctmTile.VMin);
+            v1 = ctmTile.VMin + v1 * (ctmTile.VMax - ctmTile.VMin);
+        }
+
+        vec2 tl = new(u0, v0), tr = new(u1, v0), br = new(u1, v1), bl = new(u0, v1);
+        // A clockwise quarter-turn moves the bottom-left sample to the top-left.
+        return ((face.Rotation / 90 % 4 + 4) % 4) switch
+        {
+            1 => [bl, tl, tr, br],
+            2 => [br, bl, tl, tr],
+            3 => [tr, br, bl, tl],
+            _ => [tl, tr, br, bl]
         };
-
-        int step = (4 - (rotation / 90) % 4) % 4;
-
-        var (ru0, rv0) = corners[(step + 0) % 4];
-        var (ru1, rv1) = corners[(step + 1) % 4];
-        var (ru2, rv2) = corners[(step + 2) % 4];
-        var (ru3, rv3) = corners[(step + 3) % 4];
-
-        return (ru0, rv0, ru1, rv1, ru2, rv2, ru3, rv3);
     }
 
     // ── Element rotation ──────────────────────────────────────────────────────

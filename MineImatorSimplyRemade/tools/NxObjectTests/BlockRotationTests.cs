@@ -35,7 +35,7 @@ internal static partial class Program
                 [typeof(string), typeof(JsonObject), typeof(string)])!;
             foreach (string name in new[]
                      {
-                         "stone_button", "oak_button", "oak_trapdoor", "oak_door", "iron_door", "spruce_door",
+                         "gold_block", "stone_button", "oak_button", "oak_trapdoor", "oak_door", "iron_door", "spruce_door",
                          "birch_door", "jungle_door", "acacia_door", "dark_oak_door", "oak_fence",
                          "nether_brick_fence", "oak_fence_gate", "glass_pane", "black_stained_glass", "oak_log",
                          "white_carpet", "orange_carpet", "magenta_carpet", "light_blue_carpet", "yellow_carpet",
@@ -266,7 +266,7 @@ internal static partial class Program
             }
 
             List<(vec3 Position, vec3 Normal)> ImportStates(string label, (int X, int Z, string State)[] states,
-                bool checkTranslucent = false)
+                bool checkTranslucent = false, Action<SceneObject>? inspect = null)
             {
                 int maxX = states.Max(state => state.X);
                 int maxZ = states.Max(state => state.Z);
@@ -280,6 +280,7 @@ internal static partial class Program
                     throw new InvalidOperationException("Failed importing " + label);
                 try
                 {
+                    inspect?.Invoke(terrain);
                     if (checkTranslucent)
                     {
                         var meshes = terrain.Visuals.OfType<Mesh>().ToArray();
@@ -293,6 +294,99 @@ internal static partial class Program
                     return geometry;
                 }
                 finally { DisposeObject(terrain); }
+            }
+
+            void CheckCubeUvs(IEnumerable<Mesh> meshes, string label, bool authored = false)
+            {
+                var vertices = meshes.SelectMany(mesh => mesh.Vertices.Select((p, i) =>
+                    (Position: p, Normal: mesh.Normals[i], Uv: mesh.TexCoords[i]))).ToArray();
+                foreach (var (normal, right, down) in new[]
+                {
+                    (-vec3.UnitX, vec3.UnitZ, -vec3.UnitY),
+                    (vec3.UnitX, -vec3.UnitZ, -vec3.UnitY),
+                    (-vec3.UnitY, vec3.UnitX, -vec3.UnitZ),
+                    (vec3.UnitY, vec3.UnitX, vec3.UnitZ),
+                    (-vec3.UnitZ, -vec3.UnitX, -vec3.UnitY),
+                    (vec3.UnitZ, vec3.UnitX, -vec3.UnitY)
+                })
+                {
+                    var face = vertices.Where(vertex => vertex.Normal == normal).ToArray();
+                    string side = $"{label}, normal {normal}";
+                    Equal(6, face.Length, side + ": face vertex count");
+                    for (int i = 0; i < face.Length; i += 3)
+                        Check(vec3.Dot(vec3.Cross(face[i + 1].Position - face[i].Position,
+                            face[i + 2].Position - face[i].Position), normal) > 0, side + ": outward winding");
+                    float left = face.Min(vertex => vec3.Dot(vertex.Position, right));
+                    float top = face.Min(vertex => vec3.Dot(vertex.Position, down));
+                    foreach (var vertex in face)
+                    {
+                        float x = vec3.Dot(vertex.Position, right) - left;
+                        float y = vec3.Dot(vertex.Position, down) - top;
+                        // Authored rectangle has reversed U and a clockwise quarter-turn.
+                        Near(authored ? 0.75f - 0.625f * y : x, vertex.Uv.x, side + ": U");
+                        Near(authored ? 0.875f - 0.625f * x : y, vertex.Uv.y, side + ": V");
+                    }
+                }
+            }
+
+            var uvModel = MakeTestModel([0, 0, 0], [16, 16, 16]);
+            using (var implicitCube = MinecraftModelMesh.Build(gl, uvModel, textureLoader: _ => 1).Single())
+                CheckCubeUvs([implicitCube], "Implicit block UVs");
+            foreach (var face in uvModel.Elements[0].Faces.Values)
+            {
+                face.Uv = [12, 4, 2, 14];
+                face.Rotation = 90;
+            }
+            using (var authoredCube = MinecraftModelMesh.Build(gl, uvModel, textureLoader: _ => 1).Single())
+                CheckCubeUvs([authoredCube], "Authored block UVs", authored: true);
+
+            uint testTexture = gl.GenTexture();
+            TerrainAtlas.Textures.Add("gold_block", testTexture);
+            try
+            {
+                gl.BindTexture(GLEnum.Texture2D, testTexture);
+                byte[] colors = [255, 0, 0, 255, 0, 0, 255, 255];
+                fixed (byte* pixels = colors)
+                    gl.TexImage2D(GLEnum.Texture2D, 0, (int)GLEnum.Rgba8, 2, 1, 0,
+                        GLEnum.Rgba, GLEnum.UnsignedByte, pixels);
+                gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
+                gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
+
+                using var fallback = MinecraftModelMesh.BuildTexturedFallbackCube(gl, null, blockNameHint: "gold_block");
+                CheckCubeUvs([fallback], "Textured fallback UVs");
+                ImportStates("Gold block schematic UVs", [(0, 0, "minecraft:gold_block")],
+                    inspect: terrain =>
+                    {
+                        CheckCubeUvs(terrain.Visuals, "Culled schematic UVs");
+                        var mesh = terrain.Visuals.Single();
+                        mesh.Unlit = true;
+                        var world = terrain.GetWorldMatrix();
+                        var min = new vec3(mesh.Vertices.Min(p => p.x), mesh.Vertices.Min(p => p.y), mesh.Vertices.Min(p => p.z));
+                        var max = new vec3(mesh.Vertices.Max(p => p.x), mesh.Vertices.Max(p => p.y), mesh.Vertices.Max(p => p.z));
+                        var center = (world * new vec4((min + max) * 0.5f, 1)).xyz;
+                        gl.Viewport(0, 0, 64, 64);
+                        gl.Disable(GLEnum.Blend);
+                        gl.Enable(GLEnum.CullFace);
+                        gl.Enable(GLEnum.DepthTest);
+                        var projection = mat4.Ortho(-0.5f, 0.5f, -0.5f, 0.5f, 0.1f, 10f);
+                        byte* sample = stackalloc byte[4];
+                        foreach (var normal in new[] { -vec3.UnitX, -vec3.UnitY, vec3.UnitZ })
+                        {
+                            gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+                            var view = mat4.LookAt(center + normal * 3, center,
+                                normal == -vec3.UnitY ? vec3.UnitZ : vec3.UnitY);
+                            mesh.Render(world, view, projection, useSceneLighting: false);
+                            gl.ReadPixels(16, 32, 1, 1, GLEnum.Rgba, GLEnum.UnsignedByte, sample);
+                            Check(sample[0] > 200 && sample[2] < 20, $"Schematic face {normal}: red on left");
+                            gl.ReadPixels(48, 32, 1, 1, GLEnum.Rgba, GLEnum.UnsignedByte, sample);
+                            Check(sample[2] > 200 && sample[0] < 20, $"Schematic face {normal}: blue on right");
+                        }
+                    });
+            }
+            finally
+            {
+                TerrainAtlas.Textures.Remove("gold_block");
+                gl.DeleteTexture(testTexture);
             }
 
             void SameImportedGeometry(string label,

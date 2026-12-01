@@ -4647,7 +4647,7 @@ public partial class SpawnMenu : UiPanel
             string resolvedTexKey = TerrainAtlas.ResolveTextureKey(texKey, GetEffectiveBlockTextureSourceId(blockName), blockName);
             if (!TerrainAtlas.Textures.TryGetValue(resolvedTexKey, out uint texId) || texId == 0) return null;
 
-            var uv = GetFaceUv(faceName, face.Uv, face.Rotation);
+            var uv = MinecraftModelMesh.GetFaceUv(faceName, element, face);
             return new CubeFaceInfo
             {
                 TextureId = texId,
@@ -4718,10 +4718,11 @@ public partial class SpawnMenu : UiPanel
             set.South = oldWest;
             set.West = oldNorth;
 
+            // A Y turn looks opposite from above and below the cube.
             foreach (var face in set.Up)
-                face.Uv = [face.Uv[3], face.Uv[0], face.Uv[1], face.Uv[2]];
-            foreach (var face in set.Down)
                 face.Uv = [face.Uv[1], face.Uv[2], face.Uv[3], face.Uv[0]];
+            foreach (var face in set.Down)
+                face.Uv = [face.Uv[3], face.Uv[0], face.Uv[1], face.Uv[2]];
 
             float oldMinX = set.Min.x;
             float oldMaxX = set.Max.x;
@@ -4730,51 +4731,6 @@ public partial class SpawnMenu : UiPanel
             set.Min = new vec3(oldMinZ, set.Min.y, -oldMaxX);
             set.Max = new vec3(oldMaxZ, set.Max.y, -oldMinX);
         }
-    }
-
-    private static vec2[] GetFaceUv(string faceName, float[]? uvTag, int rotation)
-    {
-        float uMin;
-        float vMin;
-        float uMax;
-        float vMax;
-
-        if (uvTag != null && uvTag.Length == 4)
-        {
-            uMin = uvTag[0] / 16f;
-            vMin = uvTag[1] / 16f;
-            uMax = uvTag[2] / 16f;
-            vMax = uvTag[3] / 16f;
-        }
-        else
-        {
-            (uMin, vMin, uMax, vMax) = faceName switch
-            {
-                "down" => (0f, 0f, 1f, 1f),
-                "up" => (0f, 1f, 1f, 0f),
-                "north" => (1f, 0f, 0f, 1f),
-                "south" => (0f, 0f, 1f, 1f),
-                "west" => (0f, 0f, 1f, 1f),
-                "east" => (1f, 0f, 0f, 1f),
-                _ => (0f, 0f, 1f, 1f)
-            };
-        }
-
-        (float u, float v)[] corners = rotation switch
-        {
-            90 => new[] { (uMin, vMax), (uMin, vMin), (uMax, vMin), (uMax, vMax) },
-            180 => new[] { (uMax, vMax), (uMin, vMax), (uMin, vMin), (uMax, vMin) },
-            270 => new[] { (uMax, vMin), (uMax, vMax), (uMin, vMax), (uMin, vMin) },
-            _ => new[] { (uMin, vMin), (uMax, vMin), (uMax, vMax), (uMin, vMax) }
-        };
-
-        return new[]
-        {
-            new vec2(corners[0].u, corners[0].v),
-            new vec2(corners[1].u, corners[1].v),
-            new vec2(corners[2].u, corners[2].v),
-            new vec2(corners[3].u, corners[3].v)
-        };
     }
 
     private List<MeshTemplate> BuildVariantTemplates(BlockVariantEntry variant, string blockName)
@@ -5104,66 +5060,10 @@ public partial class SpawnMenu : UiPanel
             biomeTint: face.BiomeTint, terrainWindKind: face.TerrainWindKind, isTranslucent: face.IsTranslucent);
         acc.AutoEmissionCenters?.Add(new vec3(px, py, pz));
 
-        vec3 v0;
-        vec3 v1;
-        vec3 v2;
-        vec3 v3;
-        vec3 n;
-
-        switch (faceName)
-        {
-            case "up":
-                v0 = new vec3(px + min.x, py + max.y, pz + max.z);
-                v1 = new vec3(px + max.x, py + max.y, pz + max.z);
-                v2 = new vec3(px + max.x, py + max.y, pz + min.z);
-                v3 = new vec3(px + min.x, py + max.y, pz + min.z);
-                n = new vec3(0f, 1f, 0f);
-                break;
-            case "down":
-                v0 = new vec3(px + min.x, py + min.y, pz + min.z);
-                v1 = new vec3(px + max.x, py + min.y, pz + min.z);
-                v2 = new vec3(px + max.x, py + min.y, pz + max.z);
-                v3 = new vec3(px + min.x, py + min.y, pz + max.z);
-                n = new vec3(0f, -1f, 0f);
-                break;
-            case "north":
-                v0 = new vec3(px + min.x, py + max.y, pz + min.z);
-                v1 = new vec3(px + max.x, py + max.y, pz + min.z);
-                v2 = new vec3(px + max.x, py + min.y, pz + min.z);
-                v3 = new vec3(px + min.x, py + min.y, pz + min.z);
-                n = new vec3(0f, 0f, -1f);
-                break;
-            case "south":
-                v0 = new vec3(px + max.x, py + max.y, pz + max.z);
-                v1 = new vec3(px + min.x, py + max.y, pz + max.z);
-                v2 = new vec3(px + min.x, py + min.y, pz + max.z);
-                v3 = new vec3(px + max.x, py + min.y, pz + max.z);
-                n = new vec3(0f, 0f, 1f);
-                break;
-            case "west":
-                v0 = new vec3(px + min.x, py + max.y, pz + max.z);
-                v1 = new vec3(px + min.x, py + max.y, pz + min.z);
-                v2 = new vec3(px + min.x, py + min.y, pz + min.z);
-                v3 = new vec3(px + min.x, py + min.y, pz + max.z);
-                n = new vec3(-1f, 0f, 0f);
-                break;
-            default: // east
-                v0 = new vec3(px + max.x, py + max.y, pz + min.z);
-                v1 = new vec3(px + max.x, py + max.y, pz + max.z);
-                v2 = new vec3(px + max.x, py + min.y, pz + max.z);
-                v3 = new vec3(px + max.x, py + min.y, pz + min.z);
-                n = new vec3(1f, 0f, 0f);
-                break;
-        }
-
-        // Tri 1
-        acc.Vertices.Add(v0); acc.Normals.Add(n); acc.TexCoords.Add(face.Uv[0]);
-        acc.Vertices.Add(v1); acc.Normals.Add(n); acc.TexCoords.Add(face.Uv[1]);
-        acc.Vertices.Add(v2); acc.Normals.Add(n); acc.TexCoords.Add(face.Uv[2]);
-        // Tri 2
-        acc.Vertices.Add(v0); acc.Normals.Add(n); acc.TexCoords.Add(face.Uv[0]);
-        acc.Vertices.Add(v2); acc.Normals.Add(n); acc.TexCoords.Add(face.Uv[2]);
-        acc.Vertices.Add(v3); acc.Normals.Add(n); acc.TexCoords.Add(face.Uv[3]);
+        var quad = MinecraftModelMesh.QuadForFace(faceName,
+            px + min.x, py + min.y, pz + min.z, px + max.x, py + max.y, pz + max.z);
+        MinecraftModelMesh.AppendFace(acc.Vertices, acc.Normals, acc.TexCoords, quad,
+            MinecraftModelMesh.NormalForFace(faceName), face.Uv);
     }
 
     // ── Liquid (water/lava) mesh generation ─────────────────────────────────────

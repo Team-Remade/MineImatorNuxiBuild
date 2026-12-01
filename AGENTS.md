@@ -255,7 +255,11 @@ Coverage and prerequisites:
   stone and wooden buttons), trapdoors, both door halves, multipart rotations,
   legacy and modern wood/nether fences, gate alignment, pane connections and
   stained-glass transparency, plus consistent geometry after conversion to
-  animatable blocks, rebuilding, and resource-pack reapplication.
+  animatable blocks, rebuilding, and resource-pack reapplication. Checks exterior
+  UV corner orientation on all six faces of block models, textured fallback cubes,
+  and culled schematic blocks, including authored flips and rotations on models.
+  A two-color schematic texture checks rendered left/right orientation on -X,
+  -Y, and +Z.
 - `--build-mode`: CPU checks for voxel hits, face and distance selection under
   scale, state interactions, source-relative grid expansion, bundled legacy
   schematic edits, and ImGui clicks that assign blocks to the active hotbar slot.
