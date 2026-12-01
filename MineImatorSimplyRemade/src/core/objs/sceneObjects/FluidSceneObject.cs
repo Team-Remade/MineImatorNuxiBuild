@@ -25,7 +25,8 @@ public sealed class FluidSceneObject : SceneObject
         }
     }
 
-    public bool HasValidBake(float framerate) => _bake is { } bake && bake.Settings == Settings && bake.Framerate == framerate;
+    public bool HasValidBake(float framerate) => _bake is { } bake && bake.Settings == Settings && bake.Framerate == framerate &&
+        (bake.World == null || bake.World == RigidBodyEvaluation.World);
 
     public FluidSettings Settings
     {
@@ -73,9 +74,9 @@ public sealed class FluidSceneObject : SceneObject
         if (Visuals.Count == 0) return;
         if (framerate is { } fps && HasValidBake(fps))
         {
-            int frame = (int)MathF.Round(seconds * fps);
+            int frame = Math.Clamp((int)MathF.Round(seconds * fps), _bake!.StartFrame, _bake.StartFrame + _bake.Frames.Length - 1);
             if (ReferenceEquals(_uploadedBake, _bake) && _uploadedBakeFrame == frame) return;
-            Upload(_bake!.GetParticles(frame));
+            Upload(_bake.GetParticles(frame));
             _uploadedBake = _bake;
             _uploadedBakeFrame = frame;
             // A later live evaluation must rebuild instead of reusing the baked surface.

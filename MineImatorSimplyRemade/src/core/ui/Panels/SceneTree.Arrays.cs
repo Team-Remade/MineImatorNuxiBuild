@@ -79,7 +79,7 @@ public partial class SceneTree
     private static void ValidateHierarchy(SceneObject node, bool isRoot)
     {
         if (node.IsRuntimeTransient) return;
-        if (node.Modifiers.Any(m => m.RigidBodyBake != null || m.ClothBake != null) ||
+        if (node.Modifiers.Any(m => m.RigidBodyBake != null || m.RagdollBakes != null || m.ClothBake != null) ||
             node is BoneSceneObject { EvaluatedWiggleWorld: not null })
             throw new InvalidOperationException(Localization.T("text.modifier.apply_baked"));
         if (node.IsFollowingPath || node.CopyConstraints.Any(c => c.Enabled) ||

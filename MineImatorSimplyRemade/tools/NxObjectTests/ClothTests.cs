@@ -634,6 +634,23 @@ internal static partial class Program
                 "Clear bake removes saved frames and restores source geometry");
             At(30);
             Check(ReferenceEquals(mesh.Vertices, mesh.RenderVertices), "Cleared cloth stays unsimulated during playback");
+            var project = ProjectManager.Instance.Manifest.Settings;
+            var previousRange = project.ClothBakeRange;
+            try
+            {
+                project.ClothBakeRange = new(7, 18);
+                Check(BakeClothAndWait(viewport), "Cloth bakes an explicit range: " + viewport.ClothError);
+                var ranged = obj.Modifiers[0].ClothBake!;
+                Equal(7, ranged.StartFrame, "Cloth records its nonzero start");
+                Equal(12, ranged.Frames.Length, "Cloth includes both selected endpoints");
+                Check(mesh.RenderVertices.SequenceEqual(ranged.GetMeshVertices(18, 0)), "Cloth holds its final deformation");
+                At(6);
+                Check(ReferenceEquals(mesh.Vertices, mesh.RenderVertices), "Seeking before start restores cloth source geometry");
+                At(7);
+                for (int i = 0; i < patch.Vertices.Length; i++)
+                    Near(patch.Vertices[i], mesh.RenderVertices[i], "Cloth begins from undeformed source geometry");
+            }
+            finally { project.ClothBakeRange = previousRange; }
         }
         finally { instance.SetValue(null, previous); }
     }
@@ -774,8 +791,8 @@ internal static partial class Program
                 "Collider and timeline edits never rebuild cloth in playback");
             playhead.SetValue(timeline, 11);
             update();
-            Check(viewport.ClothError != null && ReferenceEquals(mesh.Vertices, mesh.RenderVertices),
-                "Frames outside the saved bake report an error rather than simulating");
+            Check(viewport.ClothError == null && mesh.RenderVertices.SequenceEqual(cached!.GetMeshVertices(10, 0)),
+                "Frames after the bake hold the last geometry instead of simulating");
             playhead.SetValue(timeline, 0);
             timeline.SetFrameRate(60);
             update();

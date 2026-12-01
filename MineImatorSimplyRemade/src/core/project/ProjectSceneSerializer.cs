@@ -565,6 +565,7 @@ public static class ProjectSceneSerializer
         if (obj is BoneSceneObject bone)
         {
             entry.BoneName = bone.BoneName;
+            entry.ExcludeFromRagdoll = bone.ExcludeFromRagdoll;
             entry.BoneEndOffset = bone.EndOffset is { } endOffset ? ToProjectVec3(endOffset) : null;
             entry.BoneConstraints = bone.Constraints.Select(SerializeBoneConstraint).ToList();
         }
@@ -981,6 +982,14 @@ public static class ProjectSceneSerializer
         {
             modifier.ClothBake?.Validate();
             modifier.RigidBodyBake?.Validate();
+            if (modifier.RagdollBakes is { } ragdoll)
+            {
+                if (ragdoll.Count == 0 || ragdoll.Count > RigidBodySimulation.MaxBodies || ragdoll.Values.Any(b => b == null))
+                    throw new InvalidDataException("Invalid saved ragdoll bake.");
+                foreach (var bake in ragdoll.Values) bake.Validate();
+                if (ragdoll.Values.Sum(b => (long)b.Frames.Length * (b.BendFrames == null ? 16 : 19) * sizeof(float)) > RigidBodyBake.MaxBytes)
+                    throw new InvalidDataException("Saved ragdoll bake exceeds the supported size.");
+            }
         }
         if (entry.CopyConstraints != null)
         {
@@ -995,6 +1004,7 @@ public static class ProjectSceneSerializer
             bone.Wiggle.Validate();
             entry.WiggleBake?.Validate();
             bone.WiggleBake = entry.WiggleBake;
+            bone.ExcludeFromRagdoll = entry.ExcludeFromRagdoll;
             bone.SetEvaluatedWiggleWorld(null);
             if (entry.BoneName != null)
                 bone.BoneName = entry.BoneName;

@@ -129,6 +129,8 @@ public class ProjectRenderSettings
     }
     public WiggleSceneSettings Wiggle { get; set; } = new();
     public RigidBodyWorldSettings RigidBodyWorld { get; set; } = new();
+    public SimulationBakeRange ClothBakeRange { get; set; }
+    public SimulationBakeRange WiggleBakeRange { get; set; }
     public bool WatermarkEnabled { get; set; }
     public string WatermarkImagePath { get; set; } = "";
     public int WatermarkHorizontalAlignment { get; set; } = 2;
@@ -454,6 +456,8 @@ public sealed class ProjectFluidSettings
 /// <summary>Serialized particle frames from a coupled rigid body bake.</summary>
 public sealed class ProjectFluidBake
 {
+    public int StartFrame { get; set; }
+    public RigidBodyWorldSettings? World { get; set; }
     public string Id { get; set; } = "";
     public float Framerate { get; set; }
     public ProjectFluidSettings Settings { get; set; } = new();
@@ -461,13 +465,18 @@ public sealed class ProjectFluidBake
 
     public static ProjectFluidBake From(FluidBake bake) => new()
     {
-        Id = bake.Id, Framerate = bake.Framerate, Settings = ProjectFluidSettings.From(bake.Settings), Frames = bake.Frames
+        Id = bake.Id, Framerate = bake.Framerate, StartFrame = bake.StartFrame, World = bake.World,
+        Settings = ProjectFluidSettings.From(bake.Settings), Frames = bake.Frames
     };
 
     public FluidBake ToRuntime()
     {
         if (Settings == null) throw new InvalidDataException("Saved fluid bake settings are missing.");
-        var bake = new FluidBake { Id = Id, Framerate = Framerate, Settings = Settings.ToRuntime(), Frames = Frames };
+        var bake = new FluidBake
+        {
+            Id = Id, Framerate = Framerate, StartFrame = StartFrame, World = World,
+            Settings = Settings.ToRuntime(), Frames = Frames
+        };
         bake.Validate();
         return bake;
     }
@@ -576,6 +585,7 @@ public class ProjectSceneObjectEntry
     public float PathFollowOffset { get; set; }
     public string? BoneName { get; set; }
     public ProjectVec3? BoneEndOffset { get; set; }
+    public bool ExcludeFromRagdoll { get; set; }
     public WiggleSettings? Wiggle { get; set; }
     public WiggleBake? WiggleBake { get; set; }
     public WiggleRigSettings? WiggleRig { get; set; }

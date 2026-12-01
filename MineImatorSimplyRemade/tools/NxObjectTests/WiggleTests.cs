@@ -327,6 +327,20 @@ internal static partial class Program
             Check(!viewport.IsWiggleBaking && viewport.WiggleError != null && ReferenceEquals(saved, bone.WiggleBake),
                 "Failed bake is reported and keeps previous frames");
             bone.EndOffset = vec3.UnitY;
+            ProjectManager.Instance.Manifest.Settings.WiggleBakeRange = new(6, 14);
+            Check(viewport.BakeWiggle(), "Wiggle starts a limited bake");
+            while (viewport.IsWiggleBaking) viewport.AdvanceWiggleBake();
+            Check(viewport.WiggleError == null, "Limited wiggle bake succeeds: " + viewport.WiggleError);
+            Equal(6, bone.WiggleBake!.StartFrame, "Wiggle records its nonzero start");
+            Equal(9, bone.WiggleBake.Frames.Length, "Wiggle includes both selected endpoints");
+            At(14);
+            var finalWorld = bone.GetWorldMatrixNoPivot();
+            var finalBend = bone.GetEvaluatedEditableBendAngle();
+            At(18);
+            Equal(finalWorld, bone.GetWorldMatrixNoPivot(), "Wiggle holds its final world transform");
+            Near(finalBend, bone.GetEvaluatedEditableBendAngle(), "Wiggle holds its final bend");
+            At(5);
+            Check(bone.EvaluatedWiggleWorld == null, "Wiggle uses the authored pose before start");
             viewport.ClearWiggleBake();
             Check(bone.WiggleBake == null, "Clear removes saved frames");
             bool rejected = false;

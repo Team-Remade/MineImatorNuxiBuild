@@ -1578,7 +1578,7 @@ public class SceneObject
         }
 
         using var timing = FrameProfiler.Shared.Measure(ProfileStage.TransformEvaluation);
-        mat4 logicalWorld = this is BoneSceneObject { EvaluatedWiggleWorld: { } wiggleWorld }
+        mat4 logicalWorld = !HasEvaluatedRigidBodyWorld && this is BoneSceneObject { EvaluatedWiggleWorld: { } wiggleWorld }
             ? wiggleWorld : ComputeWorldMatrixNoPivot();
         mat4 world = logicalWorld * mat4.Translate(_pivotOffset);
         if (evaluation != 0)
@@ -1892,14 +1892,15 @@ public class SceneObject
 
         // Internal model parts retain their authored attachment and rebased positions.
         // Editor objects instead choose the bent-origin frame with their own flag.
-        bool followBentHalf = this is MiBoneSceneObject ? LockBend > 0f : LockToBentHalf;
-        if (followBentHalf && Parent is MiBoneSceneObject bendAncestor)
+        if (FollowsParentBend && Parent is MiBoneSceneObject bendAncestor)
         {
             parentWorld *= bendAncestor.GetBentHalfTransform(vec3.Zero);
         }
 
         return parentWorld;
     }
+
+    internal bool FollowsParentBend => this is MiBoneSceneObject ? LockBend > 0f : LockToBentHalf;
 
     // ── Pivot helpers ─────────────────────────────────────────────────────────
 

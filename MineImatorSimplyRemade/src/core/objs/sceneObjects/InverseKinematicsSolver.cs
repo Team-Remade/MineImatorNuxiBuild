@@ -43,6 +43,7 @@ public static class InverseKinematicsSolver
         foreach (var obj in objects)
         {
             if (obj is BoneSceneObject wiggleBone) wiggleBone.SetEvaluatedWiggleWorld(null);
+            if (obj is MiBoneSceneObject miBone) miBone.SetEvaluatedRagdollBend(null);
             obj.SetEvaluatedCopyTransform(null, vec3.Ones);
             obj.SetEvaluatedPathFrame(null);
             ShakeEvaluation.Evaluate(obj, frame, framerate);
@@ -56,6 +57,9 @@ public static class InverseKinematicsSolver
                 constraint.EvaluatedOutputBend = null;
             }
         }
+        foreach (var model in objects)
+            if (model.Modifiers.Any(m => m.Type == SceneModifierType.Ragdoll))
+                RigidBodyEvaluation.ApplyRagdoll(model, frame, framerate);
         var bones = objects.OfType<BoneSceneObject>().ToList();
         foreach (var bone in bones) bone.ResetInverseKinematics();
         // Ambiguous IDs must not silently resolve to an arbitrary target.

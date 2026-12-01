@@ -19,6 +19,7 @@ public class BoneSceneObject : SceneObject
 {
     /// <summary>Optional unbent endpoint in bone-local coordinates. Null targets the bone origin.</summary>
     public vec3? EndOffset { get; set; }
+    public bool ExcludeFromRagdoll { get; set; }
 
     public List<BoneConstraint> Constraints { get; set; } = new();
     public WiggleSettings Wiggle { get; set; } = new();

@@ -23,6 +23,11 @@ internal static class BendIkSolver
         if (!enabled.Any(active => active)) return current;
 
         mat4 desired = CopyConstraintSolver.Rotation(world).Transposed * CopyConstraintSolver.Rotation(target);
+        return SolveRotation(parameters, current, desired, enabled);
+    }
+
+    internal static vec3 SolveRotation(BendParams parameters, vec3 current, mat4 desired, bool[] enabled)
+    {
         vec3 lower = new(
             Math.Min(parameters.DirectionMin.x, parameters.DirectionMax.x),
             Math.Min(parameters.DirectionMin.y, parameters.DirectionMax.y),

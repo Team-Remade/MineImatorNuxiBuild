@@ -186,15 +186,17 @@ play the timeline to preview secondary motion without changing authored keyframe
   Colliders attached to a bone or its descendants do not collide with that bone.
   Skinned meshes driven by that bone or its descendants are also excluded.
 - **Bake All Wiggle Bones** pauses playback and saves all active bones together
-  from frame 0 through the timeline end. A cancellable modal shows progress and
+  over the inclusive bake range. The default is frame 0 through the timeline end.
+  Bones use their authored pose before the range and hold the last baked pose after it.
+  A cancellable modal shows progress and
   prevents editing during sampling. Failed/cancelled bakes retain previous poses.
   Saved bakes provide exact repeatable scrubbing, camera previews, shadows, picking,
   and animation export, and survive project/object saves and undo.
 - Live simulation advances with timeline time, not every viewport redraw.
   Seeking resets unbaked motion; **Reset Live Simulation** restarts it.
   **Clear All Bakes** returns to live preview. Rebake after animation, hierarchy,
-  wind, or collider edits. Changed physics settings or frame rate and frames outside
-  the saved range report an error instead of silently exporting a different pose.
+  wind, or collider edits. Changed physics settings or frame rate report an error
+  instead of silently exporting a different pose.
   Animation export requires a complete bake. When cloth uses wiggle bones as
   animated pins or colliders, bake wiggle first, then bake cloth.
 
@@ -232,8 +234,8 @@ collision thickness, substeps and solver iterations.
   thickness for fast motion or thin geometry; this is an approximate position-based
   solver, not a guarantee against tunneling under arbitrary motion.
 - Cloth **never simulates live**. In the Cloth modifier settings, click **Bake
-  cloth** to solve all enabled cloth together from frame 0 through the timeline
-  end (including pins, seams and animated colliders). Baking pauses playback and
+  cloth** to solve all enabled cloth together over the selected range (including
+  pins, seams and animated colliders). Baking pauses playback and
   runs the solver on a background worker with a modal progress bar showing
   completed frames. Rendering continues during the bake.
   The popup prevents scene edits until baking finishes. Failed bakes keep the
@@ -244,7 +246,9 @@ collision thickness, substeps and solver iterations.
   **Clear bake** removes all scene cloth bakes and restores source rendering.
   Rebake after editing source geometry, bend, animation, pins, seams or colliders.
   Changes to cloth settings, mesh vertex counts or frame rate reject an outdated
-  bake; frames outside the baked range also require rebaking. Scene edits do not
+  bake. Set **Bake start frame** and disable **Use timeline end** to set a custom
+  inclusive **Bake end frame**. Cloth uses source geometry before the range and
+  holds its last baked deformation after it. Scene edits do not
   silently start a new simulation. The frame-position cache is limited to 256 MiB
   per scene; reduce the timeline length or cloth vertex count if necessary.
   The viewport, camera feeds, shadows, picking and export share the deformation.
@@ -285,8 +289,11 @@ scene-wide gravity, speed, substeps per frame, solver iterations and the
 simulation start frame. Before the start frame bodies follow their animation;
 the start frame is the initial state.
 
-Like cloth, rigid bodies **never simulate live**. Click **Bake rigid bodies** to
-solve all enabled bodies together from the start frame to the timeline end.
+Like cloth, rigid bodies **never simulate live**. Click **Bake physics** to
+solve all enabled bodies and ragdolls together with visible fluids. The end frame
+is inclusive and defaults to the timeline end. Disable **Use timeline end** in
+**Rigid Body World** to set it explicitly. Playback holds the last simulated
+frame after the range.
 Playback, scrubbing and export read the saved transforms, which replace the
 object's animation, parenting and constraints; children follow their simulated
 parent. Authored keyframes are never modified. Bakes are saved with the project.
@@ -301,10 +308,34 @@ The displayed copies become separate objects with the same material and
 rigid-body settings. Their starting transforms come from that frame, not
 from copied transform keyframes. The original keeps its animation unless
 the Array moved its first instance (for example, onto a path). Then click
-**Bake rigid bodies** to simulate the new bodies together. If the source
+**Bake physics** to simulate the new bodies together. If the source
 already has a physics bake, free it before applying the Arrays.
 
+### Ragdoll animations
+
+On a rigged model, open **Modifiers → + → Ragdoll**. Set **Bake start frame** to
+the frame where the model should go limp (for example, the impact frame in a
+death animation), then click **Bake physics**. The modifier creates collision
+shapes and limited joints from the model's bone hierarchy. Add a passive rigid
+body to the floor or other scenery you want the model to collide with.
+The bake starts from the evaluated pose on the first frame and leaves your
+keyframes intact. Disable the modifier or free the bake to restore the
+original animation. The bake range is shared with the rest of the physics world.
+To keep hair or other accessory bones out of the simulation, select the root
+bone of that branch and enable **Ragdoll → Exclude from ragdoll** in its
+properties. The entire branch keeps its local animation and follows its parent
+normally. Rebake after changing exclusions, and keep at least two bones included.
+Mine-imator bones with movable bend axes get an extra rigid-body joint at the
+bend pivot. The bake starts at the animated bend and lets it move on the
+enabled axes within the model's bend limits. Rebake existing ragdolls to add
+bend motion.
+
 ### Floating and sinking in fluids
+
+Use **Rigid Body World → Bake physics** from a Fluid Simulation object's
+properties to bake water, with or without rigid bodies. Baked water shows its
+initial state before the start frame and holds the last simulated state after
+the end frame. Free the bake to return to live simulation.
 
 Fluid Simulation objects with **Interact with rigid bodies** enabled (the
 default) are co-simulated during the rigid body bake:

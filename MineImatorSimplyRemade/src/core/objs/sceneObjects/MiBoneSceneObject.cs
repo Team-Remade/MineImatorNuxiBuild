@@ -259,9 +259,17 @@ public class MiBoneSceneObject : BoneSceneObject
 
     private vec3? _evaluatedBend;
     private vec3? _evaluatedWiggleBend;
+    private vec3? _evaluatedRagdollBend;
     private vec3? _lastIkVisualBend;
 
     internal vec3 GetEvaluatedEditableBendAngle() => GetEffectiveEditableBendAngle();
+
+    internal void SetEvaluatedRagdollBend(vec3? angle)
+    {
+        if (_evaluatedRagdollBend == angle) return;
+        _evaluatedRagdollBend = angle;
+        InvalidateRenderEvaluation();
+    }
 
     internal void SetEvaluatedWiggleBend(vec3? angle)
     {
@@ -652,6 +660,7 @@ public class MiBoneSceneObject : BoneSceneObject
     private vec3 GetEffectiveEditableBendAngle(bool includePose = true)
     {
         if (!BendParameters.HasValue) return vec3.Zero;
+        if (includePose && _evaluatedRagdollBend.HasValue) return _evaluatedRagdollBend.Value;
         if (includePose && _evaluatedWiggleBend.HasValue) return _evaluatedWiggleBend.Value;
         if (includePose && _evaluatedBend.HasValue) return _evaluatedBend.Value;
 

@@ -35,6 +35,7 @@ public partial class Viewport
         public required ClothBake[] Bakes { get; init; }
         public required HashSet<Mesh> ActiveMeshes { get; init; }
         public Timeline? Timeline { get; init; }
+        public int TimelineEnd { get; init; }
         public bool Collisions { get; init; }
         public int Frame { get; set; }
         public Task? Work { get; set; }
@@ -43,7 +44,8 @@ public partial class Viewport
         public void SolveFrame(Dictionary<string, mat4> pose, IReadOnlyList<ClothTriangle> colliders,
             IReadOnlyList<ClothTriangle> previousColliders)
         {
-            if (Frame == 0) _simulation = new ClothSimulation(Surfaces, pose);
+            int index = Frame - Bakes[0].StartFrame;
+            if (index == 0) _simulation = new ClothSimulation(Surfaces, pose);
             else _simulation!.Step(1 / Bakes[0].Framerate, pose, colliders, previousColliders);
             for (int s = 0; s < Surfaces.Length; s++)
             {
@@ -59,7 +61,7 @@ public partial class Viewport
                     if (!ClothSimulation.Finite(p)) throw new InvalidDataException("Cloth bake contains nonfinite geometry.");
                     local[v * 3] = p.x; local[v * 3 + 1] = p.y; local[v * 3 + 2] = p.z;
                 }
-                Bakes[s].Frames[Frame] = local;
+                Bakes[s].Frames[index] = local;
             }
         }
     }
@@ -93,15 +95,20 @@ public partial class Viewport
                 if (obj is MiBoneSceneObject bone) bone.RestoreDeferredClothBend();
                 var modifier = obj.Modifiers.FirstOrDefault(m => m.Type == SceneModifierType.Cloth && m.Enabled);
                 if (modifier?.ClothBake is not { } bake) continue;
+                if (frame < bake.StartFrame)
+                {
+                    if (obj is MiBoneSceneObject beforeBake && !beforeBake.IsClothBakeSampling)
+                        beforeBake.RestoreDeferredClothBend(force: true);
+                    continue;
+                }
                 if (bake.Settings != modifier.Cloth || bake.Framerate != fps ||
                     bake.MeshVertexCounts.Length != obj.Visuals.Count ||
                     obj.Visuals.Where((m, i) => m.Vertices.Count != bake.MeshVertexCounts[i]).Any())
                     throw new InvalidDataException(Localization.T("text.cloth.rebake_required"));
-                if (frame < 0 || frame >= bake.Frames.Length)
-                    throw new InvalidDataException(Localization.T("text.cloth.frame_not_baked"));
                 if (ClothUnsupportedReason(obj) is { } reason)
                     throw new InvalidDataException($"{obj.Name}: {reason}");
-                int sampleFrame = ModifierEvaluation.SampleFrame(obj, frame);
+                int end = bake.StartFrame + bake.Frames.Length - 1;
+                int sampleFrame = frame >= end ? end : Math.Max(bake.StartFrame, ModifierEvaluation.SampleFrame(obj, frame));
                 for (int i = 0; i < obj.Visuals.Count; i++)
                 {
                     var mesh = obj.Visuals[i];
@@ -150,12 +157,14 @@ public partial class Viewport
             if (clothObjects.Length == 0) throw new InvalidDataException("Enable a cloth modifier before baking.");
             ResetClothGeometry();
             foreach (var bone in clothObjects.OfType<MiBoneSceneObject>()) bone.RestoreDeferredClothBend(force: true);
-            int end = timeline?.MaxFrames ?? 0;
+            int timelineEnd = timeline?.MaxFrames ?? 0;
+            var (start, end) = ProjectManager.Instance.Manifest.Settings.ClothBakeRange.Resolve(timelineEnd);
+            int count = end - start + 1;
             float fps = timeline?.Framerate ?? 30;
             long vertices = clothObjects.SelectMany(o => o.Visuals).Sum(m => (long)m.Vertices.Count);
             if (vertices > ClothSimulation.MaxVertices)
                 throw new InvalidDataException($"Cloth is limited to {ClothSimulation.MaxVertices} source vertices per scene.");
-            if (end < 0 || vertices * 3 * sizeof(float) * ((long)end + 1) > ClothBake.MaxBytes)
+            if (vertices * 3 * sizeof(float) * count > ClothBake.MaxBytes)
                 throw new InvalidDataException("Cloth bake exceeds 256 MiB. Reduce the timeline length or cloth vertex count.");
             var activeMeshes = clothObjects.SelectMany(o => o.Visuals).ToHashSet();
             if (activeMeshes.Count != clothObjects.Sum(o => o.Visuals.Count))
@@ -169,13 +178,13 @@ public partial class Viewport
             if (clothObjects.Any(o => string.IsNullOrEmpty(o.ObjectId)) ||
                 clothObjects.Select(o => o.ObjectId).Distinct(StringComparer.Ordinal).Count() != clothObjects.Length)
                 throw new InvalidDataException("Cloth objects require unique scene object IDs.");
-            // Capture the current bend before temporarily sampling frame zero.
+            // Preserve the authored cloth rest geometry when sampling the timeline.
             var surfaces = clothObjects.Select(ClothSurfaceFor).ToArray();
             var bakes = clothObjects.Select((o, i) => new ClothBake
             {
-                Framerate = fps, Settings = surfaces[i].Settings,
+                Framerate = fps, StartFrame = start, Settings = surfaces[i].Settings,
                 MeshVertexCounts = o.Visuals.Select(m => m.Vertices.Count).ToArray(),
-                Frames = new float[end + 1][]
+                Frames = new float[count][]
             }).ToArray();
             _clothColliderVertices.Clear();
             _clothColliders = [];
@@ -183,10 +192,11 @@ public partial class Viewport
             {
                 Objects = objects, ClothObjects = clothObjects, Surfaces = surfaces, Bakes = bakes,
                 Modifiers = clothObjects.Select(o => o.Modifiers.Single(m => m.Type == SceneModifierType.Cloth && m.Enabled)).ToArray(),
-                ActiveMeshes = activeMeshes, Timeline = timeline, Collisions = surfaces.Any(s => s.Settings.Collisions)
+                ActiveMeshes = activeMeshes, Timeline = timeline, TimelineEnd = timelineEnd, Frame = start,
+                Collisions = surfaces.Any(s => s.Settings.Collisions)
             };
             foreach (var bone in clothObjects.OfType<MiBoneSceneObject>()) bone.IsClothBakeSampling = true;
-            ClothBakeTotalFrames = end + 1;
+            ClothBakeTotalFrames = count;
             _clothBakeError = null;
             ClothError = null;
             return true;
@@ -214,13 +224,13 @@ public partial class Viewport
                     Console.Error.WriteLine(failure);
                     throw new InvalidDataException(failure.Message, failure);
                 }
-                ClothBakeCompletedFrames = ++job.Frame;
+                ClothBakeCompletedFrames = ++job.Frame - job.Bakes[0].StartFrame;
                 job.Work = null;
             }
-            if (job.Frame == ClothBakeTotalFrames)
+            if (ClothBakeCompletedFrames == ClothBakeTotalFrames)
             {
                 if (job.Timeline != Timeline.Instance || (job.Timeline?.Framerate ?? 30) != job.Bakes[0].Framerate ||
-                    (job.Timeline?.MaxFrames ?? 0) + 1 != ClothBakeTotalFrames)
+                    (job.Timeline?.MaxFrames ?? 0) != job.TimelineEnd)
                     throw new InvalidDataException("Timeline changed during cloth baking. Rebake the scene.");
                 var indices = job.ClothObjects.Select((obj, s) => obj.Modifiers.FindIndex(m => m == job.Modifiers[s])).ToArray();
                 if (indices.Any(i => i < 0) || job.ClothObjects.Any(obj => !EnumerateClothObjects(SceneObjects).Contains(obj)))

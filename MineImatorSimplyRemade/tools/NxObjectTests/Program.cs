@@ -767,6 +767,8 @@ internal static partial class Program
             ("Rigid body viewport bake, playback override, staleness, start frame, clearing and persistence", RigidBodyViewportBakeAndPlayback),
             ("Rigid body keyframed Animated handoff keeps momentum", RigidBodyAnimatedHandoff),
             ("Rigid body coupled fluid bake, floating playback, staleness and persistence", RigidBodyFluidBake),
+            ("Rigid body independent fluid inclusive range and hold", RigidBodyIndependentFluidRange),
+            ("Rigid body ragdoll handoff, joints, collisions and saved tracks", RigidBodyRagdollRange),
             ("IK long chains reach smoothly and repeat on seeking", IkLongChains),
             ("IK long-chain locks, poles, influence and degenerate targets", IkLongChainControls),
             ("IK long-chain bend limits and participation", IkLongChainBends),

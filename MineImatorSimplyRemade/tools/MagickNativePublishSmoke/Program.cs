@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
+using GlmSharp;
 using ImageMagick;
 using MineImatorSimplyRemade.core.startup;
+using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
 var applicationAssembly = typeof(NativeLibraryBootstrap).Assembly;
 string[] nativeResourceNames =
@@ -14,7 +16,6 @@ string[] nativeResourceNames =
     "OpenAL32.dll",
     "joltc.dll",
     "Magick.Native-Q16-HDRI-x64.dll",
-    "joltc_double.dll",
     "SDL2.dll",
     "libveldrid-spirv.dll"
 };
@@ -49,3 +50,14 @@ if (image.Width != 1 || image.Height != 1)
     throw new InvalidOperationException($"Unexpected decoded image size: {image.Width}x{image.Height}");
 
 Console.WriteLine("Magick decoded a 1x1 BMP using the embedded native library.");
+
+var world = mat4.Translate(new vec3(0, 2, 0));
+var body = new RigidBodySource("smoke", new() { Shape = RigidBodyShape.Box }, world,
+    [new(-0.25f, 1.75f, -0.25f), new(0.25f, 2.25f, 0.25f)], []);
+using var simulation = new RigidBodySimulation([body], new());
+simulation.Step(1f / 30f, [new(world, Dynamic: true)], [], fluidStartSeconds: 0);
+float height = simulation.GetWorld(0).m31;
+if (!float.IsFinite(height) || height >= 2f)
+    throw new InvalidOperationException($"Jolt did not simulate the falling body: Y = {height}.");
+
+Console.WriteLine("Jolt simulated a falling rigid body using the embedded native library.");

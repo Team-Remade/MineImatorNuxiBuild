@@ -61,7 +61,11 @@ internal static class SceneObjectFingerprint
         ulong wiggle = WiggleConfiguration.AuthoredHash(obj);
         hash.Add(unchecked((int)wiggle));
         hash.Add(unchecked((int)(wiggle >> 32)));
-        if (obj is BoneSceneObject bakedBone) hash.Add(bakedBone.WiggleBake?.Id);
+        if (obj is BoneSceneObject bakedBone)
+        {
+            hash.Add(bakedBone.WiggleBake?.Id);
+            hash.Add(bakedBone.ExcludeFromRagdoll);
+        }
         hash.Add(0x4e4f4445); // Node boundary, independent of names and hierarchy depth.
         hash.Add(obj.ObjectId);
         hash.Add(obj.LibrarySourceId);
@@ -144,6 +148,12 @@ internal static class SceneObjectFingerprint
                 hash.Add(body.LinearDamping); hash.Add(body.AngularDamping); hash.Add(body.Deactivation);
                 hash.Add(body.ContinuousCollision); hash.Add(body.CollisionCollections); hash.Add(body.IncludeChildren);
             }
+            if (modifier.Type == SceneModifierType.Ragdoll && modifier.RagdollBakes is { } ragdoll)
+                foreach (var (key, bake) in ragdoll)
+                {
+                    hash.Add(key);
+                    hash.Add(bake.Id);
+                }
             if (modifier.Type == SceneModifierType.Cloth)
             {
                 var cloth = modifier.Cloth;

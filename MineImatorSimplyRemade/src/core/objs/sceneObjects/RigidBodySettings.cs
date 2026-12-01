@@ -59,6 +59,7 @@ public sealed record RigidBodyWorldSettings
     public int Substeps { get; init; } = 10;
     public int SolverIterations { get; init; } = 10;
     public int StartFrame { get; init; }
+    public int? EndFrame { get; init; }
 
     [System.Text.Json.Serialization.JsonIgnore]
     public vec3 Gravity => new(GravityX, GravityY, GravityZ);
@@ -68,7 +69,8 @@ public sealed record RigidBodyWorldSettings
         if (!float.IsFinite(GravityX) || !float.IsFinite(GravityY) || !float.IsFinite(GravityZ) ||
             MathF.Abs(GravityX) > 1000 || MathF.Abs(GravityY) > 1000 || MathF.Abs(GravityZ) > 1000 ||
             !float.IsFinite(Speed) || Speed is < 0f or > 100f || Substeps is < 1 or > 100 ||
-            SolverIterations is < 1 or > 100 || StartFrame is < 0 or > 1000000)
+            SolverIterations is < 1 or > 100 || StartFrame is < 0 or > 1000000 ||
+            EndFrame is > 1000000 || EndFrame < StartFrame)
             throw new InvalidDataException("Rigid body world settings are outside the supported ranges.");
     }
 }
@@ -82,13 +84,17 @@ public sealed class RigidBodyBake
     public int StartFrame { get; init; }
     public RigidBodySettings Settings { get; init; } = new();
     public RigidBodyWorldSettings World { get; init; } = new();
+    public float[]? InitialBend { get; init; }
+    public float[][]? BendFrames { get; init; }
     public float[][] Frames { get; init; } = [];
 
     public void Validate()
     {
         if (!Guid.TryParseExact(Id, "N", out _) || !float.IsFinite(Framerate) || Framerate is < 1 or > 120 ||
             StartFrame < 0 || Settings == null || World == null || Frames == null || Frames.Length == 0 ||
-            (long)Frames.Length * 16 * sizeof(float) > MaxBytes)
+            (long)Frames.Length * (BendFrames == null ? 16 : 19) * sizeof(float) > MaxBytes ||
+            (InitialBend != null && !ValidBend(InitialBend)) ||
+            (BendFrames != null && (BendFrames.Length != Frames.Length || BendFrames.Any(b => !ValidBend(b)))))
             throw new InvalidDataException("Invalid saved rigid body bake.");
         Settings.Validate();
         World.Validate();
@@ -97,6 +103,11 @@ public sealed class RigidBodyBake
                 MathF.Abs(WiggleBake.Matrix(frame).Determinant) < 1e-12f)
                 throw new InvalidDataException("Saved rigid body bake contains an invalid transform.");
     }
+
+    private static bool ValidBend(float[]? bend) => bend is { Length: 3 } && bend.All(float.IsFinite);
+
+    internal float[]? GetBend(int frame) => BendFrames is { } frames
+        ? frames[SimulationBakeRange.SampleIndex(frame, StartFrame, frames.Length)] : InitialBend;
 
     /// <summary>True when the bake still matches the authored settings it was simulated with.</summary>
     public bool Matches(RigidBodySettings settings, RigidBodyWorldSettings world, float framerate) =>
@@ -118,15 +129,18 @@ public sealed class FluidBake
     public const long MaxBytes = 256L * 1024 * 1024;
     public string Id { get; init; } = Guid.NewGuid().ToString("N");
     public float Framerate { get; init; }
+    public int StartFrame { get; init; }
+    public RigidBodyWorldSettings? World { get; init; }
     public FluidSettings Settings { get; init; } = new();
     public float[][] Frames { get; init; } = [];
 
     public void Validate()
     {
         if (!Guid.TryParseExact(Id, "N", out _) || !float.IsFinite(Framerate) || Framerate is < 1 or > 120 ||
-            Settings == null || Frames == null || Frames.Length == 0)
+            StartFrame < 0 || Settings == null || Frames == null || Frames.Length == 0)
             throw new InvalidDataException("Invalid saved fluid bake.");
         Settings.Validated();
+        World?.Validate();
         int length = Settings.ParticleCount * 3;
         if ((long)length * sizeof(float) * Frames.Length > MaxBytes)
             throw new InvalidDataException("Saved fluid bake exceeds the supported size.");
@@ -137,7 +151,7 @@ public sealed class FluidBake
 
     public FluidParticle[] GetParticles(int frame)
     {
-        var data = Frames[Math.Clamp(frame, 0, Frames.Length - 1)];
+        var data = Frames[SimulationBakeRange.SampleIndex(frame, StartFrame, Frames.Length)];
         var particles = new FluidParticle[data.Length / 3];
         for (int i = 0; i < particles.Length; i++)
             particles[i] = new(new vec3(data[i * 3], data[i * 3 + 1], data[i * 3 + 2]), vec3.Zero);

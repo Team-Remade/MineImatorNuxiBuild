@@ -14,7 +14,7 @@
 
     <Target Name="RemoveEmbeddedNativeLibrariesFromSmokePublish" AfterTargets="Publish">
         <ItemGroup>
-            <EmbeddedNativeDllNames Include="Assimp64.dll;cimgui.dll;glfw3.dll;ImGuiImpl.dll;ImGuiImplGLFW.dll;nfd.dll;OpenAL32.dll;joltc.dll;Magick.Native-Q16-HDRI-x64.dll;joltc_double.dll;SDL2.dll;libveldrid-spirv.dll" />
+            <EmbeddedNativeDllNames Include="Assimp64.dll;cimgui.dll;glfw3.dll;ImGuiImpl.dll;ImGuiImplGLFW.dll;nfd.dll;OpenAL32.dll;joltc.dll;Magick.Native-Q16-HDRI-x64.dll;SDL2.dll;libveldrid-spirv.dll" />
             <PublishedEmbeddedNativeDlls Include="@(EmbeddedNativeDllNames-&gt;'$(PublishDir)%(Identity)')" />
         </ItemGroup>
         <Delete Files="@(PublishedEmbeddedNativeDlls)" />

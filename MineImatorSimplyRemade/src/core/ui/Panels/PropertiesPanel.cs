@@ -1057,6 +1057,7 @@ public partial class PropertiesPanel : UiPanel
             BoneName = source.BoneName,
             Wiggle = source.Wiggle,
             WiggleBake = source.WiggleBake,
+            ExcludeFromRagdoll = source.ExcludeFromRagdoll,
             WiggleRig = source.WiggleRig,
             WiggleCollider = source.WiggleCollider,
             BoneEndOffset = source.BoneEndOffset == null ? null : new ProjectVec3
@@ -5797,6 +5798,7 @@ public partial class PropertiesPanel : UiPanel
 
         DrawConstraints(_currentObject);
         DrawWiggle(_currentObject);
+        DrawRagdollBone(_currentObject);
         DrawModifiers(_currentObject);
         RenderCameraProperties();
 

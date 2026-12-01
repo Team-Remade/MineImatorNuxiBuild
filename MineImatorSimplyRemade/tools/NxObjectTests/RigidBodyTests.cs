@@ -1,4 +1,5 @@
 using GlmSharp;
+using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
@@ -340,15 +341,19 @@ internal static partial class Program
             Near(3f, cube.GetWorldPosition().y, "Freed bodies return to the authored pose");
 
             MineImatorSimplyRemade.core.project.ProjectManager.Instance.Manifest.Settings.RigidBodyWorld =
-                new RigidBodyWorldSettings { StartFrame = 20 };
+                new RigidBodyWorldSettings { StartFrame = 20, EndFrame = 40 };
             BakeRigidAndWait(viewport);
             Equal(20, cube.Modifiers[0].RigidBodyBake!.StartFrame, "Bakes record the world start frame");
+            Equal(21, cube.Modifiers[0].RigidBodyBake!.Frames.Length, "Both selected endpoints are included");
             At(10);
             Near(3f, cube.GetWorldPosition().y, "Bodies follow animation before the simulation start frame");
             At(20);
             Near(3f, cube.GetWorldPosition().y, "The start frame is the initial state");
             At(40);
             Check(cube.GetWorldPosition().y < 2.9f, "Bodies simulate after the start frame");
+            var last = cube.GetWorldPosition();
+            At(55);
+            Near(last, cube.GetWorldPosition(), "Bodies hold at the chosen end, not the timeline end");
         }, 60);
     }
 
@@ -436,5 +441,157 @@ internal static partial class Program
             viewport.ClearRigidBodyBake();
             Check(water.Bake == null, "Free bake also clears coupled fluid bakes");
         }, 75);
+    }
+
+    private static void RigidBodyIndependentFluidRange(Fixture f)
+    {
+        WithRigidTimeline((viewport, timeline, _) =>
+        {
+            MineImatorSimplyRemade.core.project.ProjectManager.Instance.Manifest.Settings.RigidBodyWorld =
+                new RigidBodyWorldSettings { StartFrame = 10, EndFrame = 24 };
+            var settings = new FluidSettings { ParticleCount = 32, RigidBodyInteraction = false };
+            var water = new FluidSceneObject { Name = "Water", Settings = settings };
+            water.AssignObjectId();
+            viewport.SceneObjects.Add(water);
+            BakeRigidAndWait(viewport);
+            var bake = water.Bake!;
+            Equal(10, bake.StartFrame, "Standalone water preserves its selected start");
+            Equal(15, bake.Frames.Length, "Standalone water uses exactly the inclusive range");
+            var reference = new FluidSimulation(settings);
+            Check(reference.Particles.SequenceEqual(bake.GetParticles(0)), "Water is in its initial state before its bake");
+            reference.SimulateToTime(14 / timeline.Framerate);
+            Check(reference.Particles.Select(p => p.Position).SequenceEqual(bake.GetParticles(60).Select(p => p.Position)),
+                "Standalone water advances in time relative to the selected start and holds its final result");
+            var (archive, _) = f.Roundtrip(water);
+            Equal(10, archive.Root.FluidBake!.ToRuntime().StartFrame, "Water range survives archive roundtrip");
+        }, 60);
+    }
+
+    private static void RigidBodyRagdollRange(Fixture f)
+    {
+        WithRigidTimeline((viewport, timeline, At) =>
+        {
+            MineImatorSimplyRemade.core.project.ProjectManager.Instance.Manifest.Settings.RigidBodyWorld =
+                new RigidBodyWorldSettings { StartFrame = 10, EndFrame = 55 };
+            var model = new CharacterSceneObject { Name = "Test rig" };
+            model.AssignObjectId();
+            model.Modifiers.Add(new SceneModifier { Type = SceneModifierType.Ragdoll });
+            var torso = new BoneSceneObject { Name = "Torso", BoneName = "Torso", EndOffset = vec3.UnitX };
+            var arm = WiggleMiBone();
+            arm.Name = arm.BoneName = "Arm";
+            arm.Wiggle = arm.Wiggle with { Enabled = false };
+            arm.EndOffset = vec3.UnitY * -0.75f;
+            var bend = arm.BendParameters!.Value;
+            bend.Part = BendPart.Lower;
+            bend.BendOffset = -6;
+            bend.DirectionMin = vec3.Zero;
+            bend.DirectionMax = new(70, 0, 0);
+            bend.InvertX = true;
+            arm.SetBendParameters(bend, 1);
+            torso.AssignObjectId();
+            arm.AssignObjectId();
+            model.AddChild(torso);
+            var jointGroup = new SceneObject { Name = "Joint group", PivotOffset = vec3.Zero };
+            jointGroup.AssignObjectId();
+            torso.AddChild(jointGroup);
+            jointGroup.AddChild(arm);
+            arm.SetLocalPosition(vec3.UnitX);
+            viewport.SceneObjects.Add(model);
+            viewport.SceneObjects.Add(RigidSceneBox("Floor", new vec3(0, -0.5f, 0), new vec3(5, 0.5f, 5),
+                new() { Type = RigidBodyType.Passive, Shape = RigidBodyShape.Box }));
+            model.SetLocalPosition(new vec3(0, 2, 0));
+            timeline.AddKeyframeForProperty(model, "position.y", 0);
+            model.SetLocalPosition(new vec3(0, 3, 0));
+            timeline.AddKeyframeForProperty(model, "position.y", 10);
+            arm.SetEditableBendAngle(new(15, 0, 0));
+            timeline.AddKeyframeForProperty(arm, "bend.x", 10);
+            arm.SetEditableBendAngle(new(70, 0, 0));
+            timeline.AddKeyframeForProperty(arm, "bend.x", 55);
+            At(10);
+            var initial = arm.GetWorldPosition();
+            var anchor = (torso.GetWorldMatrixNoPivot().Inverse * new vec4(initial, 1)).xyz;
+            At(0);
+            BakeRigidAndWait(viewport);
+            At(9);
+            Check(!arm.HasEvaluatedRigidBodyWorld, "Ragdoll does not override animation before the chosen start");
+            At(10);
+            Near(initial, arm.GetWorldPosition(), "Ragdoll begins in the evaluated start pose, not the playhead pose");
+            Near(15f, arm.GetEvaluatedEditableBendAngle().x, "Ragdoll starts from the animated bend");
+            At(35);
+            Check(arm.GetWorldPosition().y < initial.y - 0.8f, "The ragdoll drops under gravity");
+            At(55);
+            var final = arm.GetWorldMatrixNoPivot();
+            var finalBend = arm.GetEvaluatedEditableBendAngle();
+            Check(arm.GetWorldPosition().y > -0.05f, "The ragdoll does not fall through the passive floor");
+            var attached = (torso.GetWorldMatrixNoPivot() * new vec4(anchor, 1)).xyz;
+            Check((arm.GetWorldPosition() - attached).Length < 0.05f, "Limited joints keep the falling bones attached");
+            At(60);
+            Equal(final, arm.GetWorldMatrixNoPivot(), "Ragdoll holds its final simulated pose");
+            Equal(finalBend, arm.GetEvaluatedEditableBendAngle(), "Ragdoll holds its final simulated bend");
+            var (archive, _) = f.Roundtrip(model);
+            var tracks = archive.Root.Modifiers!.Single().RagdollBakes!;
+            Equal(2, tracks.Count, "Archive persists one track per bone, not per simulated half");
+            var savedBends = tracks.Values.Single(track => track.BendFrames != null).BendFrames!;
+            Check(savedBends.All(frame => frame[0] >= 0 && frame[0] <= 70 && frame[1] == 0 && frame[2] == 0),
+                "The saved hinge stays within the inverted, one-sided model limits and leaves disabled axes fixed");
+            Check(savedBends.Any(frame => MathF.Abs(frame[0] - 15) > 2), "The two collision bodies drive bend motion");
+            At(25);
+            Near(savedBends[15][0], arm.GetEvaluatedEditableBendAngle().x, "Backward seeking restores the saved bend");
+
+            bend.AxisZ = true;
+            bend.DirectionMin.z = -25;
+            bend.DirectionMax.z = 25;
+            arm.SetBendParameters(bend, 1);
+            var hair = new BoneSceneObject { Name = "Hair", BoneName = "Hair", PivotOffset = vec3.Zero,
+                InheritPivotOffset = false, ScaleResize = false, LockToBentHalf = true };
+            var tip = new BoneSceneObject { Name = "Hair tip", BoneName = "Hair tip", PivotOffset = vec3.Zero,
+                InheritPivotOffset = false, ScaleResize = false };
+            hair.AssignObjectId();
+            tip.AssignObjectId();
+            arm.AddChild(hair);
+            hair.AddChild(tip);
+            hair.SetLocalPosition(vec3.UnitY * 0.4f);
+            tip.SetLocalPosition(vec3.UnitY * 0.2f);
+            timeline.AddKeyframeForProperty(tip, "position.y", 10);
+            tip.SetLocalPosition(vec3.UnitY * 0.7f);
+            timeline.AddKeyframeForProperty(tip, "position.y", 55);
+            At(10);
+            BakeRigidAndWait(viewport);
+            At(55);
+            Check(hair.HasEvaluatedRigidBodyWorld && tip.HasEvaluatedRigidBodyWorld,
+                "Both bones participate until the branch is excluded");
+            var multiAxisBend = arm.GetEvaluatedEditableBendAngle();
+            Check(multiAxisBend.x is >= 0 and <= 70 && multiAxisBend.y == 0 && MathF.Abs(multiAxisBend.z) <= 25,
+                "The multi-axis joint respects the enabled bend channels and model limits");
+            var bentWorld = arm.GetWorldMatrixNoPivot() * arm.GetBentHalfTransform(vec3.Zero);
+            Check((hair.GetWorldPosition() - (bentWorld * new vec4(0, 0.4f, 0, 1)).xyz).Length < 0.1f,
+                "An included child attached to the bend stays jointed to the moving half");
+            hair.ExcludeFromRagdoll = true;
+            At(55);
+            Check(!arm.HasEvaluatedRigidBodyWorld, "Changing the included bones makes the previous bake stale");
+            var authoredTip = tip.GetWorldPosition();
+            BakeRigidAndWait(viewport);
+            At(55);
+            Check(arm.HasEvaluatedRigidBodyWorld && !hair.HasEvaluatedRigidBodyWorld && !tip.HasEvaluatedRigidBodyWorld,
+                "The excluded branch has no physics tracks while the parent remains simulated");
+            Near(0.7f, tip.LocalPosition.y, "The excluded child keeps its authored keyframes");
+            bentWorld = arm.GetWorldMatrixNoPivot() * arm.GetBentHalfTransform(vec3.Zero);
+            var expectedTip = (bentWorld * new vec4(0, 1.1f, 0, 1)).xyz;
+            Near(expectedTip, tip.GetWorldPosition(), "The whole excluded branch follows its simulated parent");
+            Check((tip.GetWorldPosition() - authoredTip).Length > 0.5f, "The excluded branch moves with the falling parent");
+            (archive, _) = f.Roundtrip(model);
+            Equal(2, archive.Root.Modifiers!.Single().RagdollBakes!.Count, "Excluded bones do not get saved physics tracks");
+            var savedHair = archive.Root.Children.Single().Children.Single().Children.Single().Children.Single();
+            Check(savedHair.ExcludeFromRagdoll && !savedHair.Children.Single().ExcludeFromRagdoll,
+                "Archives persist the branch root's flag without rewriting the descendant's flag");
+
+            arm.ExcludeFromRagdoll = true;
+            Check(!viewport.BakeRigidBodies(), "A ragdoll cannot bake with fewer than two included bones");
+            arm.ExcludeFromRagdoll = false;
+            model.Modifiers[0] = model.Modifiers[0] with { Enabled = false };
+            At(60);
+            Near(initial, arm.GetWorldPosition(), "Disabling ragdoll restores the authored motion");
+            Near(70f, arm.GetEvaluatedEditableBendAngle().x, "Disabling ragdoll restores authored bends");
+        }, 60);
     }
 }

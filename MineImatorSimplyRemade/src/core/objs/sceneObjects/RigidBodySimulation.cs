@@ -26,6 +26,13 @@ public sealed class RigidBodyFluid
 /// <param name="Dynamic">True when the body is simulated (not following animation) over this frame.</param>
 public readonly record struct RigidBodyTarget(mat4 World, bool Dynamic);
 
+public readonly record struct RagdollJoint(int Parent, int Child)
+{
+    internal RagdollBendJoint? Bend { get; init; }
+}
+
+internal readonly record struct RagdollBendJoint(mat4 Reference, vec3 MinRadians, vec3 MaxRadians);
+
 /// <summary>
 /// Jolt Physics rigid body world. Bodies start from their captured pose; active bodies can follow animation
 /// (kinematic) and switch to dynamics. Coupled fluids apply Jolt buoyancy to bodies and bodies push particles out.
@@ -197,7 +204,8 @@ public sealed class RigidBodySimulation : IDisposable
         }
     }
 
-    public RigidBodySimulation(IReadOnlyList<RigidBodySource> sources, RigidBodyWorldSettings world)
+    public RigidBodySimulation(IReadOnlyList<RigidBodySource> sources, RigidBodyWorldSettings world,
+        IReadOnlyList<RagdollJoint>? joints = null)
     {
         ArgumentNullException.ThrowIfNull(sources);
         ArgumentNullException.ThrowIfNull(world);
@@ -230,7 +238,25 @@ public sealed class RigidBodySimulation : IDisposable
             _jobs = new JobSystemThreadPool();
             _bodies = _system.BodyInterface;
             _simBodies = new SimBody[sources.Count];
-            for (int i = 0; i < sources.Count; i++) _simBodies[i] = CreateBody(sources[i]);
+            var groups = new Dictionary<int, uint>();
+            GroupFilterTable? filter = null;
+            if (joints is { Count: > 0 })
+            {
+                filter = Track(new GroupFilterTable((uint)sources.Count));
+                foreach (var (parent, child) in joints)
+                {
+                    if (parent < 0 || child <= parent || child >= sources.Count || groups.ContainsKey(child))
+                        throw new InvalidDataException("Invalid ragdoll joint hierarchy.");
+                    if (!groups.TryGetValue(parent, out uint group)) groups[parent] = group = (uint)parent;
+                    groups.Add(child, group);
+                    filter.DisableCollision((uint)parent, (uint)child);
+                }
+            }
+            for (int i = 0; i < sources.Count; i++)
+                _simBodies[i] = CreateBody(sources[i], groups.TryGetValue(i, out uint id)
+                    ? new CollisionGroup(filter, id, (uint)i) : new CollisionGroup());
+            if (joints != null)
+                foreach (var joint in joints) AddRagdollJoint(joint);
             _system.OptimizeBroadPhase();
         }
         catch
@@ -246,7 +272,71 @@ public sealed class RigidBodySimulation : IDisposable
         return disposable;
     }
 
-    private SimBody CreateBody(RigidBodySource source)
+    private void AddRagdollJoint(RagdollJoint joint)
+    {
+        var parent = _simBodies[joint.Parent];
+        var child = _simBodies[joint.Child];
+        var world = child.InitialWorld;
+        Vector3 anchor = new(world.m30, world.m31, world.m32);
+        if (joint.Bend is { } bend)
+        {
+            AddBendJoint(parent, child, anchor, bend);
+            return;
+        }
+        Quaternion rotation = RotationOf(world);
+        Vector3 axis = Vector3.Transform(Vector3.UnitY, rotation);
+        Vector3 plane = Vector3.Transform(Vector3.UnitX, rotation);
+        var settings = new SwingTwistConstraintSettings
+        {
+            Space = ConstraintSpace.WorldSpace,
+            Position1 = anchor, Position2 = anchor,
+            TwistAxis1 = axis, TwistAxis2 = axis, PlaneAxis1 = plane, PlaneAxis2 = plane,
+            NormalHalfConeAngle = MathF.PI / 3, PlaneHalfConeAngle = MathF.PI / 3,
+            TwistMinAngle = -MathF.PI / 4, TwistMaxAngle = MathF.PI / 4
+        };
+        _system.AddConstraint(Track(settings.CreateConstraint(parent.Handle, child.Handle)));
+    }
+
+    private void AddBendJoint(SimBody parent, SimBody child, Vector3 anchor, RagdollBendJoint bend)
+    {
+        Quaternion rotation = RotationOf(bend.Reference);
+        Vector3 Axis(int index) => Vector3.Transform(index == 0 ? Vector3.UnitX : index == 1 ? Vector3.UnitY : Vector3.UnitZ, rotation);
+        var active = Enumerable.Range(0, 3).Where(i => bend.MinRadians[i] < bend.MaxRadians[i]).ToArray();
+        TwoBodyConstraintSettings settings;
+        if (active.Length == 1)
+        {
+            int i = active[0];
+            settings = new HingeConstraintSettings
+            {
+                Space = ConstraintSpace.WorldSpace,
+                Point1 = anchor, Point2 = anchor,
+                HingeAxis1 = Axis(i), HingeAxis2 = Axis(i),
+                NormalAxis1 = Axis((i + 1) % 3), NormalAxis2 = Axis((i + 1) % 3),
+                LimitsMin = bend.MinRadians[i], LimitsMax = bend.MaxRadians[i]
+            };
+        }
+        else
+        {
+            var joint = new SixDOFConstraintSettings
+            {
+                Space = ConstraintSpace.WorldSpace, SwingType = SwingType.Pyramid,
+                Position1 = anchor, Position2 = anchor,
+                AxisX1 = Axis(0), AxisX2 = Axis(0), AxisY1 = Axis(1), AxisY2 = Axis(1)
+            };
+            for (int i = 0; i < 3; i++)
+            {
+                joint.MakeFixedAxis((SixDOFConstraintAxis)i);
+                var axis = (SixDOFConstraintAxis)((int)SixDOFConstraintAxis.RotationX + i);
+                if (bend.MinRadians[i] < bend.MaxRadians[i])
+                    joint.SetLimitedAxis(axis, bend.MinRadians[i], bend.MaxRadians[i]);
+                else joint.MakeFixedAxis(axis);
+            }
+            settings = joint;
+        }
+        _system.AddConstraint(Track(settings.CreateConstraint(parent.Handle, child.Handle)));
+    }
+
+    private SimBody CreateBody(RigidBodySource source, CollisionGroup group)
     {
         var settings = source.Settings;
         settings.Validate();
@@ -283,6 +373,7 @@ public sealed class RigidBodySimulation : IDisposable
         var motion = isStatic ? MotionType.Static : MotionType.Kinematic;
         using var creation = new BodyCreationSettings(shape, position, rotation, motion, layer)
         {
+            CollisionGroup = group,
             Friction = settings.Friction,
             Restitution = settings.Bounciness,
             LinearDamping = settings.LinearDamping,

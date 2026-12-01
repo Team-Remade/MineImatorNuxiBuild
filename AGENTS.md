@@ -262,8 +262,8 @@ Coverage and prerequisites:
   bundled blockstate/model, and verifies model texture references and assets.
 - `--rigid-body`: no GPU; Jolt falling/resting, determinism, shapes, collision
   collections, kinematic bodies and keyframed handoff, fluid buoyancy/sinking/
-  particle displacement, viewport bake playback, staleness, start frame,
-  clearing, coupled fluid bakes and persistence.
+  particle displacement, viewport bake playback, staleness, inclusive ranges,
+  standalone and coupled fluid bakes, ragdoll joints and handoff, clearing and persistence.
 - `--nuxt`: no GPU; NuxT path-tracer environment, intersections, albedo/alpha-mask
   cutouts, emission, diffuse bounces, ambient/directional/point lighting and
   shadows, deterministic samples, settings validation, fog quality settings and
@@ -731,19 +731,31 @@ feed the authored pose) and solves it on a background task.
 - `RigidBodyBake.Matches` ignores `Animated`, because it is keyframeable for
   animated-to-dynamic handoff; other setting, world or frame-rate changes make
   the bake stale and the authored pose is shown.
-- Coupled fluids are created at frame 0 and stepped at their own fixed 60 Hz
+- Coupled fluids are initialized at the shared bake start and stepped at their own fixed 60 Hz
   inside physics substeps. Buoyancy uses Jolt's `Body.ApplyBuoyancyImpulse` with
   a water level from `2 * median - floor` of particles in a ring around the body,
   which ignores splashes. Particles are pushed out with exact body-local signed
   distances (hull planes come from Jolt's hull faces); water trapped against the
   fluid domain slides along the wall instead of being clamped back in.
+- Ragdolls are model modifiers. The bake captures each bone's evaluated starting
+  world transform and bend. Movable Mine-imator bends split into two collision
+  bodies with a hinge or a six-axis constraint at the bend pivot; playback fits
+  their relative rotation to the model's editable bend axes and limits.
+  Children attached to the bent half are jointed to that body. Old tracks without
+  bend frames still use their saved handoff bend. Jolt swing/twist joints connect
+  bones through their nearest bone ancestor and filter collisions
+  between joint neighbours. An excluded bone prunes its entire branch from ragdoll
+  bodies, joint creation and collider capture. Saved tracks use model-relative
+  hierarchy keys, not scene IDs.
 - JoltPhysicsSharp 2.24 binding bugs: `BodyInterface.ApplyBuoyancyImpulse`
   passes the body ID by pointer (always fails) and
   `NarrowPhaseQuery.CollideShape` ignores the query transform. Use the `Body`
   overload and the signed-distance push-out instead. Verify any new binding call
   against joltc behavior with a focused test.
-- NativeAOT publishes embed `joltc.dll` from `$(PkgJoltPhysics_Native)` for
-  `NativeLibraryBootstrap`, since loose publish DLLs are deleted.
+- Windows NativeAOT publishes embed `joltc.dll`. `NativeLibraryBootstrap`
+  extracts and loads it but leaves the JoltPhysicsSharp assembly's resolver
+  registration to Jolt. The `MagickNativePublishSmoke` executable tests both
+  embedded Magick decoding and a Jolt simulation without loose DLLs.
 
 The bundled Windows x64 `joltc.dll` is rebuilt from the wrapper and Jolt
 commits recorded in `tools/BuildJoltNative.ps1`. Run that script before building

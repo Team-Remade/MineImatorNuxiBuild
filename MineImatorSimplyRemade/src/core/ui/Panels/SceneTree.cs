@@ -1313,6 +1313,7 @@ public partial class SceneTree : UiPanel
         target.EndOffset = source.EndOffset;
         target.Wiggle = source.Wiggle;
         target.WiggleBake = source.WiggleBake;
+        target.ExcludeFromRagdoll = source.ExcludeFromRagdoll;
         target.Constraints.Clear();
         foreach (var constraint in source.Constraints)
             target.Constraints.Add(constraint.Clone());

@@ -14,7 +14,7 @@ public partial class PropertiesPanel
         if (!ImGui.CollapsingHeader(Localization.T("text.wiggle.title"))) return;
         ImGui.PushID("wiggle");
         var viewport = Viewport?.MainViewport ?? Viewport;
-        bool baking = viewport?.IsWiggleBaking == true || viewport?.IsClothBaking == true;
+        bool baking = viewport?.IsPhysicsBaking == true;
         ImGui.BeginDisabled(baking);
         var scene = ProjectManager.Instance.Manifest.Settings.Wiggle;
         if (ImGui.TreeNodeEx(Localization.T("text.wiggle.scene"), ImGuiTreeNodeFlags.DefaultOpen))
@@ -167,9 +167,16 @@ public partial class PropertiesPanel
             ImGui.Separator();
             UiText.Wrapped(Localization.T("text.wiggle.preview_help"));
             if (obj is BoneSceneObject { WiggleBake: { } bake })
-                ImGui.TextUnformatted(Localization.Format("text.wiggle.baked_range", bake.Frames.Length - 1));
+                ImGui.TextUnformatted(Localization.Format("text.rigid_body.baked_range", bake.StartFrame, bake.StartFrame + bake.Frames.Length - 1));
             if (viewport.WiggleError is { } error) UiText.Wrapped(error);
             ImGui.BeginDisabled(baking);
+            var project = ProjectManager.Instance.Manifest.Settings;
+            var range = project.WiggleBakeRange;
+            if (DrawSimulationBakeRange(ref range))
+            {
+                project.WiggleBakeRange = range;
+                ProjectManager.Instance.SetDirty(true);
+            }
             if (ImGui.Button(Localization.T("text.wiggle.bake"))) viewport.BakeWiggle();
             ImGui.SameLine();
             if (ImGui.Button(Localization.T("text.wiggle.clear_bake"))) viewport.ClearWiggleBake();
