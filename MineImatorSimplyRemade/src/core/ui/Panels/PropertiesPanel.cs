@@ -140,6 +140,12 @@ public partial class PropertiesPanel : UiPanel
     public float IndirectLightingBlurRadius = 1f;
     public bool IndirectLightingDenoiser = true;
     public float IndirectLightingDenoiserStrength = 100f;
+    internal const int MaxReflectionBounces = 4;
+    public float ReflectionPrecision = 0.5f;
+    public float ReflectionEdgeFade;
+    public float ReflectionThickness = 0.2f;
+    public int ReflectionBounces = 1;
+    public int ReflectionResolutionDivisor = 1;
     public bool ShadowsEnabled = true;
     public bool TransparentShadows;
     public int SunShadowBufferSize = 2048;
@@ -460,6 +466,11 @@ public partial class PropertiesPanel : UiPanel
         IndirectLightingBlurRadius = Math.Clamp(settings.IndirectLightingBlurRadius, 0f, 8f);
         IndirectLightingDenoiser = settings.IndirectLightingDenoiser;
         IndirectLightingDenoiserStrength = Math.Clamp(settings.IndirectLightingDenoiserStrength, 0f, 200f);
+        ReflectionPrecision = Math.Clamp(settings.ReflectionPrecision, 0f, 1f);
+        ReflectionEdgeFade = Math.Clamp(settings.ReflectionEdgeFade, 0f, 1f);
+        ReflectionThickness = Math.Clamp(settings.ReflectionThickness, 0.01f, 4f);
+        ReflectionBounces = Math.Clamp(settings.ReflectionBounces, 1, MaxReflectionBounces);
+        ReflectionResolutionDivisor = NormalizeRenderResolutionDivisor(settings.ReflectionResolutionDivisor);
         ShadowsEnabled = settings.ShadowsEnabled;
         TransparentShadows = settings.TransparentShadows;
         SunShadowBufferSize = NormalizeShadowBufferSize(settings.SunShadowBufferSize, 2048);
@@ -649,6 +660,11 @@ public partial class PropertiesPanel : UiPanel
         manifest.Settings.IndirectLightingBlurRadius = Math.Clamp(IndirectLightingBlurRadius, 0f, 8f);
         manifest.Settings.IndirectLightingDenoiser = IndirectLightingDenoiser;
         manifest.Settings.IndirectLightingDenoiserStrength = Math.Clamp(IndirectLightingDenoiserStrength, 0f, 200f);
+        manifest.Settings.ReflectionPrecision = Math.Clamp(ReflectionPrecision, 0f, 1f);
+        manifest.Settings.ReflectionEdgeFade = Math.Clamp(ReflectionEdgeFade, 0f, 1f);
+        manifest.Settings.ReflectionThickness = Math.Clamp(ReflectionThickness, 0.01f, 4f);
+        manifest.Settings.ReflectionBounces = Math.Clamp(ReflectionBounces, 1, MaxReflectionBounces);
+        manifest.Settings.ReflectionResolutionDivisor = NormalizeRenderResolutionDivisor(ReflectionResolutionDivisor);
         manifest.Settings.ShadowsEnabled = ShadowsEnabled;
         manifest.Settings.TransparentShadows = TransparentShadows;
         manifest.Settings.SunShadowBufferSize = NormalizeShadowBufferSize(SunShadowBufferSize, 2048);
@@ -804,7 +820,9 @@ public partial class PropertiesPanel : UiPanel
         return sizes.Contains(value) ? value : fallback;
     }
 
-    internal static int NormalizeIndirectLightingResolution(int divisor) => divisor is 2 or 4 ? divisor : 1;
+    internal static int NormalizeIndirectLightingResolution(int divisor) => NormalizeRenderResolutionDivisor(divisor);
+
+    internal static int NormalizeRenderResolutionDivisor(int divisor) => divisor is 2 or 4 ? divisor : 1;
 
     private static string NormalizeGlobalIlluminationMode(string mode)
     {
@@ -3220,6 +3238,25 @@ public partial class PropertiesPanel : UiPanel
             ImGui.SetTooltip(Localization.T("text.panel.properties.transparent_background_tooltip"));
         ImGui.Separator();
 
+        if (ImGui.TreeNode(Localization.Label("text.panel.properties.reflections", "Reflections")))
+        {
+            changed |= PercentageSlider("Precision##reflections", ref ReflectionPrecision, 0f, 100f);
+            RegisterProjectPropertyContext(nameof(ReflectionPrecision), 0f, 1f);
+            changed |= PercentageSlider("Edge Fade Amount##reflections", ref ReflectionEdgeFade, 0f, 100f);
+            RegisterProjectPropertyContext(nameof(ReflectionEdgeFade), 0f, 1f);
+            changed |= ImGui.SliderFloat(Localization.Label("text.panel.properties.reflection_thickness", "Thickness##reflections"),
+                ref ReflectionThickness, 0.01f, 4f, "%.2f blocks", ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp);
+            RegisterProjectPropertyContext(nameof(ReflectionThickness), 0.01f, 4f);
+            if (ImGui.IsItemHovered())
+                UiText.Tooltip(Localization.T("text.panel.properties.reflection_thickness_tooltip"));
+            changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.indirect_bounces", "Bounces##reflections"),
+                ref ReflectionBounces, 1, MaxReflectionBounces, "%d", ImGuiSliderFlags.AlwaysClamp);
+            RegisterProjectPropertyContext(nameof(ReflectionBounces), 1, MaxReflectionBounces);
+            changed |= DrawRenderResolution(Localization.Label("text.panel.properties.indirect_resolution", "Resolution##reflections"),
+                nameof(ReflectionResolutionDivisor), ref ReflectionResolutionDivisor);
+            ImGui.TreePop();
+        }
+
         if (ImGui.TreeNode(Localization.Label("text.panel.properties.anti_aliasing", "Anti-Aliasing")))
         {
         changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.enabled", "Enabled##antiAliasing"), ref AntiAliasingEnabled);
@@ -3312,29 +3349,8 @@ public partial class PropertiesPanel : UiPanel
                     ref IndirectLightingBounces, 1, MaxIndirectLightingBounces);
                 RegisterProjectPropertyContext(nameof(IndirectLightingBounces), 1, MaxIndirectLightingBounces);
 
-                int divisor = NormalizeIndirectLightingResolution(IndirectLightingResolutionDivisor);
-                string ResolutionLabel(int value) => value switch
-                {
-                    2 => Localization.Label("text.panel.properties.indirect_resolution_half", "Half"),
-                    4 => Localization.Label("text.panel.properties.indirect_resolution_quarter", "Quarter"),
-                    _ => Localization.Label("text.panel.properties.indirect_resolution_full", "Full")
-                };
-                bool open = ImGui.BeginCombo(Localization.Label("text.panel.properties.indirect_resolution", "Resolution##indirect"),
-                    ResolutionLabel(divisor));
-                RegisterProjectPropertyContext(nameof(IndirectLightingResolutionDivisor), 1, 4);
-                if (open)
-                {
-                    for (int value = 1; value <= 4; value *= 2)
-                    {
-                        if (ImGui.Selectable(ResolutionLabel(value), value == divisor))
-                        {
-                            IndirectLightingResolutionDivisor = value;
-                            changed |= value != divisor;
-                        }
-                        if (value == divisor) ImGui.SetItemDefaultFocus();
-                    }
-                    ImGui.EndCombo();
-                }
+                changed |= DrawRenderResolution(Localization.Label("text.panel.properties.indirect_resolution", "Resolution##indirect"),
+                    nameof(IndirectLightingResolutionDivisor), ref IndirectLightingResolutionDivisor);
             }
 
             changed |= PercentageSlider("Precision##indirect", ref IndirectLightingPrecision, 0f, 100f);
@@ -3497,6 +3513,32 @@ public partial class PropertiesPanel : UiPanel
             return false;
         value = values[selected];
         return true;
+    }
+
+    private bool DrawRenderResolution(string label, string property, ref int resolution)
+    {
+        static string ResolutionLabel(int value) => value switch
+        {
+            2 => Localization.Label("text.panel.properties.indirect_resolution_half", "Half"),
+            4 => Localization.Label("text.panel.properties.indirect_resolution_quarter", "Quarter"),
+            _ => Localization.Label("text.panel.properties.indirect_resolution_full", "Full")
+        };
+        int divisor = NormalizeRenderResolutionDivisor(resolution);
+        bool open = ImGui.BeginCombo(label, ResolutionLabel(divisor));
+        RegisterProjectPropertyContext(property, 1, 4);
+        if (!open) return false;
+        bool changed = false;
+        for (int value = 1; value <= 4; value *= 2)
+        {
+            if (ImGui.Selectable(ResolutionLabel(value), value == divisor))
+            {
+                resolution = value;
+                changed = value != divisor;
+            }
+            if (value == divisor) ImGui.SetItemDefaultFocus();
+        }
+        ImGui.EndCombo();
+        return changed;
     }
 
     private static bool PercentageSlider(string label, ref float normalizedValue, float minimum, float maximum)

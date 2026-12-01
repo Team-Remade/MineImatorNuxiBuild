@@ -3,6 +3,7 @@ using System.Text.Json;
 using GlmSharp;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade;
+using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.mdl.material;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.project;
@@ -57,6 +58,25 @@ internal static partial class Program
 
     private static void ShaderGraphPersistence(Fixture fixture)
     {
+        var defaults = JsonSerializer.Deserialize("{}", AppJsonContext.Default.ProjectRenderSettings)!;
+        Check(defaults.ReflectionPrecision == 0.5f && defaults.ReflectionEdgeFade == 0f &&
+              defaults.ReflectionThickness == 0.2f && defaults.ReflectionBounces == 1 && defaults.ReflectionResolutionDivisor == 1,
+            "Legacy projects have usable reflection settings");
+        var renderPanel = new PropertiesPanel
+        {
+            ReflectionPrecision = 0.75f, ReflectionEdgeFade = 0.3f, ReflectionThickness = 0.45f,
+            ReflectionBounces = 3, ReflectionResolutionDivisor = 4
+        };
+        var manifest = new ProjectManifest();
+        renderPanel.WriteProjectSettingsToManifest(manifest);
+        var restored = new PropertiesPanel();
+        restored.LoadProjectSettingsFromManifest(JsonSerializer.Deserialize(
+            JsonSerializer.Serialize(manifest, AppJsonContext.Default.ProjectManifest),
+            AppJsonContext.Default.ProjectManifest)!);
+        Check(restored.ReflectionPrecision == 0.75f && restored.ReflectionEdgeFade == 0.3f &&
+              restored.ReflectionThickness == 0.45f && restored.ReflectionBounces == 3 && restored.ReflectionResolutionDivisor == 4,
+            "All five reflection settings round-trip through the project archive manifest");
+
         var graph = ShaderGraphPresets.Create(ShaderGraphPreset.Magma);
         Equal<string?>(null, graph.ValidationError, "Preset is valid");
         var disconnectedCycle = graph with
@@ -461,6 +481,103 @@ internal static partial class Program
         }
     }
 
+    private static unsafe void CheckReflectionTracing(GL gl)
+    {
+        const int width = 32;
+        var source = BuiltInShaderCatalog.GetRasterSources(new("simple.vert", "simple.frag"))[1].Source;
+        source = source.Replace("void main()", "void sceneMain()", StringComparison.Ordinal) + """
+
+            void main()
+            {
+                float fade;
+                vec3 rgb = sampleReflection(mat4(1.0), vec3(-0.75, 0.0, -0.61), vec3(0, 0, 1),
+                    normalize(vec3(1, 0, 1)), vec2(0.99, 0.5), fade);
+                FragColor = vec4(rgb, fade);
+            }
+            """;
+        const string vertex = """
+            #version 330 core
+            void main() {
+                vec2 uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+                gl_Position = vec4(uv * 2.0 - 1.0, 0, 1);
+            }
+            """;
+        uint program = ShaderProgramCompiler.CompileFromSource(gl, "reflection trace regression",
+            [new(GLEnum.VertexShader, "fullscreen", vertex), new(GLEnum.FragmentShader, "reflection", source)], false, out _);
+        Check(program != 0, "Reflection trace test program links");
+        uint output = CreateTexture(gl, 1, 1, null);
+        uint framebuffer = gl.GenFramebuffer(), vao = gl.GenVertexArray();
+        uint depth = gl.GenTexture(), normals = gl.GenTexture();
+        byte[] colors = new byte[width * 4];
+        var surfaces = new vec4[width];
+        for (int x = 0; x < width; x++)
+        {
+            bool mirror = x is >= 10 and < 14;
+            colors[x * 4 + (mirror ? 0 : x is >= 6 and < 10 ? 1 : 2)] = 255;
+            surfaces[x] = new vec4(0f, 0.5f, 0.5f, mirror ? 2f : 1f);
+        }
+        uint color = CreateTexture(gl, width, 1, colors);
+        try
+        {
+            gl.BindFramebuffer(GLEnum.Framebuffer, framebuffer);
+            gl.FramebufferTexture2D(GLEnum.Framebuffer, GLEnum.ColorAttachment0, GLEnum.Texture2D, output, 0);
+            gl.Viewport(0, 0, 1, 1);
+            gl.UseProgram(program);
+            gl.BindVertexArray(vao);
+            void Bind(int unit, uint texture, string uniform, bool nearest)
+            {
+                gl.ActiveTexture(GLEnum.Texture0 + unit);
+                gl.BindTexture(GLEnum.Texture2D, texture);
+                if (nearest)
+                {
+                    gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
+                    gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
+                }
+                gl.Uniform1(gl.GetUniformLocation(program, uniform), unit);
+            }
+            Bind(0, color, "uShaderGraphSceneColor", false);
+            Bind(1, normals, "uFogRange", true);
+            fixed (vec4* data = surfaces)
+                gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba16f, width, 1, 0, GLEnum.Rgba, GLEnum.Float, data);
+            Bind(2, depth, "uFogSceneDepth", true);
+            float[] identity = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+            fixed (float* matrix = identity)
+                gl.UniformMatrix4(gl.GetUniformLocation(program, "uFogInverseViewProj"), 1, false, matrix);
+
+            byte[] Draw(float mirrorDepth = 0.45f, int steps = 96, float fade = 0f, float thickness = 0.05f, int bounces = 1)
+            {
+                float[] sceneDepth = Enumerable.Range(0, width)
+                    .Select(x => x is >= 10 and < 14 ? mirrorDepth : x is >= 6 and < 10 ? 0.55f : 1f).ToArray();
+                fixed (float* data = sceneDepth)
+                    gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.DepthComponent24, width, 1, 0, GLEnum.DepthComponent, GLEnum.Float, data);
+                gl.Uniform4(gl.GetUniformLocation(program, "uReflectionTraceSettings"), (float)steps, fade, thickness, bounces);
+                gl.DrawArrays(GLEnum.Triangles, 0, 3);
+                byte[] rgba = new byte[4];
+                fixed (byte* data = rgba)
+                    gl.ReadPixels(0, 0, 1, 1, GLEnum.Rgba, GLEnum.UnsignedByte, data);
+                return rgba;
+            }
+
+            byte[] hit = Draw();
+            Check(hit[0] == 255 && hit[1] == 0, "A depth hit returns the red mirror instead of the blue fallback");
+            Check(Draw(bounces: 2)[1] > 6, "A second bounce reflects the green target in the red mirror");
+            Check(Draw(steps: 4)[2] == 255, "A coarse trace can miss the narrow target");
+            Check(Draw(fade: 1f)[3] < 235 && hit[3] == 255, "Edge fade reduces the same reflection hit's weight");
+            Check(Draw(mirrorDepth: 0.3f)[2] == 255 && Draw(mirrorDepth: 0.3f, thickness: 0.25f)[0] == 255,
+                "Trace thickness rejects or accepts the same depth discontinuity");
+            Equal(GLEnum.NoError, gl.GetError(), "Reflection tracing GL status");
+        }
+        finally
+        {
+            gl.UseProgram(0);
+            gl.DeleteProgram(program);
+            gl.DeleteVertexArray(vao);
+            gl.DeleteFramebuffer(framebuffer);
+            foreach (uint texture in new[] { output, depth, normals, color }) gl.DeleteTexture(texture);
+            gl.ActiveTexture(GLEnum.Texture0);
+        }
+    }
+
     private static unsafe void ShaderGraphGraphics(string? contactSheet)
     {
         Assembly shaderAssembly = typeof(ShaderGraph).Assembly;
@@ -490,6 +607,7 @@ internal static partial class Program
             io.DeltaTime = 1f / 60f;
             glfw.MakeContextCurrent(window);
             using var gl = GL.GetApi(glfw.GetProcAddress);
+            CheckReflectionTracing(gl);
             var viewport = new Viewport { Gl = gl, OverlaysEnabled = false };
             viewport.InitFramebuffer(size, size);
             var preview = new Viewport
@@ -723,6 +841,20 @@ internal static partial class Program
                 byte[] standardReflective = Render(null);
                 Check(Differing(standardReflective, standard, 40) > interior.Length / 10,
                     "Base-material reflection samples the scene backdrop");
+                var renderSettings = viewport.PropertiesPanel!;
+                renderSettings.ReflectionBounces = 2;
+                var depthField = typeof(Viewport).GetField("_reflectionDepthTex", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                foreach (int divisor in new[] { 1, 2, 4 })
+                {
+                    renderSettings.ReflectionResolutionDivisor = divisor;
+                    Render(null);
+                    gl.BindTexture(GLEnum.Texture2D, (uint)depthField.GetValue(preview)!);
+                    gl.GetTexLevelParameter(GLEnum.Texture2D, 0, GLEnum.TextureWidth, out int traceWidth);
+                    gl.GetTexLevelParameter(GLEnum.Texture2D, 0, GLEnum.TextureHeight, out int traceHeight);
+                    Equal((size / divisor, size / divisor), (traceWidth, traceHeight), "Preview depth trace buffer matches the selected resolution");
+                }
+                renderSettings.ReflectionBounces = 1;
+                renderSettings.ReflectionResolutionDivisor = 1;
                 obj.MaterialSettings.Reflection = 0f;
                 obj.MaterialSettings.Transmission = 1f;
                 obj.MaterialSettings.Ior = 1f;

@@ -2260,6 +2260,10 @@ public partial class Viewport : UiPanel
         DeleteFramebuffer(ref _graphBackdropFbo);
         DeleteTexture(ref _graphBackdropTex);
         _graphBackdropWidth = _graphBackdropHeight = 0;
+        DeleteFramebuffer(ref _reflectionFbo);
+        DeleteTexture(ref _reflectionDepthTex);
+        DeleteTexture(ref _reflectionNormalTex);
+        _reflectionWidth = _reflectionHeight = 0;
         DeleteTexture(ref _colorTex);
         DeleteTexture(ref _depthTex);
         DeleteTexture(ref _giAlbedoTex);
@@ -3103,8 +3107,9 @@ public partial class Viewport : UiPanel
             // ── Ground plane ──────────────────────────────────────────────────────
             bool outlineNormals = renderMode == SceneRenderMode.Rendered &&
                 _renderedPassMode == RenderedPassMode.Combined && NeedsOutlineNormals(activeCamObj);
+            bool reflectionNormals = !forceUnshaded && NeedsReflectionNormals(PropertiesPanel, SceneObjects);
             SetGiDrawBuffers(useScreenSpaceGi && _renderedPassMode == RenderedPassMode.Combined,
-                clear: true, outlineNormals: outlineNormals);
+                clear: true, outlineNormals: outlineNormals || reflectionNormals);
             if (wireframeMode)
                 Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Line);
 
@@ -3132,12 +3137,14 @@ public partial class Viewport : UiPanel
 
             if (splitAoObjects)
             {
-                RenderDepthOrdered(view, proj, _cachedRenderItems, _cachedAllPointLights, forceUnshaded, translucentOnly: false);
+                RenderDepthOrdered(view, proj, _cachedRenderItems, _cachedAllPointLights, forceUnshaded, translucentOnly: false,
+                    reflectionNormals: reflectionNormals);
             }
             else
             {
                 _cachedRenderItems.AddRange(_cachedRenderItemsNoAo);
-                RenderDepthOrdered(view, proj, _cachedRenderItems, _cachedAllPointLights, forceUnshaded);
+                RenderDepthOrdered(view, proj, _cachedRenderItems, _cachedAllPointLights, forceUnshaded,
+                    reflectionNormals: reflectionNormals);
             }
             if (wireframeMode)
                 Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Fill);
@@ -3149,13 +3156,15 @@ public partial class Viewport : UiPanel
             if (splitAoObjects && _renderedPassMode != RenderedPassMode.AmbientOcclusion)
             {
                 SetGiDrawBuffers(useScreenSpaceGi && _renderedPassMode == RenderedPassMode.Combined,
-                    outlineNormals: outlineNormals);
-                RenderDepthOrdered(view, proj, _cachedRenderItemsNoAo, _cachedAllPointLights, forceUnshaded, translucentOnly: false);
+                    outlineNormals: outlineNormals || reflectionNormals);
+                RenderDepthOrdered(view, proj, _cachedRenderItemsNoAo, _cachedAllPointLights, forceUnshaded, translucentOnly: false,
+                    reflectionNormals: reflectionNormals);
                 SetGiDrawBuffers(false);
                 _cachedRenderItems.AddRange(_cachedRenderItemsNoAo);
                 if (wireframeMode)
                     Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Line);
-                RenderDepthOrdered(view, proj, _cachedRenderItems, _cachedAllPointLights, forceUnshaded, translucentOnly: true);
+                RenderDepthOrdered(view, proj, _cachedRenderItems, _cachedAllPointLights, forceUnshaded, translucentOnly: true,
+                    reflectionNormals: reflectionNormals);
                 if (wireframeMode)
                     Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Fill);
             }
@@ -3628,6 +3637,12 @@ public partial class Viewport : UiPanel
 
     private static bool UsesScreenSpaceOptics(SceneObject obj) =>
         obj.Visuals.Any(mesh => mesh.UsesScreenSpaceOptics) || obj.GetChildrenObjects().Any(UsesScreenSpaceOptics);
+
+    private static bool NeedsReflectionNormals(PropertiesPanel? settings, List<SceneObject> objects) =>
+        settings?.ReflectionBounces > 1 && objects.Any(HasReflectiveMesh);
+
+    private static bool HasReflectiveMesh(SceneObject obj) =>
+        obj.Visuals.Any(mesh => mesh.UsesScreenSpaceReflections) || obj.GetChildrenObjects().Any(HasReflectiveMesh);
 
     /// <summary>
     /// Why the main viewport must draw this frame with OpenGL instead of Veldrid, or null when Veldrid can render it.
@@ -6116,7 +6131,7 @@ public partial class Viewport : UiPanel
         List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex, vec3 direction, float indirectEnergy,
             float spotCosOuterAngle, float spotCosInnerAngle, float specular, bool realisticFalloff)> allLights,
         bool forceUnshaded,
-        bool? translucentOnly = null)
+        bool? translucentOnly = null, bool reflectionNormals = false)
     {
         // Shared across main, preview and feeds; includes stable render-depth sorting.
         using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.SceneDraw);
@@ -6148,17 +6163,23 @@ public partial class Viewport : UiPanel
         // depth mask for meshes that disable depth writes or tests, which invalidate the cache.
         bool? cachedDepthMask = true;
         bool? cachedColorMaskEnabled = null;
+        bool? cachedReflectionNormalMask = null;
         MaterialBlendMode? cachedBlendMode = null;
         // Every mesh sees the same lights unless the scene has more than MaxLightsPerMesh of them.
         bool sharedLights = allLights.Count <= MaxLightsPerMesh;
+        var reflectionSettings = MainViewport?.PropertiesPanel ?? PropertiesPanel;
         if (sharedLights && Mesh.InstancingEnabled && Mesh.InstancingReorder && !forceUnshaded)
             GatherInstanceRuns(renderItems);
         for (int orderIndex = 0; orderIndex < _renderOrder.Count; orderIndex++)
         {
             var (model, mesh, _, includeFog, blurTexture, textureMipmaps) = renderItems[_renderOrder[orderIndex].index];
             // Optical surfaces sample the scene already drawn, never the active framebuffer attachment.
-            if (mesh.UsesScreenSpaceOptics && !forceUnshaded)
+            if (mesh.UsesScreenSpaceOptics && !mesh.IsFogVolume && !forceUnshaded)
+            {
                 CaptureShaderGraphBackdrop();
+                if (mesh.UsesScreenSpaceReflections && Mesh.ShaderGraphSceneColorTexture != 0)
+                    CaptureReflectionInputs(view, proj, reflectionSettings, reflectionNormals);
+            }
             // A fog volume is ray marched against the scene drawn so far: it needs that colour (for coloured
             // extinction), the scene depth and the range of the volume along every camera ray.
             bool fogVolume = false;
@@ -6174,6 +6195,12 @@ public partial class Viewport : UiPanel
             {
                 Gl.DepthMask(depthMask);
                 cachedDepthMask = depthMask;
+            }
+            bool writeReflectionNormal = depthMask && !mesh.DepthTestDisabled && !fogVolume;
+            if (reflectionNormals && cachedReflectionNormalMask != writeReflectionNormal)
+            {
+                Gl.ColorMask(3, writeReflectionNormal, writeReflectionNormal, writeReflectionNormal, writeReflectionNormal);
+                cachedReflectionNormalMask = writeReflectionNormal;
             }
             if (cachedColorMaskEnabled != !translucent)
             {
@@ -6242,8 +6269,10 @@ public partial class Viewport : UiPanel
         Mesh.FogVolumeRangeTexture = 0;
         Mesh.FogVolumeSceneDepthTexture = 0;
         Mesh.ShaderGraphSceneColorTexture = 0;
+        Mesh.ReflectionDepthTexture = Mesh.ReflectionNormalTexture = 0;
         Gl.ColorMask(1, true, true, true, true);
         Gl.ColorMask(2, true, true, true, true);
+        if (reflectionNormals) Gl.ColorMask(3, true, true, true, true);
         Gl.BlendEquation(GLEnum.FuncAdd);
         Gl.BlendFunc(GLEnum.SrcAlpha, GLEnum.OneMinusSrcAlpha);
         Gl.Disable(GLEnum.Blend);
@@ -6315,6 +6344,98 @@ public partial class Viewport : UiPanel
 
     private uint _graphBackdropFbo, _graphBackdropTex;
     private int _graphBackdropWidth, _graphBackdropHeight;
+    private uint _reflectionFbo, _reflectionDepthTex, _reflectionNormalTex;
+    private int _reflectionWidth, _reflectionHeight;
+    private bool _reflectionUnsupported;
+    private int _reflectionTextureUnits;
+
+    private unsafe void CaptureReflectionInputs(mat4 view, mat4 proj, PropertiesPanel? settings, bool reflectionNormals)
+    {
+        int divisor = PropertiesPanel.NormalizeRenderResolutionDivisor(settings?.ReflectionResolutionDivisor ?? 1);
+        float precision = Math.Clamp(settings?.ReflectionPrecision ?? 0.5f, 0f, 1f);
+        int steps = (int)MathF.Round((16f + 80f * precision) / divisor);
+        int bounces = Math.Clamp(settings?.ReflectionBounces ?? 1, 1, PropertiesPanel.MaxReflectionBounces);
+        if (!reflectionNormals) bounces = 1;
+        var traceSettings = new vec4(steps, Math.Clamp(settings?.ReflectionEdgeFade ?? 0f, 0f, 1f),
+            Math.Clamp(settings?.ReflectionThickness ?? 0.2f, 0.01f, 4f), 0);
+        Mesh.ReflectionTraceSettings = traceSettings;
+        Mesh.ReflectionDepthTexture = Mesh.ReflectionNormalTexture = 0;
+        if (_reflectionUnsupported) return;
+        if (_reflectionTextureUnits == 0) Gl.GetInteger(GLEnum.MaxTextureImageUnits, out _reflectionTextureUnits);
+        if (_reflectionTextureUnits <= Mesh.FogVolumeSceneDepthUnit)
+        {
+            _reflectionUnsupported = true;
+            Console.Error.WriteLine("Reflection tracing needs 18 texture units; using backdrop reflections.");
+            return;
+        }
+
+        int width = Math.Max(1, (_graphBackdropWidth + divisor - 1) / divisor);
+        int height = Math.Max(1, (_graphBackdropHeight + divisor - 1) / divisor);
+        Gl.GetInteger(GLEnum.DrawFramebufferBinding, out int drawFbo);
+        Gl.GetInteger(GLEnum.ReadFramebufferBinding, out int readFbo);
+        if (_reflectionWidth != width || _reflectionHeight != height)
+        {
+            if (_reflectionFbo == 0)
+            {
+                _reflectionFbo = Gl.GenFramebuffer();
+                _reflectionDepthTex = Gl.GenTexture();
+                _reflectionNormalTex = Gl.GenTexture();
+            }
+            Gl.GetInteger(GLEnum.TextureBinding2D, out int previousTexture);
+            AllocateSnapshotTexture(_reflectionDepthTex, width, height, InternalFormat.DepthComponent24,
+                PixelFormat.DepthComponent, GLEnum.UnsignedInt);
+            AllocateSnapshotTexture(_reflectionNormalTex, width, height, InternalFormat.Rgba16f,
+                PixelFormat.Rgba, GLEnum.HalfFloat);
+            Gl.BindTexture(GLEnum.Texture2D, (uint)previousTexture);
+            Gl.BindFramebuffer(GLEnum.DrawFramebuffer, _reflectionFbo);
+            Gl.FramebufferTexture2D(GLEnum.DrawFramebuffer, GLEnum.DepthAttachment, GLEnum.Texture2D, _reflectionDepthTex, 0);
+            Gl.FramebufferTexture2D(GLEnum.DrawFramebuffer, GLEnum.ColorAttachment0, GLEnum.Texture2D, _reflectionNormalTex, 0);
+            if (Gl.CheckFramebufferStatus(GLEnum.DrawFramebuffer) != GLEnum.FramebufferComplete)
+            {
+                Gl.BindFramebuffer(GLEnum.DrawFramebuffer, (uint)drawFbo);
+                _reflectionUnsupported = true;
+                Console.Error.WriteLine("Reflection trace framebuffer is incomplete; using backdrop reflections.");
+                return;
+            }
+            (_reflectionWidth, _reflectionHeight) = (width, height);
+        }
+
+        bool scissor = Gl.IsEnabled(EnableCap.ScissorTest);
+        if (scissor) Gl.Disable(EnableCap.ScissorTest);
+        Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)drawFbo);
+        Gl.GetInteger(GLEnum.ReadBuffer, out int readBuffer);
+        Gl.BindFramebuffer(GLEnum.DrawFramebuffer, _reflectionFbo);
+        var mask = ClearBufferMask.DepthBufferBit;
+        if (bounces > 1)
+        {
+            Gl.ReadBuffer(GLEnum.ColorAttachment3);
+            mask |= ClearBufferMask.ColorBufferBit;
+        }
+        int x = (int)Mesh.OpticsViewportOrigin.x, y = (int)Mesh.OpticsViewportOrigin.y;
+        Gl.BlitFramebuffer(x, y, x + _graphBackdropWidth, y + _graphBackdropHeight,
+            0, 0, width, height, mask, GLEnum.Nearest);
+        Gl.ReadBuffer((GLEnum)readBuffer);
+        Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)readFbo);
+        Gl.BindFramebuffer(GLEnum.DrawFramebuffer, (uint)drawFbo);
+        if (scissor) Gl.Enable(EnableCap.ScissorTest);
+
+        Mesh.ReflectionDepthTexture = _reflectionDepthTex;
+        Mesh.ReflectionNormalTexture = bounces > 1 ? _reflectionNormalTex : 0;
+        Mesh.ReflectionInverseViewProj = (proj * view).Inverse;
+        Mesh.ReflectionTraceSettings = new vec4(traceSettings.x, traceSettings.y, traceSettings.z, bounces);
+    }
+
+    private unsafe void AllocateSnapshotTexture(uint texture, int width, int height, InternalFormat format,
+        PixelFormat pixelFormat, GLEnum pixelType)
+    {
+        Gl.BindTexture(GLEnum.Texture2D, texture);
+        Gl.TexImage2D(GLEnum.Texture2D, 0, format, (uint)width, (uint)height, 0, pixelFormat, pixelType, null);
+        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
+        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
+        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)GLEnum.ClampToEdge);
+        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapT, (int)GLEnum.ClampToEdge);
+        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMaxLevel, 0);
+    }
 
     /// <summary>
     /// Copies colour attachment 0 of the bound scene framebuffer for screen-space refraction by
@@ -6363,6 +6484,7 @@ public partial class Viewport : UiPanel
         Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)readFbo);
         if (scissor) Gl.Enable(EnableCap.ScissorTest);
         Mesh.ShaderGraphSceneColorTexture = _graphBackdropTex;
+        Mesh.OpticsViewportOrigin = new vec2(viewport[0], viewport[1]);
     }
 
     private uint _fogRangeFbo, _fogRangeTex, _fogDepthFbo, _fogDepthTex;
@@ -6408,18 +6530,8 @@ public partial class Viewport : UiPanel
                 _fogRangeFbo = Gl.GenFramebuffer();
                 _fogDepthFbo = Gl.GenFramebuffer();
             }
-            void Allocate(uint texture, InternalFormat format, PixelFormat pixelFormat, GLEnum pixelType)
-            {
-                Gl.BindTexture(GLEnum.Texture2D, texture);
-                Gl.TexImage2D(GLEnum.Texture2D, 0, format, (uint)width, (uint)height, 0, pixelFormat, pixelType, null);
-                Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
-                Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
-                Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)GLEnum.ClampToEdge);
-                Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapT, (int)GLEnum.ClampToEdge);
-                Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMaxLevel, 0);
-            }
-            Allocate(_fogRangeTex, InternalFormat.Rgba32f, PixelFormat.Rgba, GLEnum.Float);
-            Allocate(_fogDepthTex, InternalFormat.DepthComponent24, PixelFormat.DepthComponent, GLEnum.UnsignedInt);
+            AllocateSnapshotTexture(_fogRangeTex, width, height, InternalFormat.Rgba32f, PixelFormat.Rgba, GLEnum.Float);
+            AllocateSnapshotTexture(_fogDepthTex, width, height, InternalFormat.DepthComponent24, PixelFormat.DepthComponent, GLEnum.UnsignedInt);
             Gl.BindTexture(GLEnum.Texture2D, (uint)previousTexture);
             Gl.BindFramebuffer(GLEnum.Framebuffer, _fogRangeFbo);
             Gl.FramebufferTexture2D(GLEnum.Framebuffer, GLEnum.ColorAttachment0, GLEnum.Texture2D, _fogRangeTex, 0);
@@ -8517,8 +8629,9 @@ public partial class Viewport : UiPanel
 
         bool outlineNormals = (renderMode == SceneRenderMode.Rendered || applyCameraEffects) &&
             effectivePassMode == RenderedPassMode.Combined && NeedsOutlineNormals(sceneObj);
+        bool reflectionNormals = !forceUnshaded && NeedsReflectionNormals(MainViewport.PropertiesPanel, MainViewport.SceneObjects);
         SetGiDrawBuffers(previewScreenSpaceGi && effectivePassMode == RenderedPassMode.Combined,
-            clear: true, outlineNormals: outlineNormals);
+            clear: true, outlineNormals: outlineNormals || reflectionNormals);
         if (MainViewport.GroundPlane != null && MainViewport.GroundPlaneVisible)
         {
             using var drawScope = FrameProfiler.Shared.Measure(ProfileStage.SceneDraw);
@@ -8545,12 +8658,13 @@ public partial class Viewport : UiPanel
 
         if (splitAoObjects)
         {
-            RenderDepthOrdered(view, proj, renderItems, allPointLights, forceUnshaded, translucentOnly: false);
+            RenderDepthOrdered(view, proj, renderItems, allPointLights, forceUnshaded, translucentOnly: false,
+                reflectionNormals: reflectionNormals);
         }
         else
         {
             renderItems.AddRange(renderItemsNoAo);
-            RenderDepthOrdered(view, proj, renderItems, allPointLights, forceUnshaded);
+            RenderDepthOrdered(view, proj, renderItems, allPointLights, forceUnshaded, reflectionNormals: reflectionNormals);
         }
         if (wireframeMode)
             Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Fill);
@@ -8562,13 +8676,15 @@ public partial class Viewport : UiPanel
         if (splitAoObjects && effectivePassMode != RenderedPassMode.AmbientOcclusion)
         {
             SetGiDrawBuffers(previewScreenSpaceGi && effectivePassMode == RenderedPassMode.Combined,
-                outlineNormals: outlineNormals);
-            RenderDepthOrdered(view, proj, renderItemsNoAo, allPointLights, forceUnshaded, translucentOnly: false);
+                outlineNormals: outlineNormals || reflectionNormals);
+            RenderDepthOrdered(view, proj, renderItemsNoAo, allPointLights, forceUnshaded, translucentOnly: false,
+                reflectionNormals: reflectionNormals);
             SetGiDrawBuffers(false);
             renderItems.AddRange(renderItemsNoAo);
             if (wireframeMode)
                 Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Line);
-            RenderDepthOrdered(view, proj, renderItems, allPointLights, forceUnshaded, translucentOnly: true);
+            RenderDepthOrdered(view, proj, renderItems, allPointLights, forceUnshaded, translucentOnly: true,
+                reflectionNormals: reflectionNormals);
             if (wireframeMode)
                 Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Fill);
         }

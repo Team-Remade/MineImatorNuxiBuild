@@ -161,6 +161,11 @@ public class ProjectRenderSettings
     public float IndirectLightingBlurRadius { get; set; } = 1f;
     public bool IndirectLightingDenoiser { get; set; } = true;
     public float IndirectLightingDenoiserStrength { get; set; } = 100f;
+    public float ReflectionPrecision { get; set; } = 0.5f;
+    public float ReflectionEdgeFade { get; set; }
+    public float ReflectionThickness { get; set; } = 0.2f;
+    public int ReflectionBounces { get; set; } = 1;
+    public int ReflectionResolutionDivisor { get; set; } = 1;
     public bool ShadowsEnabled { get; set; } = true;
     public bool TransparentShadows { get; set; }
     public int SunShadowBufferSize { get; set; } = 2048;

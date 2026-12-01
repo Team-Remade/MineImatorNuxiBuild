@@ -152,6 +152,8 @@ layout(location = 3) out vec4 OutlineNormal;
 #ifndef NX_VELDRID_NO_SHADER_GRAPH
 uniform sampler2D uShaderGraphSceneColor;
 uniform mat4 uViewProj;
+uniform vec2 uOpticsViewportOrigin;
+uniform vec4 uReflectionTraceSettings; // Step count, edge fade, thickness in blocks, bounce count.
 #endif
 uniform bool uShaderGraphSceneColorAvailable;
 // Fog volumes: the range pass records near/far surface distances, the march pass uses them with the scene depth.
@@ -172,6 +174,103 @@ vec3 safeDirection(vec3 direction, vec3 fallback)
     float lengthSquared = dot(direction, direction);
     return lengthSquared > 1e-20 ? direction * inversesqrt(lengthSquared) : fallback;
 }
+
+#ifndef NX_VELDRID_NO_SHADER_GRAPH
+float reflectionEdgeFade(vec2 uv)
+{
+    float width = 0.5 * uReflectionTraceSettings.y;
+    vec2 edge = min(uv, 1.0 - uv);
+    return width > 0.0 ? smoothstep(0.0, width, min(edge.x, edge.y)) : 1.0;
+}
+
+bool reflectionDepthAt(vec4 clip, out vec2 uv, out float rayDepth, out float sceneDepth)
+{
+    if (clip.w <= 1e-6) return false;
+    vec3 screen = clip.xyz / clip.w * 0.5 + 0.5;
+    uv = screen.xy;
+    rayDepth = screen.z;
+    if (any(lessThan(screen, vec3(0.0))) || any(greaterThanEqual(screen, vec3(1.0)))) return false;
+    sceneDepth = textureLod(uFogSceneDepth, uv, 0.0).r;
+    return true;
+}
+
+bool traceReflection(mat4 viewProj, vec3 origin, vec3 direction, out vec2 hitUv, out vec3 hitPosition)
+{
+    vec4 start = viewProj * vec4(origin, 1.0);
+    vec4 delta = viewProj * vec4(direction, 0.0);
+    int steps = int(uReflectionTraceSettings.x);
+    float previous = 0.0;
+    bool wasInFront = true;
+    for (int step = 1; step <= steps; ++step) {
+        float fraction = float(step) / float(steps);
+        float distance = 64.0 * fraction * fraction * fraction;
+        vec2 uv;
+        float rayDepth, sceneDepth;
+        if (!reflectionDepthAt(start + distance * delta, uv, rayDepth, sceneDepth)) break;
+        bool inFront = rayDepth < sceneDepth;
+        if (wasInFront && !inFront) {
+            float nearHit = previous, farHit = distance;
+            for (int refine = 0; refine < 5; ++refine) {
+                float middle = (nearHit + farHit) * 0.5;
+                vec2 middleUv;
+                float middleRay, middleScene;
+                if (!reflectionDepthAt(start + middle * delta, middleUv, middleRay, middleScene) ||
+                    middleRay < middleScene) {
+                    nearHit = middle;
+                } else {
+                    farHit = middle;
+                    uv = middleUv;
+                    sceneDepth = middleScene;
+                }
+            }
+            vec4 world = uFogInverseViewProj * vec4(uv * 2.0 - 1.0, sceneDepth * 2.0 - 1.0, 1.0);
+            vec3 position = world.xyz / world.w;
+            // A depth discontinuity can look like a hit even when the ray is far behind the surface.
+            if (length(position - (origin + direction * farHit)) <= uReflectionTraceSettings.z &&
+                length(position - origin) > 0.025) {
+                hitUv = uv;
+                hitPosition = position;
+                return true;
+            }
+        }
+        previous = distance;
+        wasInFront = inFront;
+    }
+    return false;
+}
+
+vec3 sampleReflection(mat4 viewProj, vec3 position, vec3 normal, vec3 direction, vec2 fallbackUv, out float fade)
+{
+    vec2 uv;
+    vec3 hit;
+    int bounces = int(uReflectionTraceSettings.w);
+    if (bounces == 0 || !traceReflection(viewProj, position + normal * 0.01, direction, uv, hit)) {
+        fade = reflectionEdgeFade(fallbackUv);
+        return textureLod(uShaderGraphSceneColor, clamp(fallbackUv, 0.0, 1.0), 0.0).rgb;
+    }
+
+    fade = reflectionEdgeFade(uv);
+    vec3 previousColor = textureLod(uShaderGraphSceneColor, uv, 0.0).rgb;
+    vec3 color = previousColor;
+    float weight = 1.0;
+    for (int bounce = 1; bounce < bounces; ++bounce) {
+        vec4 surface = textureLod(uFogRange, uv, 0.0);
+        if (surface.a <= 1.0) break;
+        vec3 n = safeDirection(surface.xyz * 2.0 - 1.0, -direction);
+        float incidence = dot(-direction, n);
+        if (incidence <= 0.0) break;
+        direction = reflect(direction, n);
+        vec3 nextHit;
+        if (!traceReflection(viewProj, hit + n * 0.01, direction, uv, nextHit)) break;
+        hit = nextHit;
+        weight *= (surface.a - 1.0) * mix(0.04, 1.0, pow(1.0 - incidence, 5.0)) * reflectionEdgeFade(uv);
+        vec3 nextColor = textureLod(uShaderGraphSceneColor, uv, 0.0).rgb;
+        color += weight * (nextColor - previousColor);
+        previousColor = nextColor;
+    }
+    return color;
+}
+#endif
 
 vec3 pbrLighting(vec3 normal, vec3 view, vec3 light, vec3 albedo, vec3 diffuseTint,
                  float roughness, float metallic, out vec3 diffuse)
@@ -993,7 +1092,8 @@ void main() {
     // non-zero alpha must survive so it can write depth for render-depth masks.
     if (alpha <= alphaCutoff()) discard;
 
-    OutlineNormal = vec4((gl_FrontFacing ? vertexNormal : -vertexNormal) * 0.5 + 0.5, 1.0);
+    // Alpha zero marks an empty normal; alpha above one stores reflectivity for secondary rays.
+    OutlineNormal = vec4((gl_FrontFacing ? vertexNormal : -vertexNormal) * 0.5 + 0.5, 1.0 + opticalReflection);
     vec3 result = baseColor;
     vec3 linearAlbedo = pbr ? baseColor : pow(max(baseColor, 0.0), vec3(2.2));
     vec3 bounceSource = vec3(0.0);
@@ -1192,33 +1292,37 @@ void main() {
         float fresnel = graphFresnelDielectric(dot(v, n), gl_FrontFacing ? opticalIor : 1.0 / opticalIor);
         float transmitted = opticalTransmission * (1.0 - fresnel);
         if (uShaderGraphSceneColorAvailable) {
-            vec3 direction = refract(-v, n, gl_FrontFacing ? 1.0 / opticalIor : opticalIor);
-            if (dot(direction, direction) <= 0.0) direction = reflect(-v, n);
-            vec4 clip = (custom ? uShaderGraphViewProj : uViewProj) * vec4(vFragPos + direction * opticalDepth, 1.0);
+            mat4 viewProj = custom ? uShaderGraphViewProj : uViewProj;
             vec2 size = vec2(textureSize(uShaderGraphSceneColor, 0));
-            vec2 target = clip.w > 1e-6 ? clip.xy / clip.w * 0.5 + 0.5 : gl_FragCoord.xy / size;
-            // Rough surfaces blur the backdrop.
-            vec2 radius = vec2(roughness * roughness * 0.02) * vec2(size.y / size.x, 1.0);
-            vec4 behind = texture(uShaderGraphSceneColor, clamp(target, 0.0, 1.0)) * 2.0;
-            behind += texture(uShaderGraphSceneColor, clamp(target + vec2(radius.x, 0.0), 0.0, 1.0));
-            behind += texture(uShaderGraphSceneColor, clamp(target - vec2(radius.x, 0.0), 0.0, 1.0));
-            behind += texture(uShaderGraphSceneColor, clamp(target + vec2(0.0, radius.y), 0.0, 1.0));
-            behind += texture(uShaderGraphSceneColor, clamp(target - vec2(0.0, radius.y), 0.0, 1.0));
-            behind /= 6.0;
+            vec2 pixelUv = (gl_FragCoord.xy - uOpticsViewportOrigin) / size;
             if (opticalTransmission > 0.0) {
+                vec3 direction = refract(-v, n, gl_FrontFacing ? 1.0 / opticalIor : opticalIor);
+                if (dot(direction, direction) <= 0.0) direction = reflect(-v, n);
+                vec4 clip = viewProj * vec4(vFragPos + direction * opticalDepth, 1.0);
+                vec2 target = clip.w > 1e-6 ? clip.xy / clip.w * 0.5 + 0.5 : pixelUv;
+                vec2 radius = vec2(roughness * roughness * 0.02) * vec2(size.y / size.x, 1.0);
+                vec4 behind = texture(uShaderGraphSceneColor, clamp(target, 0.0, 1.0)) * 2.0;
+                behind += texture(uShaderGraphSceneColor, clamp(target + vec2(radius.x, 0.0), 0.0, 1.0));
+                behind += texture(uShaderGraphSceneColor, clamp(target - vec2(radius.x, 0.0), 0.0, 1.0));
+                behind += texture(uShaderGraphSceneColor, clamp(target + vec2(0.0, radius.y), 0.0, 1.0));
+                behind += texture(uShaderGraphSceneColor, clamp(target - vec2(0.0, radius.y), 0.0, 1.0));
+                behind /= 6.0;
                 result += (pbr ? toLinear(behind.rgb) : behind.rgb) * baseColor * transmitted;
                 alpha *= 1.0 - transmitted * (1.0 - clamp(behind.a, 0.0, 1.0));
             }
             if (opticalReflection > 0.0) {
-                vec3 reflectedDirection = reflect(-v, n);
-                vec4 reflectedClip = (custom ? uShaderGraphViewProj : uViewProj) *
-                    vec4(vFragPos + reflectedDirection * opticalDepth, 1.0);
+                vec3 reflectionView = v;
+                if (uReflectionTraceSettings.w > 0.0 && viewProj[0].w == 0.0 && viewProj[1].w == 0.0 && viewProj[2].w == 0.0)
+                    reflectionView = safeDirection(-uFogInverseViewProj[2].xyz, v);
+                vec3 reflectedDirection = reflect(-reflectionView, n);
+                vec4 reflectedClip = viewProj * vec4(vFragPos + reflectedDirection * opticalDepth, 1.0);
                 vec2 reflectedUv = reflectedClip.w > 1e-6
-                    ? reflectedClip.xy / reflectedClip.w * 0.5 + 0.5 : gl_FragCoord.xy / size;
-                vec4 reflected = texture(uShaderGraphSceneColor, clamp(reflectedUv, 0.0, 1.0));
-                float reflectionFresnel = mix(gDielectricF0, 1.0, pow(1.0 - clamp(dot(v, n), 0.0, 1.0), 5.0));
-                float reflectionWeight = opticalReflection * reflectionFresnel;
-                vec3 reflectedColor = pbr ? toLinear(reflected.rgb) : reflected.rgb;
+                    ? reflectedClip.xy / reflectedClip.w * 0.5 + 0.5 : pixelUv;
+                float fade;
+                vec3 reflected = sampleReflection(viewProj, vFragPos, n, reflectedDirection, reflectedUv, fade);
+                float reflectionFresnel = mix(gDielectricF0, 1.0, pow(1.0 - clamp(dot(reflectionView, n), 0.0, 1.0), 5.0));
+                float reflectionWeight = opticalReflection * reflectionFresnel * fade;
+                vec3 reflectedColor = pbr ? toLinear(reflected) : reflected;
                 result = mix(result, reflectedColor, reflectionWeight);
             }
         } else {

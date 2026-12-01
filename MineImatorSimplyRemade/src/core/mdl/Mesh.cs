@@ -1523,6 +1523,10 @@ public partial class Mesh : IDisposable
     /// shader draws. Zero makes transmission fall back to alpha transparency.
     /// </summary>
     public static uint ShaderGraphSceneColorTexture;
+    internal static vec2 OpticsViewportOrigin;
+    internal static uint ReflectionDepthTexture, ReflectionNormalTexture;
+    internal static vec4 ReflectionTraceSettings;
+    internal static mat4 ReflectionInverseViewProj;
 
     /// <summary>
     /// Per-pixel RGBA32F ranges of the fog volume about to draw: R is the distance from the camera to the
@@ -1560,9 +1564,11 @@ public partial class Mesh : IDisposable
     internal bool UsesShaderGraphTransmission =>
         CustomShader is { Enabled: true } graph && graph.Program is { Error: null, Transmissive: true };
 
-    internal bool UsesScreenSpaceOptics => UsesShaderGraphTransmission || DefaultMaterial.Reflection > 0f ||
-        DefaultMaterial.Transmission > 0f || CustomShader is { Enabled: true } graph &&
-        graph.Program is { Error: null } program && (program.Reflective || program.Volume);
+    internal bool UsesScreenSpaceReflections => DefaultMaterial.Reflection > 0f ||
+        CustomShader is { Enabled: true } graph && graph.Program is { Error: null, Reflective: true };
+
+    internal bool UsesScreenSpaceOptics => UsesShaderGraphTransmission || UsesScreenSpaceReflections ||
+        DefaultMaterial.Transmission > 0f || IsFogVolume;
 
     private bool ShaderGraphTranslucent =>
         CustomShader is { Enabled: true } graph && graph.Program is { Error: null, Translucent: true };
@@ -1645,6 +1651,20 @@ public partial class Mesh : IDisposable
         _gl.ActiveTexture(GLEnum.Texture0);
         SetUniformInt("uShaderGraphSceneColor", ShaderGraphSceneColorUnit);
         SetUniformBool("uShaderGraphSceneColorAvailable", available);
+        if (!available || IsFogVolume) return;
+        SetUniformVec2("uOpticsViewportOrigin", OpticsViewportOrigin);
+        if (!UsesScreenSpaceReflections) return;
+        SetUniformVec4("uReflectionTraceSettings", ReflectionTraceSettings);
+        if (ReflectionDepthTexture == 0) return;
+        // Fog marching and reflection tracing are mutually exclusive and share texture units.
+        _gl.ActiveTexture(GLEnum.Texture0 + FogVolumeRangeUnit);
+        _gl.BindTexture(GLEnum.Texture2D, ReflectionNormalTexture);
+        _gl.ActiveTexture(GLEnum.Texture0 + FogVolumeSceneDepthUnit);
+        _gl.BindTexture(GLEnum.Texture2D, ReflectionDepthTexture);
+        _gl.ActiveTexture(GLEnum.Texture0);
+        SetUniformInt("uFogRange", FogVolumeRangeUnit);
+        SetUniformInt("uFogSceneDepth", FogVolumeSceneDepthUnit);
+        SetUniformMat4("uFogInverseViewProj", ReflectionInverseViewProj);
     }
 
     // ── Rendering ─────────────────────────────────────────────────────────────
@@ -1967,7 +1987,7 @@ public partial class Mesh : IDisposable
             }
             _gl.ActiveTexture(GLEnum.Texture0 + ShaderGraphSceneColorUnit);
             _gl.BindTexture(GLEnum.Texture2D, 0);
-            if (fogVolumeDraw)
+            if (fogVolumeDraw || ShaderGraphSceneColorTexture != 0 && UsesScreenSpaceReflections && ReflectionDepthTexture != 0)
             {
                 _gl.ActiveTexture(GLEnum.Texture0 + FogVolumeRangeUnit);
                 _gl.BindTexture(GLEnum.Texture2D, 0);
