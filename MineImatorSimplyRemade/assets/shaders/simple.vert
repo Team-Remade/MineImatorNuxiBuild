@@ -70,6 +70,10 @@ layout(std140) uniform SceneData {
     int   uMainLightCastsShadows;
     int   uSunFillLightCastsShadows;
     int   uMoonFillLightCastsShadows;
+    int   uCustomFillLightCount;
+    int   uCustomFillShadowCount;
+    vec4  uCustomFillLights[16];
+    mat4  uCustomFillShadowMatrices[2];
 };
 
 out vec3 vNormal;

@@ -63,6 +63,8 @@ uniform float uSSSHighlightDesaturation;
 uniform float uSSSHighlightColorThreshold;
 uniform float uSSSAbsorption;
 uniform sampler2D uShadowMap;
+uniform sampler2D uCustomFillShadowMap;
+uniform bool uUseCustomFillShadows;
 uniform bool  uUseShadowMap;
 uniform bool  uTransparentShadows;
 uniform float uShadowBlurStrength;
@@ -100,6 +102,10 @@ layout(std140) uniform SceneData {
     int   uMainLightCastsShadows;
     int   uSunFillLightCastsShadows;
     int   uMoonFillLightCastsShadows;
+    int   uCustomFillLightCount;
+    int   uCustomFillShadowCount;
+    vec4  uCustomFillLights[16];
+    mat4  uCustomFillShadowMatrices[2];
 };
 
 uniform sampler2D uTexture;
@@ -269,6 +275,35 @@ vec3 calculateShadow(vec3 norm, vec3 lightDir) {
     vec2 edgeDist = min(projCoords.xy, vec2(1.0) - projCoords.xy);
     float edgeFade = clamp(min(edgeDist.x, edgeDist.y) * 20.0, 0.0, 1.0);
     return shadow * edgeFade;
+}
+
+vec3 customFillShadow(vec3 world, int slot, float bias, bool filterShadow)
+{
+    if (!uUseCustomFillShadows || slot <= 0 || slot > uCustomFillShadowCount)
+        return vec3(0.0);
+    vec4 clip = uCustomFillShadowMatrices[slot - 1] * vec4(world, 1.0);
+    vec3 proj = clip.xyz / max(clip.w, 0.0001) * 0.5 + 0.5;
+    if (any(lessThan(proj, vec3(0.0))) || any(greaterThan(proj, vec3(1.0))))
+        return vec3(0.0);
+
+    // Keep every tap in its own tile, even when the blur kernel crosses the seam.
+    ivec2 atlasSize = textureSize(uCustomFillShadowMap, 0);
+    ivec2 tileSize = ivec2(atlasSize.y);
+    ivec2 origin = ivec2((slot - 1) * tileSize.x, 0);
+    float depth = proj.z - bias;
+    int radius = filterShadow ? 1 : 0;
+    vec3 shadow = vec3(0.0);
+    for (int y = -radius; y <= radius; y++) {
+        for (int x = -radius; x <= radius; x++) {
+            ivec2 texel = clamp(ivec2(floor(proj.xy * vec2(tileSize) + vec2(x, y) * uShadowBlurStrength)),
+                ivec2(0), tileSize - 1);
+            vec3 stored = texelFetch(uCustomFillShadowMap, origin + texel, 0).rgb;
+            shadow += vec3(lessThan(uTransparentShadows ? stored : vec3(stored.r), vec3(depth)));
+        }
+    }
+
+    vec2 edgeDist = min(proj.xy, vec2(1.0) - proj.xy);
+    return shadow * clamp(min(edgeDist.x, edgeDist.y) * 20.0, 0.0, 1.0) / (filterShadow ? 9.0 : 1.0);
 }
 
 vec3 samplePointShadowCubeColor(int shadowIndex, vec3 lightToFrag)
@@ -670,6 +705,12 @@ vec3 fogIncidentLight(vec3 world, vec3 rayDirection, float anisotropy)
     lights += max(uMoonFillLightColor, vec3(0.0)) * (uMoonFillLightCastsShadows != 0 ? vec3(1.0) - shadow : vec3(1.0)) *
         fogPhase(dot(safeDirection(uMoonFillLightDir, vec3(0.0, 1.0, 0.0)), rayDirection), anisotropy);
 
+    for (int i = 0; i < uCustomFillLightCount; i++) {
+        vec4 direction = uCustomFillLights[2 * i];
+        vec3 visibility = vec3(1.0) - customFillShadow(world, int(direction.w), 0.002, false);
+        lights += uCustomFillLights[2 * i + 1].xyz * visibility * fogPhase(dot(direction.xyz, rayDirection), anisotropy);
+    }
+
     for (int i = 0; i < uPointLightCount && i < FOG_MAX_POINT_LIGHTS; i++) {
         vec3 toLight = uPointLightPos[i] - world;
         float dist = length(toLight);
@@ -1065,6 +1106,11 @@ void main() {
     vec3 shadow = calculateShadow(norm, shadowLightDir);
 
     if (uShadowDebugMode == 1) {
+        for (int i = 0; i < uCustomFillLightCount; i++) {
+            vec4 fill = uCustomFillLights[2 * i];
+            shadow = max(shadow, customFillShadow(vFragPos, int(fill.w),
+                max(0.0025 * (1.0 - dot(norm, fill.xyz)), 0.0007), true));
+        }
         FragColor = uUseShadowMap
             ? vec4(shadow, 1.0)
             : vec4(1.0, 0.0, 1.0, 1.0);
@@ -1090,6 +1136,21 @@ void main() {
         directionalLight += pbrLighting(norm, pbrView, safeDirection(uMoonFillLightDir, norm), linearAlbedo, sssDirectTint, roughness, metallic, lightDiffuse)
                           * max(uMoonFillLightColor, vec3(0.0)) * moonVisibility;
         directionalDiffuse += lightDiffuse * max(uMoonFillLightColor, vec3(0.0)) * moonVisibility;
+    }
+
+    for (int i = 0; i < uCustomFillLightCount; i++) {
+        vec4 fill = uCustomFillLights[2 * i];
+        vec3 direction = fill.xyz;
+        float bias = max(0.0025 * (1.0 - dot(norm, direction)), 0.0007);
+        vec3 radiance = uCustomFillLights[2 * i + 1].xyz *
+            (vec3(1.0) - customFillShadow(vFragPos, int(fill.w), bias, true));
+        if (pbr) {
+            vec3 lightDiffuse;
+            directionalLight += pbrLighting(norm, pbrView, direction, linearAlbedo, sssDirectTint, roughness, metallic, lightDiffuse) * radiance;
+            directionalDiffuse += lightDiffuse * radiance;
+        } else {
+            directionalLight += radiance * max(dot(norm, direction), 0.0);
+        }
     }
 
     if (sssAmount > 0.0) {

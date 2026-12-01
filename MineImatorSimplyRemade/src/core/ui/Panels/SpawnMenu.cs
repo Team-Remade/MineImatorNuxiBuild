@@ -394,7 +394,7 @@ public partial class SpawnMenu : UiPanel
         _categories = new Dictionary<string, List<string>>
         {
             { "Camera",     new List<string> { "Camera" } },
-            { "Light",      new List<string> { "Point Light", "Spot Light" } },
+            { "Light",      new List<string> { "Point Light", "Spot Light", "Fill Light" } },
             {
                 "Primitives", new List<string>
                 {
@@ -7158,7 +7158,12 @@ public partial class SpawnMenu : UiPanel
     {
         if (Viewport == null) return null;
 
-        var type = lightKind == "Spot Light" ? LightType.Spot : LightType.Point;
+        var type = lightKind switch
+        {
+            "Spot Light" => LightType.Spot,
+            "Fill Light" => LightType.Fill,
+            _ => LightType.Point,
+        };
 
         var obj = new LightSceneObject
         {
@@ -7166,6 +7171,7 @@ public partial class SpawnMenu : UiPanel
             ObjectType    = lightKind,
             SpawnCategory = "Light",
             Type          = type,
+            LightEnergy   = type == LightType.Fill ? 0.25f : 1f,
             Position      = vec3.Zero,
             PivotOffset   = vec3.Zero,
         };

@@ -212,6 +212,16 @@ public sealed class LightGizmoRenderer : IDisposable
             // World-space range circle at the cone base
             DrawWorldCircle(basePos, aimAxis, axisX, rimR, mvpLoc, RingSegments);
         }
+        else if (light.Type == LightType.Fill)
+        {
+            vec3 aim = LightSceneObject.GetFillAim(world);
+            vec3 tip = origin + aim;
+            vec3 side = vec3.Cross(aim, MathF.Abs(aim.y) < 0.9f ? vec3.UnitY : vec3.UnitX).Normalized * 0.12f;
+            SetColor(colorLoc, col.x, col.y, col.z, 0.8f);
+            DrawWorldLine(origin, tip, mvpLoc);
+            DrawWorldLine(tip, tip - aim * 0.25f + side, mvpLoc);
+            DrawWorldLine(tip, tip - aim * 0.25f - side, mvpLoc);
+        }
         else // Point light
         {
             // ── Point light range circle ─────────────────────────────────────────

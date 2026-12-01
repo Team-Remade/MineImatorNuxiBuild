@@ -663,6 +663,7 @@ internal static class SceneObjectFingerprint
             hash.Add(light.LightFadeSize);
             hash.Add(light.LightRealisticFalloff);
             hash.Add(light.LightShadowEnabled);
+            hash.Add(light.FillLightShadowEnabled);
             hash.Add(light.Type);
             hash.Add(light.LightSpotAngle);
             hash.Add(light.LightSpotBlend);

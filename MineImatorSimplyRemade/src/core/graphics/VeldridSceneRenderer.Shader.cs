@@ -39,7 +39,7 @@ public sealed partial class VeldridSceneRenderer
         try
         {
             _nativeSceneDataBuffer = _device.ResourceFactory.CreateBuffer(new BufferDescription(
-                (uint)System.Runtime.InteropServices.Marshal.SizeOf<SceneUniformData>(),
+                (uint)System.Runtime.CompilerServices.Unsafe.SizeOf<SceneUniformData>(),
                 BufferUsage.UniformBuffer | BufferUsage.Dynamic));
             _nativeEmptyCube = _device.ResourceFactory.CreateTexture(new TextureDescription(
                 1, 1, 1, 1, 6, PixelFormat.R8_G8_B8_A8_UNorm,
@@ -57,7 +57,7 @@ public sealed partial class VeldridSceneRenderer
         }
     }
 
-    private void UpdateNativeSceneData()
+    private void UpdateNativeSceneData(in FillLightUniforms fillLights)
     {
         static vec3 ClampColor(vec3 color) => new(
             Math.Clamp(color.x, 0f, 1f), Math.Clamp(color.y, 0f, 1f), Math.Clamp(color.z, 0f, 1f));
@@ -74,7 +74,8 @@ public sealed partial class VeldridSceneRenderer
             ShadowDebugMode = Mesh.ShadowDebugMode,
             MainLightCastsShadows = Mesh.MainFillLightCastsShadows ? 1 : 0,
             SunFillLightCastsShadows = Mesh.SunFillLightCastsShadows ? 1 : 0,
-            MoonFillLightCastsShadows = Mesh.MoonFillLightCastsShadows ? 1 : 0
+            MoonFillLightCastsShadows = Mesh.MoonFillLightCastsShadows ? 1 : 0,
+            FillLights = fillLights
         };
         _device.UpdateBuffer(_nativeSceneDataBuffer!, 0, ref data);
     }
@@ -254,6 +255,7 @@ public sealed partial class VeldridSceneRenderer
         pass.SetTexture("uAlphaMask", alphaMask.TextureView, mesh.BlurTexture ? _linearSampler : _pointSampler);
         pass.SetTexture("uGlintTexture", glintTexture.TextureView, _linearSampler);
         pass.SetTexture("uShadowMap", _white.TextureView, _pointSampler);
+        pass.SetTexture("uCustomFillShadowMap", _white.TextureView, _pointSampler);
         pass.SetTexture("uFogRange", _white.TextureView, _pointSampler);
         pass.SetTexture("uFogSceneDepth", _white.TextureView, _pointSampler);
         for (int i = 0; i < 8; i++)

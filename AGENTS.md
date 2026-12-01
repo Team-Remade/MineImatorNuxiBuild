@@ -176,6 +176,9 @@ Coverage and prerequisites:
 - `--lights-graphics`: OpenGL 3.3; point/spot specular strength through timeline
   evaluation, light collection and GPU upload, standard/PBR dielectric/metal
   pixels, energy/cone/unlit gating, and exclusion of highlights from diffuse GI.
+  Also checks custom fill-light spawning, serialization and directional
+  illumination in both standard and PBR shading, plus both directional shadow
+  slots, rotation invalidation, the caster limit, and opaque/transparent passes.
 - `--transparent-shadows`: old-project defaults, project round-trip/reset,
   directional and point shadow-cache invalidation, and a real ImGui checkbox click.
 - `--transparent-shadows-graphics`: OpenGL 3.3; disabled depth-only parity,

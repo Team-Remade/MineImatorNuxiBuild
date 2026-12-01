@@ -60,6 +60,8 @@ public partial class Viewport
         public readonly Dictionary<Mesh, long> GeometrySignatures = new(ReferenceEqualityComparer.Instance);
         public readonly List<NuxTLight> Lights = new();
         public readonly List<NuxTDirectionalLight> DirectionalLights = new();
+        public int FillLightCount;
+        public int FillShadowCount;
         public HashCode Hash;
         public HashCode LightingHash;
         public bool VerificationOnly { get; } = verificationOnly;
@@ -620,17 +622,33 @@ public partial class Viewport
             if (owner.IsObjectVisible(obj))
             {
                 mat4 source = GetRenderableWorldMatrix(obj, cameraPosition);
-                if (obj is LightSceneObject)
-                    job.LightingHash.Add(source);
-                else
+                if (obj is not LightSceneObject)
                     job.Hash.Add(source);
                 mat4[] models = owner.GetModifiedWorldMatrices(obj, source, cameraPosition).ToArray();
                 if (obj.Visuals.Count > 0)
                     foreach (mat4 model in models)
                         job.Hash.Add(model);
 
-                if (obj is LightSceneObject light)
+                if (obj is LightSceneObject { Type: LightType.Fill } fill)
                 {
+                    vec3 radiance = fill.GetFillRadiance();
+                    if (job.FillLightCount < FillLightUniforms.Capacity && radiance != vec3.Zero)
+                    {
+                        vec3 direction = -LightSceneObject.GetFillAim(fill.GetWorldMatrix());
+                        bool castsShadows = fill.FillLightShadowEnabled && (owner.PropertiesPanel?.ShadowsEnabled ?? true) &&
+                            job.FillShadowCount < FillLightUniforms.ShadowCapacity;
+                        if (castsShadows)
+                            job.FillShadowCount++;
+                        job.DirectionalLights.Add(new NuxTDirectionalLight(ToNumerics(direction), ToNumerics(radiance), castsShadows));
+                        job.LightingHash.Add(direction);
+                        job.LightingHash.Add(radiance);
+                        job.LightingHash.Add(castsShadows);
+                        job.FillLightCount++;
+                    }
+                }
+                else if (obj is LightSceneObject light)
+                {
+                    job.LightingHash.Add(source);
                     job.LightingHash.Add(light.Type); job.LightingHash.Add(light.LightColor); job.LightingHash.Add(light.LightEnergy);
                     job.LightingHash.Add(light.LightIndirectEnergy); job.LightingHash.Add(light.LightRange); job.LightingHash.Add(light.LightShadowEnabled);
                     job.LightingHash.Add(light.LightSpotAngle); job.LightingHash.Add(light.LightSpotBlend);

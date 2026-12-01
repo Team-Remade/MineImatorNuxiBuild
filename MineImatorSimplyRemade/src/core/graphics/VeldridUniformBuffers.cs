@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 using GlmSharp;
+using MineImatorSimplyRemade.core.mdl;
 using Veldrid;
 
 namespace MineImatorSimplyRemade.core.graphics;
@@ -27,6 +29,7 @@ public struct SceneUniformData
     public int MainLightCastsShadows;  // 4 bytes
     public int SunFillLightCastsShadows;  // 4 bytes
     public int MoonFillLightCastsShadows; // 4 bytes
+    public FillLightUniforms FillLights;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -52,7 +55,7 @@ public class VeldridSceneUniformBuffer : IDisposable
 
     public VeldridSceneUniformBuffer(GraphicsDevice gd)
     {
-        uint bufferSize = (uint)Marshal.SizeOf<SceneUniformData>();
+        uint bufferSize = (uint)Unsafe.SizeOf<SceneUniformData>();
         DeviceBuffer = gd.ResourceFactory.CreateBuffer(new BufferDescription(
             bufferSize,
             BufferUsage.UniformBuffer | BufferUsage.Dynamic));

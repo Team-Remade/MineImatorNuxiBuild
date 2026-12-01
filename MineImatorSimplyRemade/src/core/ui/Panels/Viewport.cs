@@ -2226,6 +2226,7 @@ public partial class Viewport : UiPanel
             return;
 
         DisposeLensDirtResources();
+        DisposeCustomFillShadowTargets();
         ReleaseTransparentShadowTargets(preview: false);
         ReleaseTransparentShadowTargets(preview: true);
         _outlineShader?.Dispose();
@@ -3016,6 +3017,8 @@ public partial class Viewport : UiPanel
             bool useNuxTRasterFallback = ShouldUseNuxTRasterFallback(_useNuxT,
                 renderMode == SceneRenderMode.Rendered, _renderedPassMode == RenderedPassMode.Combined);
             SceneRenderMode rasterRenderMode = useNuxTRasterFallback ? SceneRenderMode.Unrendered : renderMode;
+            FillLightUniforms fillLights = CollectFillLights(SceneObjects, rasterRenderMode,
+                globalShadows && rasterRenderMode == SceneRenderMode.Rendered);
             bool forceUnshaded = _viewportRenderMode == ViewportRenderMode.FlatUnshaded ||
                                  _viewportRenderMode == ViewportRenderMode.Wireframe;
             bool wireframeMode = _viewportRenderMode == ViewportRenderMode.Wireframe;
@@ -3059,6 +3062,8 @@ public partial class Viewport : UiPanel
             if (rasterRenderMode == SceneRenderMode.Rendered)
                 CollectPointLights(SceneObjects, rasterRenderMode, pointShadowIndices, useScreenSpaceGi, _cachedAllPointLights);
 
+            using var fillShadowMap = BindCustomFillShadowMap(SceneObjects, ref fillLights);
+
             // ── Upload scene UBO ──────────────────────────────────────────────────
             if (_sceneUBO != null)
             {
@@ -3092,7 +3097,8 @@ public partial class Viewport : UiPanel
                     Mesh.ShadowDebugMode,
                     mainShadows,
                     sunShadows,
-                    moonShadows);
+                    moonShadows,
+                    fillLights);
             }
 
             // ── Ground plane ──────────────────────────────────────────────────────
@@ -3633,6 +3639,9 @@ public partial class Viewport : UiPanel
     {
         if (SceneObjects.Any(UsesShaderGraph)) return "Custom shader materials";
         if (SceneObjects.Any(UsesScreenSpaceOptics)) return "Screen-space reflection/refraction";
+        if (_viewportRenderMode == ViewportRenderMode.Rendered && (PropertiesPanel?.ShadowsEnabled ?? true) &&
+            CollectFillLights(SceneObjects, SceneRenderMode.Rendered, allowShadows: true).ShadowCount > 0)
+            return "Custom fill shadows";
         if (_viewportRenderMode == ViewportRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined &&
             camera?.Effects.FirstOrDefault(effect => effect.Enabled && effect.Type == CameraEffectType.Outline) is { } unsupported)
             return $"{unsupported.Type} camera effect";
@@ -3871,7 +3880,8 @@ public partial class Viewport : UiPanel
 
         renderer.BeginFrame(width, height, view, projection,
             PropertiesPanel?.TransparentBackground == true ? Vector4.Zero :
-                new Vector4(background[0], background[1], background[2], background[3]), wireframe);
+                new Vector4(background[0], background[1], background[2], background[3]), wireframe,
+            CollectFillLights(SceneObjects, renderMode));
         if (VeldridContext.PostProcessor is { } backdropProcessor)
             DrawVeldridBackdrop(renderer, backdropProcessor, camera, environment, width, height);
         if (_groundPlane != null && GroundPlaneVisible)
@@ -4478,7 +4488,7 @@ public partial class Viewport : UiPanel
                     obj.Visuals[i].AddShadowCacheState(ref hash);
             }
 
-            if (includePointLights && obj is LightSceneObject light)
+            if (includePointLights && obj is LightSceneObject { Type: not LightType.Fill } light)
             {
                 hash.Add(light.LightShadowEnabled);
                 hash.Add(light.Type);
@@ -4517,12 +4527,22 @@ public partial class Viewport : UiPanel
 
     private mat4 ComputeShadowLightSpaceMatrix()
     {
-        var bounds = new SceneShadowBounds();
+        vec3 lightDir = Mesh.MoonFillLightCastsShadows
+            ? Mesh.GlobalMoonFillLightDirection
+            : Mesh.SunFillLightCastsShadows
+                ? Mesh.GlobalSunFillLightDirection
+                : new vec3(1f, 1f, 1f).Normalized;
         var sceneObjects = IsPreviewViewport ? (MainViewport?.SceneObjects ?? SceneObjects) : SceneObjects;
+        return BuildDirectionalShadowMatrix(CollectDirectionalShadowBounds(sceneObjects), lightDir);
+    }
+
+    private SceneShadowBounds CollectDirectionalShadowBounds(IEnumerable<SceneObject> sceneObjects, bool includeReceivers = false)
+    {
+        var bounds = new SceneShadowBounds();
         {
             using var boundsScope = FrameProfiler.Shared.Measure(ProfileStage.ShadowBounds);
             FrameProfiler.Shared.Count(ProfileCounter.ShadowBoundsRebuilds);
-            CollectShadowBounds(sceneObjects, ref bounds, SceneRenderMode.Rendered);
+            CollectShadowBounds(sceneObjects, ref bounds, SceneRenderMode.Rendered, includeReceivers);
         }
 
         bool groundVisible = IsPreviewViewport ? (MainViewport?.GroundPlaneVisible ?? GroundPlaneVisible) : GroundPlaneVisible;
@@ -4538,17 +4558,18 @@ public partial class Viewport : UiPanel
             bounds.Include(new vec3(8f, 8f, 8f));
         }
 
+        return bounds;
+    }
+
+    private static mat4 BuildDirectionalShadowMatrix(SceneShadowBounds bounds, vec3 lightDir)
+    {
         vec3 center = (bounds.Min + bounds.Max) * 0.5f;
         vec3 extents = bounds.Max - bounds.Min;
         float radius = Math.Max(12f, Math.Max(extents.x, Math.Max(extents.y, extents.z)) * 0.8f + 8f);
-        vec3 lightDir = Mesh.MoonFillLightCastsShadows
-            ? Mesh.GlobalMoonFillLightDirection
-            : Mesh.SunFillLightCastsShadows
-                ? Mesh.GlobalSunFillLightDirection
-                : new vec3(1f, 1f, 1f).Normalized;
         vec3 lightPos = center + lightDir * (radius * 1.8f);
 
-        mat4 lightView = mat4.LookAt(lightPos, center, vec3.UnitY);
+        vec3 up = MathF.Abs(lightDir.y) > 0.99f ? vec3.UnitZ : vec3.UnitY;
+        mat4 lightView = mat4.LookAt(lightPos, center, up);
         vec3[] corners =
         [
             new(bounds.Min.x, bounds.Min.y, bounds.Min.z),
@@ -4641,7 +4662,8 @@ public partial class Viewport : UiPanel
         }
     }
 
-    private void CollectShadowBounds(IEnumerable<SceneObject> objects, ref SceneShadowBounds bounds, SceneRenderMode renderMode)
+    private void CollectShadowBounds(IEnumerable<SceneObject> objects, ref SceneShadowBounds bounds, SceneRenderMode renderMode,
+        bool includeReceivers = false)
     {
         foreach (var obj in objects)
         {
@@ -4650,7 +4672,7 @@ public partial class Viewport : UiPanel
             if (!ShouldRenderInQuality(obj, renderMode))
                 continue;
 
-            if (IsObjectVisible(obj) && obj.CastShadow && !obj.IgnoreDepth)
+            if (IsObjectVisible(obj) && (obj.CastShadow || includeReceivers) && !obj.IgnoreDepth)
             {
                 foreach (mat4 world in GetModifiedWorldMatrices(obj, obj.GetWorldMatrix()))
                 {
@@ -4672,12 +4694,12 @@ public partial class Viewport : UiPanel
                         bounds.Include(worldCenter + new vec3(worldRadius));
                     }
 
-                    if (!includedMeshVertex)
+                    if (!includedMeshVertex && !includeReceivers)
                         bounds.Include(new vec3(world.m30, world.m31, world.m32));
                 }
             }
 
-            CollectShadowBounds(obj.Children, ref bounds, renderMode);
+            CollectShadowBounds(obj.Children, ref bounds, renderMode, includeReceivers);
         }
     }
 
@@ -4747,7 +4769,7 @@ public partial class Viewport : UiPanel
             if (!ShouldRenderInQuality(obj, renderMode))
                 continue;
 
-            if (IsObjectVisible(obj) && obj is LightSceneObject light && light.LightShadowEnabled)
+            if (IsObjectVisible(obj) && obj is LightSceneObject { Type: not LightType.Fill, LightShadowEnabled: true } light)
             {
                 mat4 world = obj.GetWorldMatrix();
                 result.Add((light, new vec3(world.m30, world.m31, world.m32), Math.Max(light.LightRange, 0.5f)));
@@ -5442,7 +5464,7 @@ public partial class Viewport : UiPanel
     }
 
     /// <summary>
-    /// Recursively walks <paramref name="objects"/> and appends every visible
+    /// Recursively walks <paramref name="objects"/> and appends every visible point or spot
     /// <see cref="LightSceneObject"/> to <paramref name="result"/> — the full,
     /// unfiltered list of every light in the scene this frame. This is no
     /// longer written directly into <see cref="Mesh.PointLights"/>: that field
@@ -5473,7 +5495,7 @@ public partial class Viewport : UiPanel
                 continue;
             }
 
-            if (obj is LightSceneObject light)
+            if (obj is LightSceneObject { Type: not LightType.Fill } light)
             {
                 mat4 world = obj.GetWorldMatrix();
                 var pos    = new vec3(world.m30, world.m31, world.m32);
@@ -5516,6 +5538,34 @@ public partial class Viewport : UiPanel
                 AddEmissivePointLightsForObject(obj, result);
 
             CollectPointLights(obj.Children, renderMode, shadowIndices, screenSpaceIndirectFallback, result);
+        }
+    }
+
+    private FillLightUniforms CollectFillLights(IEnumerable<SceneObject> objects, SceneRenderMode renderMode,
+        bool allowShadows = false)
+    {
+        FillLightUniforms result = default;
+        Collect(objects, ref result);
+        return result;
+
+        void Collect(IEnumerable<SceneObject> nodes, ref FillLightUniforms lights)
+        {
+            foreach (var obj in nodes)
+            {
+                if (lights.IsFull) break;
+                if (!obj.GetEffectiveVisibility() || !ShouldRenderInQuality(obj, renderMode)) continue;
+
+                if (obj is LightSceneObject { Type: LightType.Fill } light && IsObjectVisible(light))
+                {
+                    vec3 radiance = light.GetFillRadiance();
+                    if (radiance != vec3.Zero)
+                        lights.Add(-LightSceneObject.GetFillAim(light.GetWorldMatrix()), radiance,
+                            allowShadows && light.FillLightShadowEnabled);
+                }
+
+                if (obj.Children.Count > 0)
+                    Collect(obj.Children, ref lights);
+            }
         }
     }
 
@@ -8368,6 +8418,8 @@ public partial class Viewport : UiPanel
         Mesh.ShadowLightSpaceMatrix = mat4.Identity;
         Mesh.ShadowDebugMode = 0;
         bool globalShadows = MainViewport.PropertiesPanel?.ShadowsEnabled ?? true;
+        FillLightUniforms fillLights = CollectFillLights(MainViewport.SceneObjects, rasterRenderMode,
+            globalShadows && rasterRenderMode == SceneRenderMode.Rendered);
         Mesh.DirectionalShadowEnabled = globalShadows && (Mesh.MainFillLightCastsShadows ||
                         Mesh.SunFillLightCastsShadows ||
                         Mesh.MoonFillLightCastsShadows);
@@ -8405,6 +8457,8 @@ public partial class Viewport : UiPanel
                 pointShadowIndices = RenderPointShadowMapsPublic(camPos);
         }
 
+        using var fillShadowMap = BindCustomFillShadowMap(MainViewport.SceneObjects, ref fillLights);
+
         // ── Upload scene UBO ─────────────────────────────────────────────────
         if (_sceneUBO != null)
         {
@@ -8438,7 +8492,8 @@ public partial class Viewport : UiPanel
                 Mesh.ShadowDebugMode,
                 mainShadows,
                 sunShadows,
-                moonShadows);
+                moonShadows,
+                fillLights);
         }
 
         if (rasterRenderMode == SceneRenderMode.Rendered)

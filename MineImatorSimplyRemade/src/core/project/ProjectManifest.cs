@@ -771,6 +771,7 @@ public class ProjectSceneObjectEntry
     public float LightFadeSize { get; set; } = 0.5f;
     public bool LightRealisticFalloff { get; set; } = false;
     public bool LightShadowEnabled { get; set; } = true;
+    public bool FillLightShadowEnabled { get; set; }
     // 0 = point, 1 = spot.  Stored as int for forward compatibility.
     public int LightType { get; set; } = 0;
     public float LightSpotAngle { get; set; } = 45f;

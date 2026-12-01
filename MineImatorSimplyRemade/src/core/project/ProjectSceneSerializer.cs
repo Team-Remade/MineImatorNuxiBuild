@@ -614,6 +614,7 @@ public static class ProjectSceneSerializer
             entry.LightFadeSize = light.LightFadeSize;
             entry.LightRealisticFalloff = light.LightRealisticFalloff;
             entry.LightShadowEnabled = light.LightShadowEnabled;
+            entry.FillLightShadowEnabled = light.FillLightShadowEnabled;
             entry.LightType = (int)light.Type;
             entry.LightSpotAngle = light.LightSpotAngle;
             entry.LightSpotBlend = light.LightSpotBlend;
@@ -1385,6 +1386,7 @@ public static class ProjectSceneSerializer
             light.LightFadeSize = entry.LightFadeSize;
             light.LightRealisticFalloff = entry.LightRealisticFalloff;
             light.LightShadowEnabled = entry.LightShadowEnabled;
+            light.FillLightShadowEnabled = entry.FillLightShadowEnabled;
             light.Type = (LightType)entry.LightType;
             light.LightSpotAngle = entry.LightSpotAngle;
             light.LightSpotBlend = entry.LightSpotBlend;

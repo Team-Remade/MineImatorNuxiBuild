@@ -2512,7 +2512,7 @@ public partial class Timeline : UiPanel
             UiText.Tooltip(Localization.T("text.panel.timeline.key_changed_properties_hint"));
         ImGui.Separator();
 
-        bool canRotate = !(_ctxAddKeyframeObj is LightSceneObject);
+        bool canRotate = _ctxAddKeyframeObj is not LightSceneObject { Type: not LightType.Fill };
         bool canScale = !(_ctxAddKeyframeObj is CameraSceneObject) && !(_ctxAddKeyframeObj is LightSceneObject);
 
         if (ImGui.MenuItem(Localization.Label("text.panel.timeline.all_transforms", "All Transforms")))
@@ -2935,6 +2935,9 @@ public partial class Timeline : UiPanel
                                   : obj is CameraSceneObject  ? standardPaths.Concat(cameraPaths)
                                       .Concat(CameraColorAdjustmentChannels.Select(channel => channel.Path))
                                   : standardPaths;
+        if (obj is LightSceneObject { Type: LightType.Fill })
+            paths = paths.Where(path => !path.StartsWith("light.", StringComparison.Ordinal) ||
+                path == "light.energy" || path.StartsWith("light.color.", StringComparison.Ordinal));
         paths = paths.Concat(MaterialPropertyPaths);
         paths = paths.Concat(GetModifierChannels(obj).Select(channel => channel.Path));
         if (obj is PathPointSceneObject)

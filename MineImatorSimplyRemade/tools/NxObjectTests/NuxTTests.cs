@@ -525,6 +525,25 @@ internal static partial class Program
             "A light energy edit must replace the lighting snapshot while retaining the same acceleration structures.");
         replacement = afterLightEdit;
 
+        light.Type = LightType.Fill;
+        light.Rotation = new vec3(0f, MathF.PI, 0f);
+        object fillScan = ScanViewportForNuxTTests(viewport);
+        InvokeNuxTViewportMethod(viewport, "CompleteNuxTScan", viewport, new vec3(3f, 2f, 1f), fillScan);
+        NuxTScene fillScene = (NuxTScene)cachedSceneField.GetValue(viewport)!;
+        NuxTDirectionalLight fill = fillScene.GpuDirectionalLights[^1];
+        NuxTAssert(fillScene.GpuLights.Length == 0 && !fill.CastShadows &&
+                   Vector3.Distance(fill.DirectionToLight, Vector3.UnitZ) < 0.0001f &&
+                   fill.Radiance == new Vector3(3f) &&
+                   ReferenceEquals(geometryIdentity.GetValue(replacement), geometryIdentity.GetValue(fillScene)),
+            "NuxT captures fill rotation and energy as shadowless directional lighting without rebuilding geometry.");
+        light.FillLightShadowEnabled = true;
+        object fillShadowScan = ScanViewportForNuxTTests(viewport);
+        InvokeNuxTViewportMethod(viewport, "CompleteNuxTScan", viewport, new vec3(3f, 2f, 1f), fillShadowScan);
+        replacement = (NuxTScene)cachedSceneField.GetValue(viewport)!;
+        NuxTAssert(replacement.GpuDirectionalLights[^1].CastShadows &&
+                   ReferenceEquals(geometryIdentity.GetValue(fillScene), geometryIdentity.GetValue(replacement)),
+            "Toggling fill shadows refreshes NuxT directional visibility without rebuilding geometry.");
+
         var previewViewport = new Viewport { IsPreviewViewport = true, MainViewport = viewport };
         object mainOutput = InvokeNuxTViewportMethod(viewport, "GetNuxTViewOutput", viewport)!;
         object previewOutput = InvokeNuxTViewportMethod(viewport, "GetNuxTViewOutput", previewViewport)!;

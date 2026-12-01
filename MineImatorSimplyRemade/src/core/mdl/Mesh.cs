@@ -1439,6 +1439,8 @@ public partial class Mesh : IDisposable
     public static mat4 ShadowLightSpaceMatrix = mat4.Identity;
     public static int ShadowDebugMode = 0;
     public static bool DirectionalShadowEnabled = true;
+    internal const int CustomFillShadowUnit = 18;
+    internal static bool CustomFillShadowMapBound;
     public static float ShadowBlurStrength = 1f;
     public static bool SssEnabled = false;
     public static int SssBlurSamples = 8;
@@ -2065,6 +2067,10 @@ public partial class Mesh : IDisposable
         SetUniformFloat("uSSSHighlightColorThreshold", Math.Clamp(SssHighlightColorThreshold, 0f, 1f));
         SetUniformFloat("uSSSAbsorption", Math.Clamp(SssAbsorption, -0.95f, 0.95f));
         SetUniformBool("uUseShadowMap", useSceneLighting && DirectionalShadowEnabled && ShadowsEnabled && !Unlit && ShadowMapTexture != 0);
+        bool useFillShadows = useSceneLighting && !Unlit && CustomFillShadowMapBound;
+        SetUniformBool("uUseCustomFillShadows", useFillShadows);
+        if (useFillShadows)
+            SetUniformInt("uCustomFillShadowMap", CustomFillShadowUnit);
         SetUniformFloat("uShadowBlurStrength", ShadowBlurStrength);
         SetUniformInt("uShadowDebugMode", ShadowDebugMode);
 

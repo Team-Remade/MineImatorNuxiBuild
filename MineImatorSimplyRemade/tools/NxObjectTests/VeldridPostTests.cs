@@ -91,9 +91,14 @@ internal static partial class Program
         var scene = VeldridGlslAdapter.Adapt(CoreShader.LoadShaderSource("simple.vert"),
             CoreShader.LoadShaderSource("simple.frag"), flipClipY: true, remapClipZ: true, disableShaderGraphs: true);
         Equal("SceneData", scene.UniformBlocks.Single().Name, "named scene data block");
-        Equal(192, scene.UniformBlocks.Single().Size, "std140 scene data block size");
+        Equal(System.Runtime.CompilerServices.Unsafe.SizeOf<SceneUniformData>(), scene.UniformBlocks.Single().Size,
+            "std140 scene data block matches the uploaded struct");
         Equal(64, scene.UniformBlocks.Single().Members.Single(member => member.Name == "uAmbient").Offset,
             "named block std140 member offset");
+        Equal(192, scene.UniformBlocks.Single().Members.Single(member => member.Name == "uCustomFillLightCount").Offset,
+            "custom fill count offset");
+        Equal(208, scene.UniformBlocks.Single().Members.Single(member => member.Name == "uCustomFillLights").Offset,
+            "custom fill vector array follows the count with std140 alignment");
         Equal(16, scene.Uniforms.Single(member => member.Name == "uPointLightPos").Stride,
             "vec3 uniform arrays use 16-byte std140 strides");
         Equal(32, scene.Uniforms.Single(member => member.Name == "uPointLightPos").ArrayLength,

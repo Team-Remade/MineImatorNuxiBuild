@@ -312,7 +312,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         }
     }
 
-    public void BeginFrame(uint width, uint height, mat4 view, mat4 projection, Vector4 clearColor, bool wireframe = false)
+    public void BeginFrame(uint width, uint height, mat4 view, mat4 projection, Vector4 clearColor, bool wireframe = false,
+        in FillLightUniforms fillLights = default)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_recording) throw new InvalidOperationException("EndFrame must complete before BeginFrame.");
@@ -339,7 +340,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _seenStaticGeometry.Clear();
         if (Mesh.AnimatedTextureTimelineTimeSeconds == null && Mesh.AdvanceAnimatedTextures)
             _animationTime += Mesh.DeltaTime * Mesh.AnimatedTextureSpeedScale;
-        UpdateNativeSceneData();
+        UpdateNativeSceneData(fillLights);
         _commands.Begin();
         _recording = true;
         _commands.SetFramebuffer(_target.Framebuffer);

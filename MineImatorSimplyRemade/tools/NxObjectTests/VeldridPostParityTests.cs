@@ -355,6 +355,24 @@ internal static partial class Program
             Check(maxDifference <= 3 && meanDifference < 0.2,
                 $"Lit production scene shader matches OpenGL (max {maxDifference}, mean {meanDifference:F3} channel levels)");
 
+            FillLightUniforms fills = default;
+            fills.Add(vec3.UnitZ, new vec3(0.35f, 0f, 0f));
+            sceneData.Upload(mat4.Identity, ambient, lightDirection, lightColor,
+                vec3.UnitY, vec3.Zero, vec3.UnitY, vec3.Zero, 0, false, false, false, fills);
+            preview.Render([litQuad], "lit-fill-light-parity", 0, camera: camera);
+            byte[] glFill = oracle.Read(preview.ColorTexture, 64, 64);
+            renderer.BeginFrame(64, 64, camera.GetViewMatrix(), camera.GetProjectionMatrix(1),
+                new System.Numerics.Vector4(0.12f, 0.12f, 0.14f, 1), fillLights: fills);
+            renderer.Draw(litQuad, mat4.Identity);
+            renderer.EndFrame(preview.ColorTexture);
+            byte[] veldridFill = oracle.Read(preview.ColorTexture, 64, 64);
+            int center = (32 * 64 + 32) * 4;
+            Check(glFill[center] > glLit[center] + 10 &&
+                  Math.Abs(veldridFill[center] - glFill[center]) <= 3,
+                "A custom directional fill brightens the surface in OpenGL and Veldrid equally");
+            sceneData.Upload(mat4.Identity, ambient, lightDirection, lightColor,
+                vec3.UnitY, vec3.Zero, vec3.UnitY, vec3.Zero, 0, false, false, false);
+
             Mesh.PointLights.Add((new vec3(0f, 0f, 2f), new vec3(0.9f, 0.82f, 0.7f), 8f, 1f,
                 -1, vec3.Zero, 0f, 0f, 0f, 0.5f, false));
             preview.Render([litQuad], "lit-point-light-parity", 0, camera: camera);

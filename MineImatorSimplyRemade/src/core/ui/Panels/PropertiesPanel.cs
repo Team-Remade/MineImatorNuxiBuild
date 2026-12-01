@@ -1407,6 +1407,7 @@ public partial class PropertiesPanel : UiPanel
             LightFadeSize = source.LightFadeSize,
             LightRealisticFalloff = source.LightRealisticFalloff,
             LightShadowEnabled = source.LightShadowEnabled,
+            FillLightShadowEnabled = source.FillLightShadowEnabled,
             LightType = source.LightType,
             LightSpotAngle = source.LightSpotAngle,
             LightSpotBlend = source.LightSpotBlend,
@@ -3831,7 +3832,7 @@ public partial class PropertiesPanel : UiPanel
         // Point lights cannot have rotation (they're omni-directional); spot
         // lights use rotation to aim the cone so they are rotatable.
         bool canRotate = _currentObject is not LightSceneObject rotLight ||
-                         rotLight.Type == LightType.Spot;
+                         rotLight.Type != LightType.Point;
         if (canRotate && ImGui.CollapsingHeader(Localization.Label("text.panel.properties.rotation_degrees", "Rotation (degrees)")))
         {
             bool inheritRot = _currentObject.InheritRotation;
@@ -5464,9 +5465,9 @@ public partial class PropertiesPanel : UiPanel
         {
             if (ImGui.CollapsingHeader(Localization.Label("text.common.light", "Light")))
             {
-                // Light type (point / spot)
                 {
-                    string[] typeOptions = { Localization.T("text.panel.properties.point"), Localization.T("text.panel.properties.spot") };
+                    string[] typeOptions = { Localization.T("text.panel.properties.point"), Localization.T("text.panel.properties.spot"),
+                        Localization.T("text.panel.properties.fill") };
                     int currentType = (int)light.Type;
                     if (ImGui.Combo(Localization.Label("text.panel.properties.type", "Type##lightType"), ref currentType, typeOptions, typeOptions.Length))
                     {
@@ -5504,6 +5505,7 @@ public partial class PropertiesPanel : UiPanel
                 }
 
                 // Range
+                if (light.Type != LightType.Fill)
                 {
                     float range = light.LightRange;
                     if (InputFloatEditor("Range##lightRange", ref range, 0.1f, 0.01f, 500f))
@@ -5519,6 +5521,7 @@ public partial class PropertiesPanel : UiPanel
                 }
 
                 // Indirect Energy
+                if (light.Type != LightType.Fill)
                 {
                     float indirect = light.LightIndirectEnergy;
                     if (InputFloatEditor("Indirect Energy##lightIndirect", ref indirect, 0.05f, 0f, 16f))
@@ -5534,6 +5537,7 @@ public partial class PropertiesPanel : UiPanel
                 }
 
                 // Specular
+                if (light.Type != LightType.Fill)
                 {
                     float specular = light.LightSpecular;
                     if (ImGui.SliderFloat(Localization.Label("text.common.specular", "Specular##lightSpecular"), ref specular, 0f, 1f))
@@ -5549,6 +5553,7 @@ public partial class PropertiesPanel : UiPanel
                 }
 
                 // Size and fade size
+                if (light.Type != LightType.Fill)
                 {
                     float size = light.LightSize;
                     if (ImGui.DragFloat(Localization.Label("text.panel.properties.light_size", "Light Size##lightSize"), ref size, 0.05f, 0f, 1000f))
@@ -5566,6 +5571,7 @@ public partial class PropertiesPanel : UiPanel
                 }
 
                 // Realistic Falloff
+                if (light.Type != LightType.Fill)
                 {
                     bool realistic = light.LightRealisticFalloff;
                     if (ImGui.Checkbox(Localization.Label("text.panel.properties.light_realistic_falloff", "Realistic Falloff##lightRealisticFalloff"), ref realistic))
@@ -5574,14 +5580,20 @@ public partial class PropertiesPanel : UiPanel
                         value => ApplyLightEdit(target => target.LightRealisticFalloff = (bool)value), true);
                 }
 
-                // Cast Shadows
+                bool isFill = light.Type == LightType.Fill;
+                bool shadow = isFill ? light.FillLightShadowEnabled : light.LightShadowEnabled;
+                void SetShadows(bool enabled) => ApplyLightEdit(target =>
                 {
-                    bool shadow = light.LightShadowEnabled;
-                    if (ImGui.Checkbox(Localization.Label("text.panel.properties.cast_shadows", "Cast Shadows##lightShadow"), ref shadow))
-                        ApplyLightEdit(target => target.LightShadowEnabled = shadow);
-                    RegisterPropertyContext("light.shadow_enabled", () => light.LightShadowEnabled,
-                        value => ApplyLightEdit(target => target.LightShadowEnabled = (bool)value), true);
-                }
+                    if (target.Type == LightType.Fill)
+                        target.FillLightShadowEnabled = enabled;
+                    else
+                        target.LightShadowEnabled = enabled;
+                });
+                if (ImGui.Checkbox(Localization.Label("text.panel.properties.cast_shadows", "Cast Shadows##lightShadow"), ref shadow))
+                    SetShadows(shadow);
+                RegisterPropertyContext(isFill ? "light.fill_shadow_enabled" : "light.shadow_enabled",
+                    () => isFill ? light.FillLightShadowEnabled : light.LightShadowEnabled,
+                    value => SetShadows((bool)value), !isFill);
 
                 // Spot-only properties
                 if (light.Type == LightType.Spot)
@@ -6728,7 +6740,7 @@ public partial class PropertiesPanel : UiPanel
 
         ApplyToSelectedObjects(obj =>
         {
-            if (obj is LightSceneObject { Type: not LightType.Spot }) return;
+            if (obj is LightSceneObject { Type: LightType.Point }) return;
             vec3 target = GetEditableRotation(obj) + delta;
             SetEditableRotation(obj, target);
 
@@ -8216,7 +8228,7 @@ public partial class PropertiesPanel : UiPanel
                 (path.StartsWith("light.", StringComparison.Ordinal) && obj is not LightSceneObject) ||
                 (path.StartsWith("light.spot_", StringComparison.Ordinal) && obj is LightSceneObject { Type: not LightType.Spot }) ||
                 (path.StartsWith("scale.", StringComparison.Ordinal) && obj is CameraSceneObject or LightSceneObject) ||
-                (path.StartsWith("rotation.", StringComparison.Ordinal) && obj is LightSceneObject { Type: not LightType.Spot }))
+                (path.StartsWith("rotation.", StringComparison.Ordinal) && obj is LightSceneObject { Type: LightType.Point }))
                 continue;
             if (path.StartsWith("pivot.", StringComparison.Ordinal))
             {

@@ -491,7 +491,7 @@ public class Gizmo3D : IDisposable
         foreach (var selection in _selections)
         {
             if (selection.Object is LightSceneObject light &&
-                light.Type != LightType.Spot)
+                light.Type == LightType.Point)
                 return false;
         }
         return true;
