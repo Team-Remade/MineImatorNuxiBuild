@@ -600,12 +600,14 @@ internal static partial class Program
             var project = typeof(PropertiesPanel).GetMethod("RegisterProjectPropertyContext", flags)!;
             var background = typeof(PropertiesPanel).GetMethod("RegisterBackgroundKeyframeContext", flags)!;
             string mode = "object";
+            bool showMaterial = false;
             bool rightShift = false;
             bool popup = false;
             Vector2 target = default;
-            void Frame(Vector2? mouse = null, bool right = false, bool shift = false)
+            void Frame(Vector2? mouse = null, bool right = false, bool shift = false, bool left = false)
             {
                 io.AddMousePosEvent(mouse?.X ?? -100, mouse?.Y ?? -100);
+                io.AddMouseButtonEvent(0, left);
                 io.AddMouseButtonEvent(1, right);
                 io.AddKeyEvent(rightShift ? ImGuiKey.RightShift : ImGuiKey.LeftShift, shift);
                 io.AddKeyEvent(ImGuiKey.ModShift, shift);
@@ -622,6 +624,8 @@ internal static partial class Program
                             ImGui.BeginChild("##ObjectProperties", Vector2.Zero, ImGuiChildFlags.AlwaysUseWindowPadding);
                             ImGui.GetStateStorage().SetInt(ImGui.GetID(Localization.Label("text.common.position", "Position")), 1);
                             ImGui.GetStateStorage().SetInt(ImGui.GetID(Localization.Label("text.common.appearance", "Appearance")), 1);
+                            ImGui.GetStateStorage().SetInt(ImGui.GetID(Localization.Label("text.panel.properties.material", "Material")),
+                                showMaterial ? 1 : 0);
                             objectTab.Invoke(panel, null);
                             ImGui.EndChild();
                             ImGui.EndTabItem();
@@ -706,6 +710,27 @@ internal static partial class Program
                 Equal(1f, selected.Keyframes["visible"].Single(key => key.Frame == 10).Value,
                     "Checkbox reset records auto-keys");
             rightShift = false;
+
+            var camera = new CameraSceneObject();
+            SelectionManager.Instance.SelectObject(camera);
+            obj.SetExplicitMaterialSettings();
+            second.SetExplicitMaterialSettings();
+            obj.MaterialSettings.Metallic = 0.1f;
+            second.MaterialSettings.Metallic = 0.7f;
+            showMaterial = true;
+            var doubleSided = FindControl("material.double_sided", 75);
+            Frame(doubleSided, left: true);
+            Frame(doubleSided);
+            Check(obj.MaterialSettings.DoubleSided && second.MaterialSettings.DoubleSided,
+                "Material checkbox edits both compatible selected objects");
+            Check(!camera.HasExplicitMaterialSettings, "Mesh material edit skips a selected camera");
+            Near(0.1f, obj.MaterialSettings.Metallic, "Material edit preserves the first object's metallic value");
+            Near(0.7f, second.MaterialSettings.Metallic, "Material edit preserves the second object's metallic value");
+            Reset(doubleSided);
+            Check(!obj.MaterialSettings.DoubleSided && !second.MaterialSettings.DoubleSided,
+                "Material reset uses the same selection as the edit");
+            showMaterial = false;
+            SelectionManager.Instance.DeselectObject(camera);
 
             obj.InheritPosition = false;
             second.InheritPosition = false;

@@ -417,11 +417,13 @@ public class Gizmo3D : IDisposable
     }
 
     private readonly List<SelectedItem> _selections = new();
+    private SelectedItem[] _translationOrder = [];
     private vec3 _visualCenter;
 
     private struct EditData
     {
         public bool          ShowRotationLine;
+        public bool          LocalSpace;
         public Transform3D   Original;
         public TransformMode Mode;
         public TransformPlane Plane;
@@ -440,6 +442,7 @@ public class Gizmo3D : IDisposable
     }
 
     private EditData _edit;
+    internal bool IsLocalAxisEdit => _edit.LocalSpace && _edit.Plane != TransformPlane.View;
 
     // ── Camera / viewport ─────────────────────────────────────────────────────
 
@@ -484,6 +487,7 @@ public class Gizmo3D : IDisposable
             return;
         }
 
+        _translationOrder = [];
         _selections.Add(new SelectedItem
         {
             Object         = obj,
@@ -496,12 +500,18 @@ public class Gizmo3D : IDisposable
     public void Deselect(SceneObject obj)
     {
         for (int i = _selections.Count - 1; i >= 0; i--)
-            if (_selections[i].Object == obj) { _selections.RemoveAt(i); break; }
+            if (_selections[i].Object == obj)
+            {
+                _translationOrder = [];
+                _selections.RemoveAt(i);
+                break;
+            }
         UpdateTransformGizmo();
     }
 
     public void ClearSelection()
     {
+        _translationOrder = [];
         _selections.Clear();
         UpdateTransformGizmo();
     }
@@ -625,6 +635,7 @@ public class Gizmo3D : IDisposable
     {
         if (!Editing) return;
         TransformEnd?.Invoke(_edit.Mode, _edit.Plane);
+        _translationOrder = [];
         _snapGeometry = null;
         SnapTarget = null;
         NormalAlignmentApplied = false;
@@ -1154,11 +1165,9 @@ public class Gizmo3D : IDisposable
 
         if (Editing)
         {
-            if (UseLocalSpace && count == 1)
-                basis = _selections[0].TargetGlobal.Basis;
             vec3 origin = _edit.Mode == TransformMode.Translate ? _visualCenter : _edit.Center;
             Visible         = true;
-            _gizmoTransform = new Transform3D(basis, origin);
+            _gizmoTransform = new Transform3D(_edit.Original.Basis, origin);
             return;
         }
 
@@ -1171,7 +1180,7 @@ public class Gizmo3D : IDisposable
         center /= count;
 
         Visible         = true;
-        _gizmoTransform = new Transform3D(count == 1 ? basis : mat4.Identity, center);
+        _gizmoTransform = new Transform3D(basis, center);
     }
 
     private void UpdateTransformGizmoView()
@@ -1455,6 +1464,7 @@ public class Gizmo3D : IDisposable
         UpdateTransformGizmo();
         _edit.Center   = _gizmoTransform.Origin;
         _edit.Original = _gizmoTransform;
+        _edit.LocalSpace = UseLocalSpace;
         _visualCenter  = _edit.Center;
 
         for (int i = 0; i < _selections.Count; i++)
@@ -1468,6 +1478,17 @@ public class Gizmo3D : IDisposable
                 : vec3.Zero;
             _selections[i] = item;
         }
+
+        // Convert child positions after selected ancestors have moved.
+        _translationOrder = _selections.Count > 1
+            ? _selections.OrderBy(item =>
+            {
+                int depth = 0;
+                for (var parent = item.Object.Parent; parent != null; parent = parent.Parent)
+                    depth++;
+                return depth;
+            }).ToArray()
+            : [];
     }
 
     private vec3 UpdateTransform(bool shift)
@@ -1559,9 +1580,8 @@ public class Gizmo3D : IDisposable
 
                 smotion /= (sc.Value - _edit.Center).Length;
 
-                bool slocalCoords = UseLocalSpace && _edit.Plane != TransformPlane.View;
                 if (SnapScale) snap = GetScaleSnap();
-                if (slocalCoords)
+                if (IsLocalAxisEdit)
                     smotion = GizmoMath.BasisTransform(_edit.Original.Basis.Inverse, smotion);
 
                 smotion = EditScale(smotion);
@@ -1622,12 +1642,11 @@ public class Gizmo3D : IDisposable
                 if (_edit.Plane != TransformPlane.View && !tplaneMv)
                     tmotion = tmotionMask * vec3.Dot(tmotionMask, tmotion);
 
-                bool tlocalCoords = UseLocalSpace && _edit.Plane != TransformPlane.View;
                 tmotion = EditTranslate(tmotion);
                 SnapTarget = null;
                 _translationAlignment = mat4.Identity;
                 NormalAlignmentApplied = false;
-                mat4 snapBasis = tlocalCoords ? _edit.Original.Orthonormalized().Basis : mat4.Identity;
+                mat4 snapBasis = IsLocalAxisEdit ? _edit.Original.Orthonormalized().Basis : mat4.Identity;
                 if (SnapMove)
                 {
                     if (SnapSettings.Mode == SnapMode.Geometry && _camera != null)
@@ -1690,7 +1709,7 @@ public class Gizmo3D : IDisposable
                         throw new ArgumentOutOfRangeException();
                 }
 
-                if (UseLocalSpace && _edit.Plane != TransformPlane.View)
+                if (IsLocalAxisEdit)
                     globalAxis = GizmoMath.BasisTransform(_gizmoTransform.Basis, localAxis).Normalized;
 
                 vec3? ri = GizmoMath.PlaneIntersectsRay(planeNorm, planePt, rayPos, ray);
@@ -1752,8 +1771,7 @@ public class Gizmo3D : IDisposable
                 if (_edit.Mode == TransformMode.Bend && SnapRotate)
                     motionAngle = glm.Radians(SnapMath.Round(glm.Degrees(motionAngle), snap));
 
-                bool    rlocalCoords = UseLocalSpace && _edit.Plane != TransformPlane.View;
-                vec3    computeAxis  = rlocalCoords ? localAxis : globalAxis;
+                vec3    computeAxis  = IsLocalAxisEdit ? localAxis : globalAxis;
                 vec3    rotResult    = EditRotate(computeAxis * motionAngle);
                 if (rotResult != computeAxis * motionAngle)
                 {
@@ -1778,15 +1796,24 @@ public class Gizmo3D : IDisposable
 
     private void ApplyTransform(vec3 motion, float snap)
     {
-        bool localCoords = UseLocalSpace && _edit.Plane != TransformPlane.View;
-
-        foreach (var item in _selections)
+        bool localCoords = IsLocalAxisEdit;
+        bool translate = _edit.Mode == TransformMode.Translate;
+        bool localMultiMove = translate && localCoords && _selections.Count > 1;
+        vec3 localMotion = localMultiMove
+            ? GizmoMath.BasisTransform(_edit.Original.Orthonormalized().Basis.Transposed, motion)
+            : motion;
+        IReadOnlyList<SelectedItem> targets = translate && _translationOrder.Length > 0
+            ? _translationOrder : _selections;
+        foreach (var item in targets)
         {
+            vec3 targetMotion = localMultiMove
+                ? GizmoMath.BasisTransform(item.TargetGlobal.Orthonormalized().Basis, localMotion)
+                : motion;
             Transform3D newTransform = ComputeTransform(
                 _edit.Mode,
                 item.TargetGlobal,
                 item.TargetOriginal,
-                motion, snap, localCoords,
+                targetMotion, snap, localCoords,
                 _edit.Plane != TransformPlane.View);
 
             SceneObject obj = item.Object;

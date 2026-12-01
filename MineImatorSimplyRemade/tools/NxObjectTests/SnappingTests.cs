@@ -323,6 +323,49 @@ internal static partial class Program
         Near(angle, obj.Rotation.z, "Rotation affect toggle removes quantization");
     }
 
+    private static void SnapLocalMultiSelection(Fixture fixture)
+    {
+        var camera = SnapCamera();
+        var settings = new SnapSettings { Enabled = false };
+        var parent = new SceneObject { PivotOffset = vec3.Zero };
+        var child = new SceneObject { PivotOffset = vec3.Zero };
+        child.SetLocalPosition(new vec3(2f, 0f, 0f));
+        child.SetLocalRotation(new vec3(0f, 0f, MathF.PI / 2f));
+        parent.AddChild(child);
+
+        var gizmo = SnapDrag(camera, [child, parent], settings, Gizmo3D.TransformPlane.X, local: true);
+        var mouse = SnapScreen(camera, new vec3(1f, 1f, 0f));
+        for (int i = 0; i < 2; i++)
+        {
+            gizmo.ContinueEdit(mouse, camera, SnapImageMin, SnapImageSize);
+            Near(vec3.UnitX, parent.GetWorldPosition(), "Parent moves along its own X axis");
+            Near(new vec3(2f, 1f, 0f), child.GetWorldPosition(), "Child moves along its own X axis, without double movement");
+        }
+        gizmo.EndEdit();
+
+        var first = new SceneObject { PivotOffset = vec3.Zero };
+        first.SetLocalRotation(new vec3(0f, 0f, MathF.PI / 2f));
+        var second = new SceneObject { PivotOffset = vec3.Zero };
+        second.SetLocalPosition(new vec3(2f, 0f, 0f));
+        second.SetLocalRotation(new vec3(.5f, 0f, 0f));
+        var center = vec3.UnitX;
+        gizmo = SnapDrag(camera, [first, second], settings, Gizmo3D.TransformPlane.X,
+            Gizmo3D.TransformMode.Scale, local: true, clickWorld: center + vec3.UnitY);
+        gizmo.ContinueEdit(SnapScreen(camera, center + 1.5f * vec3.UnitY), camera, SnapImageMin, SnapImageSize);
+        Near(new vec3(1.5f, 1f, 1f), first.LocalScale, "Scale drag follows the displayed local X handle");
+        Near(first.LocalScale, second.LocalScale, "Scale affects the same local component on the second object");
+        gizmo.EndEdit();
+
+        gizmo = SnapDrag(camera, [first, second], settings, Gizmo3D.TransformPlane.Z,
+            Gizmo3D.TransformMode.Rotate, local: true, clickWorld: center + vec3.UnitX);
+        gizmo.ContinueEdit(SnapScreen(camera, center + vec3.UnitY), camera, SnapImageMin, SnapImageSize);
+        var direction = second.GetWorldMatrixNoPivot() * new vec4(vec3.UnitX, 0f);
+        Near(new vec3(0f, MathF.Cos(.5f), MathF.Sin(.5f)),
+            new vec3(direction.x, direction.y, direction.z) / 1.5f, "Rotation follows the second object's own Z axis");
+        Near(new vec3(2f, 0f, 0f), second.GetWorldPosition(), "Local rotation leaves the object's origin in place");
+        gizmo.EndEdit();
+    }
+
     private static void SnapSceneCollection(Fixture fixture)
     {
         var camera = SnapCamera();

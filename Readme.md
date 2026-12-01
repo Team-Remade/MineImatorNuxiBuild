@@ -5,6 +5,18 @@ For all your Minecraft animation needs!
 For development setup, debugging, regression tests, and implementation notes,
 see [AGENTS.md](AGENTS.md).
 
+## Editing multiple objects
+
+In Local transform mode, the gizmo sits at the selection center and shows the
+first selected object's axes. Drag an axis or plane to apply that edit in each
+selected object's own local space. Free movement still moves the selection
+together.
+
+The Properties panel shows controls for the first selected object. Shared
+transform, appearance, material and light edits apply to all compatible
+objects in the selection. Object-specific controls such as names, modifiers
+and camera effect stacks still edit the first selected object.
+
 ## Viewport renderers
 
 Open the renderer dropdown in the main viewport toolbar to switch between the
