@@ -144,6 +144,8 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-cache-graphics ".\MineImatorSimplyRemade\tools\NxObjectTests\bin\Debug\net11.0\shader-cache-regression.bin"
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --block-rotation-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --schematic-placement
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --build-mode
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --build-mode-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --schematic-fixtures
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --rigid-body
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt
@@ -254,6 +256,12 @@ Coverage and prerequisites:
   legacy and modern wood/nether fences, gate alignment, pane connections and
   stained-glass transparency, plus consistent geometry after conversion to
   animatable blocks, rebuilding, and resource-pack reapplication.
+- `--build-mode`: CPU checks for voxel hits, face and distance selection under
+  scale, state interactions, source-relative grid expansion, bundled legacy
+  schematic edits, and ImGui clicks that assign blocks to the active hotbar slot.
+  `--build-mode-graphics` requires OpenGL 3.3 and checks uploaded mesh bounds,
+  legacy and palette schematic edits, undo/redo, immutable source files, portable
+  object reload and empty structures.
 - `--schematic-placement`: CPU checks for legacy block IDs/metadata, including
   nether brick fences/stairs, fence-gate orientation, anvil damage/orientation,
   and fire/redstone state.

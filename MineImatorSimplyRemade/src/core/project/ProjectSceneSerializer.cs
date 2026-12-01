@@ -406,6 +406,7 @@ public static class ProjectSceneSerializer
             TileZ = obj.GetEffectiveTileZ(),
             SceneryRandomize = obj.SceneryRandomize,
             SceneryCutout = obj.SceneryCutout,
+            BuildCells = obj.BuildCells,
             DebrisSpawnerId = obj.DebrisSpawnerId,
             BlockMeshOriginVersion = 1,
             PrimitivePlaneOrientation = obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane"
@@ -836,6 +837,8 @@ public static class ProjectSceneSerializer
         if (entry.SpawnCategory == "Scenery")
         {
             string resolved = ResolveSourcePath(entry);
+            if (entry.BuildCells is { } cells)
+                return spawnMenu.SpawnBuildStructure(resolved, entry.ResourcePackId, cells);
             if (entry.SceneryCutout is { } cutout)
                 return spawnMenu.SpawnSchematicCutout(resolved, entry.ResourcePackId, cutout);
             if (File.Exists(resolved))
@@ -927,6 +930,9 @@ public static class ProjectSceneSerializer
 
     private static void ApplyEntryToObject(SceneObject obj, ProjectSceneObjectEntry entry, SpawnMenu? spawnMenu)
     {
+        if (spawnMenu?.Gl != null && (obj.BuildCells != null || entry.BuildCells != null) &&
+            (obj.BuildCells == null || entry.BuildCells == null || !obj.BuildCells.SequenceEqual(entry.BuildCells)))
+            spawnMenu.RebuildBuildStructure(obj, ResolveSourcePath(entry), entry.ResourcePackId, entry.BuildCells);
         if (obj.SceneryCutout != null && entry.SceneryCutout is { } region && obj.SceneryCutout != region &&
             spawnMenu?.Gl != null)
             spawnMenu.RebuildTerrainCutout(obj, ResolveSourcePath(entry), entry.ResourcePackId, region);
@@ -1087,6 +1093,7 @@ public static class ProjectSceneSerializer
         obj.TileZ = entry.TileZ;
         obj.SceneryRandomize = entry.SceneryRandomize;
         obj.SceneryCutout = entry.SceneryCutout;
+        obj.BuildCells = entry.BuildCells;
         obj.DebrisSpawnerId = entry.DebrisSpawnerId;
         obj.ItemTileKey = entry.ItemTileKey;
         obj.ItemBounce = entry.ItemBounce;

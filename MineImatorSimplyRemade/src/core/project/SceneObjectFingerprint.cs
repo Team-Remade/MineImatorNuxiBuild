@@ -278,6 +278,15 @@ internal static class SceneObjectFingerprint
         hash.Add(obj.GetEffectiveTileY());
         hash.Add(obj.GetEffectiveTileZ());
         hash.Add(obj.SceneryRandomize);
+        hash.Add(obj.BuildCells?.Length ?? -1);
+        if (obj.BuildCells is { } cells)
+            foreach (var cell in cells)
+            {
+                hash.Add(cell.X);
+                hash.Add(cell.Y);
+                hash.Add(cell.Z);
+                hash.Add(cell.State);
+            }
         hash.Add(obj.SceneryCutout != null);
         if (obj.SceneryCutout is { } cutout)
         {

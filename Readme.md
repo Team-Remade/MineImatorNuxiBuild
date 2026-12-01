@@ -507,6 +507,32 @@ with custom shader materials. Refraction is screen-space: it can only show
 what is already on screen, and library thumbnails show transmission as plain
 transparency. The Water preset is a rippled surface, not a fluid simulation.
 
+## Build Mode
+
+Open a project and turn on **Build Mode** above the main viewport (default
+shortcut **B**). The **Block inventory** stays open beside the viewport. Search
+or scroll the list and click a block to assign it to the active hotbar slot.
+Use the **Default state** dropdown to choose a variant. Click a slot, press
+**1–9**, or scroll over the scene to switch slots. You can save blocks across
+nine hotbars; right-click a slot to clear it.
+
+- **Right-click** to place a block or use a door, trapdoor, fence gate, lever,
+  candle, or campfire. **Shift + right-click** skips the use action. Matching
+  slabs can stack into double slabs.
+- **Left-click** removes blocks. **Middle-click** copies the targeted block and
+  state to your current slot. Hold **Alt** to navigate without editing.
+- Turn on **First person** (default shortcut **F**) and move the pointer into the viewport. Aim with the
+  crosshair and use your normal free-fly movement keys. **Escape** releases the
+  pointer, then exits Build Mode.
+- Click **New structure** and place a block on the ground to start a separate
+  structure. Building supports undo and redo, project saves, and `.nxobject` export.
+
+Build Mode can edit untiled legacy and palette-based schematics, including the
+bundled schematics and compatible world imports, without changing their source
+files. Mesh caches and scenery with embedded models, randomized tiles, or debris
+cutouts aren't editable. Picking targets voxel cells, not the exact shape of partial blocks.
+Not all Minecraft placement rules or block interactions are implemented.
+
 ## Importing Mine-imator objects
 
 ### Scenery search order

@@ -534,6 +534,7 @@ public class ProjectSceneObjectEntry
     public int TileZ { get; set; } = 1;
     public bool SceneryRandomize { get; set; }
     public SchematicDebrisRegion? SceneryCutout { get; set; }
+    public BuildCell[]? BuildCells { get; set; }
     public string DebrisSpawnerId { get; set; } = "";
 
     // 0 (including absent) uses centered generated block meshes; 1 uses native coordinates.

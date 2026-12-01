@@ -264,6 +264,8 @@ public class SceneObject
     /// <summary>Scenery (schematic) option: randomize weighted block rotations per position.</summary>
     public bool SceneryRandomize;
     internal SchematicDebrisRegion? SceneryCutout { get; set; }
+    internal BuildCell[]? BuildCells { get; set; }
+    internal BuildGrid? EditableGrid { get; set; }
     internal string DebrisSpawnerId { get; set; } = "";
 
     /// <summary>

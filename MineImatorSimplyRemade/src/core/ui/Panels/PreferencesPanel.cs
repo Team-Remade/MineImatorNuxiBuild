@@ -586,11 +586,14 @@ public class PreferencesPanel : UiPanel
             HideMineImatorBoneDisplayShapes = HideMineImatorBoneDisplayShapes,
             HideRegularAssetBoneDisplayShapes = HideRegularAssetBoneDisplayShapes,
             Snapping = Snapping,
+            BuildHotbars = BuildHotbars,
             KeybindOverrides = Keybinds.Overrides
         };
 
         SavePreferencesState(state);
     }
+
+    internal string[][] BuildHotbars { get; set; } = [];
 
     /// <summary>
     /// Applies the language before startup UI exists, without applying ImGui preferences.
@@ -632,6 +635,7 @@ public class PreferencesPanel : UiPanel
         HideMineImatorBoneDisplayShapes = state.HideMineImatorBoneDisplayShapes;
         HideRegularAssetBoneDisplayShapes = state.HideRegularAssetBoneDisplayShapes;
         Snapping = state.Snapping ?? new SnapSettings();
+        BuildHotbars = state.BuildHotbars ?? [];
 
         return true;
     }
@@ -660,6 +664,7 @@ public class PreferencesPanel : UiPanel
         HideMineImatorBoneDisplayShapes = defaults.HideMineImatorBoneDisplayShapes;
         HideRegularAssetBoneDisplayShapes = defaults.HideRegularAssetBoneDisplayShapes;
         Snapping = defaults.Snapping;
+        BuildHotbars = defaults.BuildHotbars;
         Keybinds.Reset();
 
         // Re-apply styling and notify listeners so secondary windows stay in sync.
@@ -764,6 +769,7 @@ internal static class PreferencesDefaults
 /// </summary>
 public class PreferencesState
 {
+    public string[][] BuildHotbars { get; set; } = [];
     public string MinecraftVersion { get; set; } = PreferencesDefaults.GetDefaultMinecraftVersion();
     public int TargetFps { get; set; } = 60;
     public bool AutomaticBackups { get; set; } = true;

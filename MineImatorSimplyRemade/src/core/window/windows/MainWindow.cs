@@ -488,6 +488,8 @@ public class MainWindow : Window
             if (propertiesPanel != null)
                 propertiesPanel.SpawnMenu = _spawnMenu;
             viewport.SpawnMenu = _spawnMenu;
+            viewport.BuildStructureEditing = obj => CaptureKeyframeEditBaselines([obj]);
+            viewport.BuildModeError = ShowErrorToast;
             if (_contentBrowser != null)
             {
                 _contentBrowser.SpawnMenu = _spawnMenu;

@@ -3452,13 +3452,13 @@ public partial class SpawnMenu : UiPanel
 
         internal SchematicPreviewBuild(SpawnMenu owner, string path, string resourcePackId,
             Task<SchematicData?> data, CancellationToken token,
-            SchematicDebrisRegion? cutout = null, List<TerrainDebrisCell>? debris = null)
+            SchematicDebrisRegion? cutout = null, List<TerrainDebrisCell>? debris = null, BuildGrid? buildGrid = null)
         {
             _owner = owner;
             _resourcePackId = MinecraftDataLoader.NormalizeResourcePackStack(resourcePackId);
             _cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
             _steps = owner.BuildSchematicSteps(path, _resourcePackId, data, _cancellation.Token,
-                root => _result = root, error => Error = error, cutout, debris).GetEnumerator();
+                root => _result = root, error => Error = error, cutout, debris, buildGrid).GetEnumerator();
         }
 
         internal bool Advance()
@@ -3498,11 +3498,13 @@ public partial class SpawnMenu : UiPanel
 
     private IEnumerable<Task> BuildSchematicSteps(string filePath, string normalizedResourcePackId,
         Task<SchematicData?> data, CancellationToken token, Action<SceneObject> completed, Action<string> failed,
-        SchematicDebrisRegion? cutout, List<TerrainDebrisCell>? debris)
+        SchematicDebrisRegion? cutout, List<TerrainDebrisCell>? debris, BuildGrid? buildGrid)
     {
         yield return data;
         token.ThrowIfCancellationRequested();
         var schematic = data.GetAwaiter().GetResult();
+        vec3 meshOffset = vec3.Zero;
+        if (buildGrid != null) schematic = buildGrid.Compose(out meshOffset);
         if (schematic == null) yield break;
         SceneObject? root = null;
         try
@@ -3521,10 +3523,10 @@ public partial class SpawnMenu : UiPanel
             var liquidLevels = new int[total];
             var availableBlocks = new HashSet<string>(BlockRegistry.Blocks, StringComparer.OrdinalIgnoreCase);
 
-            if (schematic.Palette != null)
+            if (schematic is { Blocks.Length: 0, Palette: { } palette })
             {
                 foreach (var step in LoadModernPaletteBlocks(
-                    schematic.Palette,
+                    palette,
                     schematic.PaletteIndices,
                     total,
                     width,
@@ -3634,7 +3636,7 @@ public partial class SpawnMenu : UiPanel
             yield return merge;
             var merged = merge.GetAwaiter().GetResult();
             token.ThrowIfCancellationRequested();
-            if (merged.Count == 0 && schematic.EmbeddedModels.Length == 0 && cutout == null)
+            if (merged.Count == 0 && schematic.EmbeddedModels.Length == 0 && cutout == null && buildGrid == null)
             {
                 failed(Localization.T("text.panel.spawn.the_schematic_had_no_spawnable_blocks"));
                 yield break;
@@ -3672,8 +3674,10 @@ public partial class SpawnMenu : UiPanel
                 };
                 mesh.AutoEmissionLevel = autoEmissionLevel;
                 if (acc.AutoEmissionCenters != null)
-                    mesh.AutoEmissionCenters.AddRange(acc.AutoEmissionCenters);
-                mesh.Vertices.AddRange(acc.Vertices);
+                    mesh.AutoEmissionCenters.AddRange(meshOffset == vec3.Zero
+                        ? acc.AutoEmissionCenters : acc.AutoEmissionCenters.Select(v => v + meshOffset));
+                mesh.Vertices.AddRange(meshOffset == vec3.Zero
+                    ? acc.Vertices : acc.Vertices.Select(v => v + meshOffset));
                 mesh.Normals.AddRange(acc.Normals);
                 mesh.TexCoords.AddRange(acc.TexCoords);
                 mesh.Upload();
@@ -3688,7 +3692,7 @@ public partial class SpawnMenu : UiPanel
             }
             root.ApplyMaterialSettingsToMeshes();
 
-            if (root.Visuals.Count == 0 && cutout == null)
+            if (root.Visuals.Count == 0 && cutout == null && buildGrid == null)
             {
                 failed(Localization.T("text.panel.spawn.the_schematic_produced_no_renderable_geometry"));
                 yield break;
@@ -4204,7 +4208,7 @@ public partial class SpawnMenu : UiPanel
                 }
             }
 
-            outVoxels[i] = info;
+            if (info != null) outVoxels[i] = info;
             if (idToLevel.TryGetValue(paletteId, out int level))
                 outLiquidLevels[i] = level;
         }
@@ -4420,7 +4424,6 @@ public partial class SpawnMenu : UiPanel
     {
         byte[] blocks = schematic.Blocks;
         byte[] data = schematic.Metadata;
-        byte[] addBlocks = schematic.AddBlocks;
 
         var legacyCache = new Dictionary<int, VariantRenderInfo?>();
         var blocksWithoutConnections = new Dictionary<int, Dictionary<string, string>>();
@@ -4428,15 +4431,9 @@ public partial class SpawnMenu : UiPanel
         for (int i = 0; i < total; i++)
         {
             if ((i & 2047) == 0) yield return i;
-            int blockId = blocks[i];
-            if (addBlocks.Length > 0)
-            {
-                int add = addBlocks[i >> 1];
-                int highBits = (i & 1) == 0 ? (add & 0x0F) : ((add >> 4) & 0x0F);
-                blockId |= highBits << 8;
-            }
-
-            int blockData = i < data.Length ? data[i] & 0x0F : 0;
+            int blockId = schematic.GetLegacyBlockId(i);
+            if (blockId == 0) continue;
+            int blockData = schematic.GetLegacyMetadata(i);
 
             // Legacy fluid metadata is the "level" state directly (0-7 flowing amount,
             // 8-15 falling) for both the flowing (8/10) and stationary/source (9/11) block IDs.
@@ -4525,6 +4522,15 @@ public partial class SpawnMenu : UiPanel
             }
 
             outVoxels[i] = info;
+        }
+
+        // Edited legacy scenery keeps the original voxel data alongside the replacement palette.
+        // Resolve connections only once both layers have populated the same grid.
+        if (schematic.Palette is { } edits)
+        {
+            foreach (int step in LoadModernPaletteBlocks(edits, schematic.PaletteIndices, total, width, length,
+                         availableBlocks, variantCache, outVoxels, outLiquidLevels))
+                yield return step;
         }
 
         foreach (var (index, originalProps) in blocksWithoutConnections)
@@ -7385,6 +7391,11 @@ public partial class SpawnMenu : UiPanel
 
         if (string.Equals(target.SpawnCategory, "Scenery", StringComparison.Ordinal))
         {
+            if (target.BuildCells is { } cells)
+            {
+                RebuildBuildStructure(target, target.SourceAssetPath, normalizedResourcePackId, cells);
+                return true;
+            }
             if (string.IsNullOrWhiteSpace(target.SourceAssetPath) || !File.Exists(target.SourceAssetPath))
                 return false;
 
@@ -7498,7 +7509,7 @@ public partial class SpawnMenu : UiPanel
 
     private bool ReplaceObjectMeshesFromTempSpawn(SceneObject target, SceneObject temp, string normalizedResourcePackId)
     {
-        if (temp.Visuals.Count == 0 && temp.SceneryCutout == null)
+        if (temp.Visuals.Count == 0 && temp.SceneryCutout == null && temp.BuildCells == null)
         {
             Viewport?.SceneObjects.Remove(temp);
             return false;

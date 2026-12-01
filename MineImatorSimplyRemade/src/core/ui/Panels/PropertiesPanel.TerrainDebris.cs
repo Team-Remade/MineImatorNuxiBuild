@@ -35,7 +35,7 @@ public partial class PropertiesPanel
 
     private void RenderTerrainDebrisProperties(SceneObject source)
     {
-        if (source.SchematicDimensions == null || source.SceneryCutout != null ||
+        if (source.SchematicDimensions == null || source.SceneryCutout != null || source.BuildCells != null ||
             !ImGui.CollapsingHeader(Localization.Label("text.terrain_debris.title", "Terrain Debris")))
             return;
 

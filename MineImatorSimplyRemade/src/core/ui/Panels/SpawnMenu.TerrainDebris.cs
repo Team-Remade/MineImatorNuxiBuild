@@ -17,7 +17,7 @@ public partial class SpawnMenu
     {
         if (Viewport == null || Gl == null || !Viewport.SceneObjects.Contains(source) ||
             source is { SpawnCategory: not "Scenery" } || source.SchematicDimensions == null ||
-            source.SceneryCutout != null || source.Children.Count != 0 || !source.ObjectVisible ||
+            source.SceneryCutout != null || source.BuildCells != null || source.Children.Count != 0 || !source.ObjectVisible ||
             source.Keyframes.Values.Any(track => track.Count != 0) || source.Modifiers.Count != 0 ||
             source.CopyConstraints.Count != 0 || source.GetEffectiveTileX() != 1 ||
             source.GetEffectiveTileY() != 1 || source.GetEffectiveTileZ() != 1 || source.SceneryRandomize)

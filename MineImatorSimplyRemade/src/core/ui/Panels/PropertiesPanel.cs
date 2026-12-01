@@ -1110,6 +1110,7 @@ public partial class PropertiesPanel : UiPanel
             TextureType = source.TextureType,
             ResourcePackId = source.ResourcePackId,
             SourceAssetPath = source.SourceAssetPath,
+            BuildCells = source.BuildCells?.ToArray(),
             AlbedoTexturePath = source.AlbedoTexturePath,
             NormalTexturePath = source.NormalTexturePath,
             EmissionTexturePath = source.EmissionTexturePath,
@@ -4085,7 +4086,7 @@ public partial class PropertiesPanel : UiPanel
         // ── Scenery (schematic / meshcache) Tiling ─────────────────────────────
         if (string.Equals(_currentObject.SpawnCategory, "Scenery", StringComparison.Ordinal) &&
             !string.IsNullOrWhiteSpace(_currentObject.SourceAssetPath) &&
-            _currentObject.SceneryCutout == null &&
+            _currentObject.SceneryCutout == null && _currentObject.BuildCells == null &&
             ImGui.CollapsingHeader(Localization.Label("text.panel.properties.schematic_tiling", "Schematic Tiling")))
         {
             UiText.Wrapped(Localization.T("text.panel.properties.repeat_the_block_along_each_axis_each_axis_is_limited_to_1_1000"));

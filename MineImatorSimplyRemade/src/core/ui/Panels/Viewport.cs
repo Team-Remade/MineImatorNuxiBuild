@@ -2831,11 +2831,25 @@ public partial class Viewport : UiPanel
             ImGui.SetCursorPosY(barBottomLocal);
         }
 
+        if (!IsPreviewViewport)
+            RenderBuildModeToolbar();
+
         // ── 3D image child window ─────────────────────────────────────────────
         // A zero-padding child window fills the remaining area below the bar.
         // Using a child means the image's clip rect is independent of the outer
         // window's padding/tab-bar, so nothing clips the top of the 3D view.
         var imageAreaSize = ImGui.GetContentRegionAvail();
+        if (_buildMode && !IsPreviewViewport && imageAreaSize.X > 4f && imageAreaSize.Y > 0f)
+        {
+            float spacing = ImGui.GetStyle().ItemSpacing.X;
+            float inventoryWidth = MathF.Min(250f * UiTheme.Scale, (imageAreaSize.X - spacing) * 0.4f);
+            if (inventoryWidth >= 1f)
+            {
+                RenderBuildInventory(new Vector2(inventoryWidth, imageAreaSize.Y));
+                ImGui.SameLine();
+                imageAreaSize = ImGui.GetContentRegionAvail();
+            }
+        }
         if (imageAreaSize.X < 1) imageAreaSize.X = 1;
         if (imageAreaSize.Y < 1) imageAreaSize.Y = 1;
 
@@ -2880,8 +2894,9 @@ public partial class Viewport : UiPanel
 
         // ── Camera orbit/pan input ─────────────────────────────────────────────
         // A child window stays above the image and is submitted before scene input.
-        HandleGizmoModeShortcuts(_input, ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows));
-        bool transformToolbarHovered = RenderTransformToolbar(imageMin, imageSize);
+        if (!_buildMode)
+            HandleGizmoModeShortcuts(_input, ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows));
+        bool transformToolbarHovered = !_buildMode && RenderTransformToolbar(imageMin, imageSize);
         HandleCameraInput(imageMin, imageSize, activeCamera, activeCamObj, transformToolbarHovered);
 
         Mesh.DeltaTime = ImGui.GetIO().DeltaTime;
@@ -3266,6 +3281,7 @@ public partial class Viewport : UiPanel
             RenderPathOverlay(BuildPreparedCamera(activeCamera, activeCamObj), imageMin, imageSize);
         RenderClothVertexOverlay(BuildPreparedCamera(activeCamera, activeCamObj), imageMin, imageSize);
         RenderTerrainDebrisOverlay(BuildPreparedCamera(activeCamera, activeCamObj), imageMin, imageSize);
+        RenderBuildCrosshair(imageMin, imageSize);
 
         // ── Gizmo overlay (rotation arc drawn on the ImGui draw list) ─────────
         if (OverlaysEnabled)
@@ -8925,6 +8941,8 @@ public partial class Viewport : UiPanel
     {
         var io = ImGui.GetIO();
         bool keyboardBlocked = io.WantTextInput || io.AppFocusLost || Keybinds.IsCapturing;
+        if (HandleBuildModeInput(camera, sceneObj, imageMin, imageSize, keyboardBlocked))
+            return;
         if (keyboardBlocked || !ImGui.IsMouseDown(ImGuiMouseButton.Right))
             _input.StopFreeFly();
         if (HandleClothVertexInput(BuildPreparedCamera(camera, sceneObj), imageMin, imageSize, transformToolbarHovered))
@@ -9024,7 +9042,7 @@ public partial class Viewport : UiPanel
             io.DeltaTime,
             windowHovered,
             io.KeyCtrl,
-            OverlaysEnabled,
+            OverlaysEnabled && !_buildMode,
             snapFine: io.KeyShift
         );
 

@@ -104,6 +104,10 @@ public static class NxObjectArchive
                                     string.Join(';', schematic.Palette.Values.Select(block => block.Split('[')[0])
                                         .Select(BlockRegistry.GetBlockSourceId).Where(id => !string.IsNullOrEmpty(id))));
                         }
+                        if (node.BuildCells is { Length: > 0 } cells)
+                            node.ResourcePackId = MinecraftDataLoader.NormalizeResourcePackStack(node.ResourcePackId + ";" +
+                                string.Join(';', cells.Select(cell => cell.State.Split('[')[0])
+                                    .Select(BlockRegistry.GetBlockSourceId).Where(id => !string.IsNullOrEmpty(id))));
                         RewriteFiles(node, path => resources.AddFile(manager.ResolveAssetPath(path)));
                         if (node.SpawnCategory == "Items" && node.TextureType != "block" &&
                             string.IsNullOrEmpty(node.TemporaryItemSheetPath) &&

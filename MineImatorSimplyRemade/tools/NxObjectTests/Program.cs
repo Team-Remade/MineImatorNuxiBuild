@@ -243,6 +243,20 @@ internal static partial class Program
                 return 1;
             }
         }
+        if (args.Contains("--build-mode-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                BuildModeGraphics();
+                Console.WriteLine("PASS Build Mode uploaded meshes, undo and redo, and portable export");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
         if (args.Contains("--water-terrain-graphics", StringComparer.Ordinal) ||
             args.Contains("--water-terrain-veldrid-graphics", StringComparer.Ordinal))
         {
@@ -612,6 +626,9 @@ internal static partial class Program
             ("Backup retention, changed limits and project isolation", BackupRetention),
             ("Backup failed capture/write preserves saves, rotation and retry interval", BackupFailures),
             ("Schematic placement, legacy carpets and door metadata", SchematicPlacementRegression),
+            ("Build Mode grid alignment, picking and state interactions", BuildModeGridRegression),
+            ("Build Mode side inventory assigns blocks to the active slot", BuildModeInventoryControls),
+            ("Build Mode edits a bundled legacy schematic", BuildModeBundledSchematic),
             ("Schematic fixtures parse and all used blocks have mappings/assets", SchematicFixtureAudit),
             ("Camera spawn local properties and view transforms without cursor placement", CameraSpawnTransforms),
             ("Camera orbit defaults, transforms, look-at, poles and parented navigation", CameraOrbitTransforms),
@@ -880,6 +897,8 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Camera spawn", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--schematic-placement", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Schematic placement", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--build-mode", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Build Mode", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--schematic-fixtures", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Schematic fixtures", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--camera-orbit", StringComparer.Ordinal))
