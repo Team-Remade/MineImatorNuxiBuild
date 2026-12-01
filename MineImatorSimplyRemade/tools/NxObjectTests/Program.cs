@@ -629,6 +629,7 @@ internal static partial class Program
             ("Build Mode grid alignment, picking and state interactions", BuildModeGridRegression),
             ("Build Mode side inventory assigns blocks to the active slot", BuildModeInventoryControls),
             ("Build Mode edits a bundled legacy schematic", BuildModeBundledSchematic),
+            ("Build Mode places and pairs both bed halves in all four directions", BuildModeBedPlacement),
             ("Schematic fixtures parse and all used blocks have mappings/assets", SchematicFixtureAudit),
             ("Camera spawn local properties and view transforms without cursor placement", CameraSpawnTransforms),
             ("Camera orbit defaults, transforms, look-at, poles and parented navigation", CameraOrbitTransforms),

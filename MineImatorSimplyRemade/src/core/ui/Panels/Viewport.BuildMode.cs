@@ -14,6 +14,11 @@ public partial class Viewport
 {
     private const int BuildSlots = 9;
     private const int BuildHotbarCount = 9;
+    private static readonly (string Facing, ivec3 Offset)[] BedDirections =
+    [
+        ("north", new(0, 0, -1)), ("east", new(1, 0, 0)),
+        ("south", new(0, 0, 1)), ("west", new(-1, 0, 0))
+    ];
     private bool _buildMode;
     private bool _buildFirstPerson;
     private int _buildHotbar;
@@ -169,6 +174,21 @@ public partial class Viewport
 
     private void RenderBuildVariants(string block, string brush)
     {
+        if (block.EndsWith("_bed", StringComparison.Ordinal))
+        {
+            SpawnMenu.TryParsePaletteState(brush, out _, out var properties);
+            var (facing, _) = GetBedDirection(properties);
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.BeginCombo("##buildVariant", BuildBedFacingLabel(facing)))
+            {
+                foreach (var direction in BedDirections)
+                    if (ImGui.Selectable(BuildBedFacingLabel(direction.Facing), direction.Facing == facing))
+                        SetBuildBrush($"{block}[facing={direction.Facing}]");
+                ImGui.EndCombo();
+            }
+            return;
+        }
+
         var variants = block.Length == 0 ? [] : BlockRegistry.GetVariants(block, _buildTarget?.ResourcePackId ?? "");
         int bracket = brush.IndexOf('[');
         string state = bracket >= 0 ? brush[(bracket + 1)..].TrimEnd(']') : "";
@@ -186,6 +206,9 @@ public partial class Viewport
         }
         ImGui.EndDisabled();
     }
+
+    private static string BuildBedFacingLabel(string facing) =>
+        Localization.Format("text.build.bed_facing_x", Localization.T($"text.build.facing_{facing}"));
 
     private void StopBuildMode()
     {
@@ -301,7 +324,7 @@ public partial class Viewport
                 return;
             }
             var edits = new List<BuildCell>(target.BuildCells ?? []);
-            bool paired = TryGetOtherDoorHalf(grid, cell, state, out var other, out string otherState);
+            bool paired = TryGetOtherBuildHalf(grid, cell, state, out var other, out string otherState);
             if (remove)
             {
                 SetBuildCell(edits, grid, cell, BuildGrid.Air);
@@ -364,7 +387,7 @@ public partial class Viewport
             edits.Add(new BuildCell(cell.x, cell.y, cell.z, state));
     }
 
-    private static void PlaceBuildBlock(List<BuildCell> edits, BuildGrid grid, ivec3 cell, string state)
+    internal static void PlaceBuildBlock(List<BuildCell> edits, BuildGrid grid, ivec3 cell, string state)
     {
         if (!SpawnMenu.TryParsePaletteState(state, out string name, out var props) || BuildGrid.IsAir(name) ||
             !BlockRegistry.Blocks.Contains(name))
@@ -379,15 +402,42 @@ public partial class Viewport
             props["half"] = "upper";
             SetBuildCell(edits, grid, above, FormatBuildState(name, props));
         }
+        else if (name.EndsWith("_bed", StringComparison.Ordinal))
+        {
+            var (facing, offset) = GetBedDirection(props);
+            ivec3 head = cell + offset;
+            if (!BuildGrid.IsAir(grid.Get(head)))
+                throw new InvalidDataException(Localization.T("text.build.bed_needs_space"));
+            SetBuildCell(edits, grid, cell, $"{name}[facing={facing},part=foot]");
+            SetBuildCell(edits, grid, head, $"{name}[facing={facing},part=head]");
+        }
         else SetBuildCell(edits, grid, cell, state);
     }
 
-    private static bool TryGetOtherDoorHalf(BuildGrid grid, ivec3 cell, string state, out ivec3 other, out string otherState)
+    private static (string Facing, ivec3 Offset) GetBedDirection(Dictionary<string, string> props)
+    {
+        string? facing = props.GetValueOrDefault("facing");
+        foreach (var direction in BedDirections)
+            if (direction.Facing == facing) return direction;
+        return BedDirections[0];
+    }
+
+    internal static bool TryGetOtherBuildHalf(BuildGrid grid, ivec3 cell, string state, out ivec3 other, out string otherState)
     {
         other = cell;
         otherState = BuildGrid.Air;
-        if (!SpawnMenu.TryParsePaletteState(state, out string name, out var props) ||
-            !name.EndsWith("_door", StringComparison.Ordinal) ||
+        if (!SpawnMenu.TryParsePaletteState(state, out string name, out var props)) return false;
+        if (name.EndsWith("_bed", StringComparison.Ordinal))
+        {
+            if (!props.TryGetValue("part", out var part) || part is not ("foot" or "head")) return false;
+            var (facing, offset) = GetBedDirection(props);
+            other += part == "foot" ? offset : -offset;
+            otherState = grid.Get(other);
+            return SpawnMenu.TryParsePaletteState(otherState, out string bedName, out var bedProps) &&
+                   name == bedName && bedProps.GetValueOrDefault("part") == (part == "foot" ? "head" : "foot") &&
+                   bedProps.GetValueOrDefault("facing") == facing;
+        }
+        if (!name.EndsWith("_door", StringComparison.Ordinal) ||
             !props.TryGetValue("half", out string? half) || half is not ("lower" or "upper")) return false;
         other += new ivec3(0, half == "lower" ? 1 : -1, 0);
         otherState = grid.Get(other);

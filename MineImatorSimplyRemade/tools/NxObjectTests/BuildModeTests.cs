@@ -140,6 +140,51 @@ internal static partial class Program
 
     private static string BundledBuildSchematicPath() => Path.Combine(ParticleDataRoot(), "schematics", "Other", "Lamp post.schematic");
 
+    private static void BuildModeBedPlacement(Fixture fixture)
+    {
+        var blocks = (List<string>)typeof(BlockRegistry).GetField("_blocks", BindingFlags.Static | BindingFlags.NonPublic)!
+            .GetValue(null)!;
+        bool added = !blocks.Contains("red_bed");
+        if (added) blocks.Add("red_bed");
+        try
+        {
+            ivec3 foot = new(0);
+            foreach (var (brush, facing, head) in new (string, string, ivec3)[]
+            {
+                ("red_bed", "north", new(0, 0, -1)),
+                ("red_bed[facing=east]", "east", new(1, 0, 0)),
+                ("red_bed[facing=south,part=head]", "south", new(0, 0, 1)),
+                ("red_bed[facing=west]", "west", new(-1, 0, 0))
+            })
+            {
+                var edits = new List<BuildCell>();
+                Viewport.PlaceBuildBlock(edits, new BuildGrid(null, []), foot, brush);
+                var grid = new BuildGrid(null, edits);
+                Check(edits.Count == 2 && grid.Get(foot) == $"red_bed[facing={facing},part=foot]" &&
+                      grid.Get(head) == $"red_bed[facing={facing},part=head]", $"Incomplete or misrotated {facing} bed");
+                Check(Viewport.TryGetOtherBuildHalf(grid, head, grid.Get(head), out var pairedFoot, out _) &&
+                      pairedFoot == foot &&
+                      Viewport.TryGetOtherBuildHalf(grid, foot, grid.Get(foot), out var pairedHead, out _) &&
+                      pairedHead == head, $"Could not remove both halves of a {facing} bed");
+
+                edits.Clear();
+                try
+                {
+                    Viewport.PlaceBuildBlock(edits, new BuildGrid(null, [new(head.x, head.y, head.z, "stone")]), foot, brush);
+                    throw new InvalidOperationException("A bed was placed through an occupied head cell");
+                }
+                catch (InvalidDataException)
+                {
+                    Check(edits.Count == 0, "Failed bed placement left a partial edit");
+                }
+            }
+        }
+        finally
+        {
+            if (added) blocks.Remove("red_bed");
+        }
+    }
+
     private static unsafe void BuildModeGraphics()
     {
         using var glfw = Glfw.GetApi();
@@ -163,7 +208,7 @@ internal static partial class Program
             var parse = typeof(BlockRegistry).GetMethod("ParseBlockstate", BindingFlags.Static | BindingFlags.NonPublic,
                 [typeof(string), typeof(string)])!;
             var names = Enumerable.Range(0, bundled.Count).Select(i => SpawnMenu.GetLegacyBuildState(bundled, i))
-                .Where(state => !BuildGrid.IsAir(state)).Select(state => state.Split('[')[0]).Append("stone").Distinct();
+                .Where(state => !BuildGrid.IsAir(state)).Select(state => state.Split('[')[0]).Append("stone").Append("red_bed").Distinct();
             foreach (string name in names)
             {
                 parse.Invoke(null, [name, Path.Combine(version, "blockstates", name + ".json")]);
@@ -174,6 +219,21 @@ internal static partial class Program
             var viewport = new Viewport { Gl = gl };
             var spawn = new SpawnMenu { Viewport = viewport, Gl = gl };
             var properties = new PropertiesPanel { SpawnMenu = spawn };
+            foreach (var (facing, minX, maxX, minZ, maxZ) in new[]
+            {
+                ("north", -0.5f, 0.5f, -1.5f, 0.5f), ("east", -0.5f, 1.5f, -0.5f, 0.5f),
+                ("south", -0.5f, 0.5f, -0.5f, 1.5f), ("west", -1.5f, 0.5f, -0.5f, 0.5f)
+            })
+            {
+                var edits = new List<BuildCell>();
+                Viewport.PlaceBuildBlock(edits, new BuildGrid(null, []), new ivec3(0), $"red_bed[facing={facing}]");
+                var bed = spawn.SpawnBuildStructure("", "", edits.ToArray());
+                var vertices = bed.Visuals.SelectMany(m => m.Vertices).ToArray();
+                Near(minX, vertices.Min(v => v.x), $"{facing} bed minimum X");
+                Near(maxX, vertices.Max(v => v.x), $"{facing} bed maximum X");
+                Near(minZ, vertices.Min(v => v.z), $"{facing} bed minimum Z");
+                Near(maxZ, vertices.Max(v => v.z), $"{facing} bed maximum Z");
+            }
             var volume = new WorldVolume(new WorldBounds(0, 0, 0, 0, 0, 0));
             volume.Set(0, 0, 0, "minecraft:stone");
             string path = fixture.NewPath(".schem");

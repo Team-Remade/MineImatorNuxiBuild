@@ -261,7 +261,8 @@ Coverage and prerequisites:
   A two-color schematic texture checks rendered left/right orientation on -X,
   -Y, and +Z.
 - `--build-mode`: CPU checks for voxel hits, face and distance selection under
-  scale, state interactions, source-relative grid expansion, bundled legacy
+  scale, paired bed placement in all four directions, state interactions,
+  source-relative grid expansion, bundled legacy
   schematic edits, and ImGui clicks that assign blocks to the active hotbar slot.
   `--build-mode-graphics` requires OpenGL 3.3 and checks uploaded mesh bounds,
   legacy and palette schematic edits, undo/redo, immutable source files, portable

@@ -516,6 +516,9 @@ Use the **Default state** dropdown to choose a variant. Click a slot, press
 **1–9**, or scroll over the scene to switch slots. You can save blocks across
 nine hotbars; right-click a slot to clear it.
 
+- For beds, use **Bed facing** to choose a direction. The clicked cell is the
+  foot; the head goes one cell in the chosen direction. Removing either half
+  removes the whole bed.
 - **Right-click** to place a block or use a door, trapdoor, fence gate, lever,
   candle, or campfire. **Shift + right-click** skips the use action. Matching
   slabs can stack into double slabs.
