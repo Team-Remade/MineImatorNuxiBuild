@@ -162,6 +162,7 @@ public sealed partial class VeldridSceneRenderer
     private static FaceCullMode FaceCulling(Mesh mesh) =>
         mesh.DoubleSided ? FaceCullMode.None : mesh.CullFrontFaces ? FaceCullMode.Front : FaceCullMode.Back;
 
+    // Skin and bend are already in GetDrawGeometry; their shader switches stay at the cleared defaults.
     private void SetGeometryUniforms(VeldridFullscreenPass pass, Mesh mesh, mat4 model)
     {
         float scaleV = 1f, offsetV = 0f;
@@ -181,9 +182,6 @@ public sealed partial class VeldridSceneRenderer
         pass.Set("uTexUvOffset", mesh.TextureOffset);
         pass.Set("uTexUvRepeat", mesh.TextureRepeat);
         pass.Set("uTexUvMirror", new vec2(mesh.TextureMirror.x ? 1 : 0, mesh.TextureMirror.y ? 1 : 0));
-        pass.Set("uIsSkinned", false);
-        pass.Set("uBendEnabled", false);
-        pass.Set("uBendHasSourceSegments", false);
         pass.Set("uWindEnabled", mesh.WindActive);
         if (mesh.WindActive)
         {

@@ -1610,8 +1610,7 @@ public partial class Viewport : UiPanel
     // ── Light billboard init ───────────────────────────────────────────────────
 
     /// <summary>
-    /// Loads light billboard textures and creates the shared screen-aligned quad
-    /// VAO used by <see cref="RenderLightBillboards"/>.
+    /// Loads shared billboard assets. GL-only buffers and programs are created by the compatibility pass.
     /// </summary>
     private void InitLightBillboards()
     {
@@ -1621,38 +1620,24 @@ public partial class Viewport : UiPanel
         _lightIconTexture = LoadEmbeddedTexture("light",    nearest: true);
         _lightRayTexture  = LoadEmbeddedTexture("lightRay", nearest: true);
 
-        // Assign to shared static handles on LightSceneObject.
-        LightSceneObject.BillboardVao = CreateBillboardVao();
-
-        // Compile billboard shader (glow icon + ray).
-        _billboardShader = new Shader(Gl);
-        _billboardShader.CompileShader("billboard.vert", "billboard.frag");
-
-        // Bone indicator shader (flat MVP + colour, same as gizmo).
-        _boneShader = new Shader(Gl);
-        _boneShader.CompileShader("gizmo.vert", "gizmo.frag");
-
         // Mine-imator–style wireframe gizmo renderer for light range/shape.
         _lightGizmoRenderer = new LightGizmoRenderer(Gl);
     }
 
     /// <summary>
     /// Builds and returns a VAO for a unit XY quad (positions at ±0.5, UVs 0-1).
-    /// The billboard vertex shader uses <c>aPos</c> (loc 0) and <c>aTexCoord</c> (loc 2).
+    /// The billboard vertex shader uses <c>aPos</c> (loc 0) and <c>aTexCoord</c> (loc 1).
     /// </summary>
     private unsafe uint CreateBillboardVao()
     {
         if (Gl == null) return 0;
 
-        // Interleaved [ px py pz nx ny nz u v ] — same layout as Mesh so the
-        // same attribute pointers apply.  Normals are unused but keep the stride identical.
         float[] verts =
         {
-            //  px     py     pz    nx    ny    nz    u     v
-             0.5f,  0.5f,  0f,   0f,  0f, -1f,  1f,  1f,  // top-right
-             0.5f, -0.5f,  0f,   0f,  0f, -1f,  1f,  0f,  // bottom-right
-            -0.5f, -0.5f,  0f,   0f,  0f, -1f,  0f,  0f,  // bottom-left
-            -0.5f,  0.5f,  0f,   0f,  0f, -1f,  0f,  1f,  // top-left
+             0.5f,  0.5f, 1f, 1f,
+             0.5f, -0.5f, 1f, 0f,
+            -0.5f, -0.5f, 0f, 0f,
+            -0.5f,  0.5f, 0f, 1f,
         };
         uint[] indices = { 0, 1, 2, 0, 2, 3 };
 
@@ -1671,16 +1656,11 @@ public partial class Viewport : UiPanel
         fixed (uint* p = indices)
             Gl.BufferData(GLEnum.ElementArrayBuffer, (uint)(indices.Length * sizeof(uint)), p, GLEnum.StaticDraw);
 
-        uint stride = 8 * sizeof(float);
-        // loc 0: position (xyz)
-        Gl.VertexAttribPointer(0, 3, GLEnum.Float, false, stride, 0);
+        uint stride = 4 * sizeof(float);
+        Gl.VertexAttribPointer(0, 2, GLEnum.Float, false, stride, 0);
         Gl.EnableVertexAttribArray(0);
-        // loc 1: normal (xyz) — not used by billboard shader but keeps layout consistent
-        Gl.VertexAttribPointer(1, 3, GLEnum.Float, false, stride, 3 * sizeof(float));
+        Gl.VertexAttribPointer(1, 2, GLEnum.Float, false, stride, 2 * sizeof(float));
         Gl.EnableVertexAttribArray(1);
-        // loc 2: texcoord (uv)
-        Gl.VertexAttribPointer(2, 2, GLEnum.Float, false, stride, 6 * sizeof(float));
-        Gl.EnableVertexAttribArray(2);
 
         Gl.BindVertexArray(0);
         Gl.BindBuffer(GLEnum.ArrayBuffer, 0);
@@ -1701,8 +1681,13 @@ public partial class Viewport : UiPanel
     /// </summary>
     private unsafe void RenderLightBillboards(mat4 view, mat4 proj)
     {
-        if (_billboardShader == null) return;
-        if (LightSceneObject.BillboardVao == 0) return;
+        if (_lightGizmoRenderer == null) return;
+        if (_billboardShader == null)
+        {
+            _billboardShader = new Shader(Gl);
+            _billboardShader.CompileShader("billboard.vert", "billboard.frag");
+            LightSceneObject.BillboardVao = CreateBillboardVao();
+        }
 
         uint prog = _billboardShader.ShaderProgram;
         Gl.UseProgram(prog);
@@ -1749,8 +1734,14 @@ public partial class Viewport : UiPanel
         Gl.ActiveTexture(GLEnum.Texture0);
         if (texLoc >= 0) Gl.Uniform1(texLoc, 0);
 
-        foreach (var obj in SceneObjects)
-            RenderLightBillboardsRecursive(obj, posLoc, sizeLoc, tintLoc);
+        VisitLightBillboards((pos, size, texture, tint) =>
+        {
+            if (posLoc >= 0) Gl.Uniform3(posLoc, pos.x, pos.y, pos.z);
+            if (sizeLoc >= 0) Gl.Uniform1(sizeLoc, size);
+            if (tintLoc >= 0) Gl.Uniform4(tintLoc, tint.x, tint.y, tint.z, tint.w);
+            Gl.BindTexture(GLEnum.Texture2D, texture);
+            Gl.DrawElements(GLEnum.Triangles, 6, GLEnum.UnsignedInt, (void*)0);
+        });
 
         Gl.BindVertexArray(0);
         Gl.BindTexture(GLEnum.Texture2D, 0);
@@ -1759,47 +1750,27 @@ public partial class Viewport : UiPanel
         Gl.Enable(GLEnum.CullFace);
     }
 
-    private unsafe void RenderLightBillboardsRecursive(
-        SceneObject obj, int posLoc, int sizeLoc, int tintLoc)
+    private void VisitVisibleEditorObjects(Action<SceneObject> visit)
     {
-        if (!obj.GetEffectiveVisibility()) return;
-
-        if (obj is LightSceneObject light && (_showHiddenObjects || !obj.IsHiddenForRendering()))
+        foreach (var root in SceneObjects) Walk(root);
+        void Walk(SceneObject obj)
         {
-            mat4 world = obj.GetWorldMatrix();
-            vec3 worldPos = new vec3(world.m30, world.m31, world.m32);
-
-            if (posLoc >= 0) Gl.Uniform3(posLoc, worldPos.x, worldPos.y, worldPos.z);
-
-            // 1) Ray billboard (behind the icon, tinted to light colour)
-            if (_lightRayTexture != 0)
-            {
-                if (sizeLoc >= 0) Gl.Uniform1(sizeLoc, LightRayBillboardSize);
-                if (tintLoc >= 0)
-                    Gl.Uniform4(tintLoc,
-                        light.LightColor.x,
-                        light.LightColor.y,
-                        light.LightColor.z,
-                        light.LightColor.w);
-
-                Gl.BindTexture(GLEnum.Texture2D, _lightRayTexture);
-                Gl.DrawElements(GLEnum.Triangles, 6, GLEnum.UnsignedInt, (void*)0);
-            }
-
-            // 2) Icon billboard (white tint — preserve the PNG's own colours)
-            if (_lightIconTexture != 0)
-            {
-                if (sizeLoc >= 0) Gl.Uniform1(sizeLoc, LightBillboardSize);
-                if (tintLoc >= 0) Gl.Uniform4(tintLoc, 1f, 1f, 1f, 1f);
-
-                Gl.BindTexture(GLEnum.Texture2D, _lightIconTexture);
-                Gl.DrawElements(GLEnum.Triangles, 6, GLEnum.UnsignedInt, (void*)0);
-            }
+            if (!obj.GetEffectiveVisibility()) return;
+            if (_showHiddenObjects || !obj.IsHiddenForRendering()) visit(obj);
+            foreach (var child in obj.Children) Walk(child);
         }
+    }
 
-        var children = obj.Children;
-        for (int i = 0; i < children.Count; i++)
-            RenderLightBillboardsRecursive(children[i], posLoc, sizeLoc, tintLoc);
+    private void VisitLightBillboards(Action<vec3, float, uint, vec4> draw)
+    {
+        VisitVisibleEditorObjects(obj =>
+        {
+            if (obj is not LightSceneObject light) return;
+            var world = light.GetWorldMatrix();
+            vec3 pos = new(world.m30, world.m31, world.m32);
+            if (_lightRayTexture != 0) draw(pos, LightRayBillboardSize, _lightRayTexture, light.LightColor);
+            if (_lightIconTexture != 0) draw(pos, LightBillboardSize, _lightIconTexture, vec4.Ones);
+        });
     }
 
     // ── Bone indicator render ─────────────────────────────────────────────────
@@ -1808,14 +1779,16 @@ public partial class Viewport : UiPanel
     /// Draws a small flat-coloured octahedron at the origin of every visible
     /// <see cref="BoneSceneObject"/> in the scene, using the gizmo shader.
     /// Selected bones are drawn in a brighter colour.
-    /// Rendered with depth-test on so occluded bones are hidden by geometry,
-    /// but depth-write off so they never occlude other objects.
+    /// Indicators are visible through geometry and do not write scene depth.
     /// </summary>
     private void RenderBoneIndicators(mat4 view, mat4 proj)
     {
-        if (_boneShader == null) return;
-
-        var sm = SelectionManager.Instance;
+        if (_lightGizmoRenderer == null) return;
+        if (_boneShader == null)
+        {
+            _boneShader = new Shader(Gl);
+            _boneShader.CompileShader("gizmo.vert", "gizmo.frag");
+        }
 
         uint prog = _boneShader.ShaderProgram;
         Gl.UseProgram(prog);
@@ -1829,8 +1802,12 @@ public partial class Viewport : UiPanel
         int mvpLoc   = Gl.GetUniformLocation(prog, "uMVP");
         int colorLoc = Gl.GetUniformLocation(prog, "uColor");
 
-        foreach (var root in SceneObjects)
-            RenderBoneIndicatorsRecursive(root, view, proj, mvpLoc, colorLoc, sm);
+        VisitBoneIndicators(proj * view, (mesh, mvp, color) =>
+        {
+            UploadFlatMVP(mvpLoc, mvp);
+            if (colorLoc >= 0) Gl.Uniform4(colorLoc, color.x, color.y, color.z, color.w);
+            mesh.RenderPickPass(Gl);
+        });
 
         Gl.DepthMask(true);
         Gl.DepthFunc(GLEnum.Less); // restore normal depth testing
@@ -1841,42 +1818,15 @@ public partial class Viewport : UiPanel
         ? PreferencesPanel?.HideMineImatorBoneDisplayShapes != true
         : PreferencesPanel?.HideRegularAssetBoneDisplayShapes != true;
 
-    private unsafe void RenderBoneIndicatorsRecursive(
-        SceneObject obj, mat4 view, mat4 proj,
-        int mvpLoc, int colorLoc, SelectionManager? sm)
+    private void VisitBoneIndicators(mat4 viewProj, Action<Mesh, mat4, vec4> draw)
     {
-        if (!obj.GetEffectiveVisibility()) return;
-
-        if (obj is BoneSceneObject bone && bone.IndicatorMesh != null && ShouldShowBoneIndicator(bone) &&
-            (_showHiddenObjects || !obj.IsHiddenForRendering()))
+        VisitVisibleEditorObjects(obj =>
         {
+            if (obj is not BoneSceneObject { IndicatorMesh: { } indicator } bone || !ShouldShowBoneIndicator(bone)) return;
+            var color = SelectionManager.Instance?.SelectedObjects.Contains(obj) == true ? BoneColorSelected : BoneColor;
             foreach (mat4 model in GetModifiedWorldMatrices(obj, obj.GetWorldMatrix()))
-            {
-                mat4 mvp = proj * view * model;
-
-                if (mvpLoc >= 0)
-                {
-                    float[] f =
-                    {
-                    mvp.m00, mvp.m01, mvp.m02, mvp.m03,
-                    mvp.m10, mvp.m11, mvp.m12, mvp.m13,
-                    mvp.m20, mvp.m21, mvp.m22, mvp.m23,
-                    mvp.m30, mvp.m31, mvp.m32, mvp.m33,
-                };
-                    fixed (float* p = f) Gl.UniformMatrix4(mvpLoc, 1, false, p);
-                }
-
-                bool selected = sm != null && sm.SelectedObjects.Contains(obj);
-                vec4 col = selected ? BoneColorSelected : BoneColor;
-                if (colorLoc >= 0) Gl.Uniform4(colorLoc, col.x, col.y, col.z, col.w);
-
-                bone.IndicatorMesh.RenderPickPass(Gl);
-            }
-        }
-
-        var children = obj.Children;
-        for (int i = 0; i < children.Count; i++)
-            RenderBoneIndicatorsRecursive(children[i], view, proj, mvpLoc, colorLoc, sm);
+                draw(indicator, viewProj * model, color);
+        });
     }
 
     // ── Light wireframe gizmos (Mine-imator style) ────────────────────────────
@@ -1895,15 +1845,7 @@ public partial class Viewport : UiPanel
 
     private unsafe void UploadFlatMVP(int mvpLoc, mat4 mvp)
     {
-        if (mvpLoc < 0) return;
-        float[] f =
-        {
-            mvp.m00, mvp.m01, mvp.m02, mvp.m03,
-            mvp.m10, mvp.m11, mvp.m12, mvp.m13,
-            mvp.m20, mvp.m21, mvp.m22, mvp.m23,
-            mvp.m30, mvp.m31, mvp.m32, mvp.m33,
-        };
-        fixed (float* p = f) Gl.UniformMatrix4(mvpLoc, 1, false, p);
+        if (mvpLoc >= 0) Gl.UniformMatrix4(mvpLoc, 1, false, (float*)&mvp);
     }
 
     /// <summary>
@@ -1956,32 +1898,20 @@ public partial class Viewport : UiPanel
         if (Gl == null)
             return;
 
-        _particleEmissionWireCube ??= new CubeMesh(Gl)
-        {
-            Unlit = true,
-            DoubleSided = true,
-            IncludeInFog = false,
-            Albedo = new vec3(0.25f, 0.85f, 1f),
-            Alpha = 1f
-        };
-
-        _particleEmissionWireRing ??= new LightRangeRingMesh(Gl)
-        {
-            Unlit = true,
-            DoubleSided = true,
-            IncludeInFog = false,
-            Albedo = new vec3(0.25f, 0.85f, 1f),
-            Alpha = 1f
-        };
-
         Gl.Enable(GLEnum.DepthTest);
         Gl.DepthFunc(GLEnum.Always);
         Gl.DepthMask(false);
         Gl.Disable(GLEnum.CullFace);
         Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Line);
 
-        foreach (var root in SceneObjects)
-            RenderParticleSpawnerEmissionShapesRecursive(root, view, proj);
+        VisitEmissionShapes((box, model) =>
+        {
+            Mesh mesh = box ? _particleEmissionWireCube ??= new CubeMesh(Gl) :
+                _particleEmissionWireRing ??= new LightRangeRingMesh(Gl);
+            mesh.DoubleSided = true;
+            mesh.Albedo = EmissionGuideColor.xyz;
+            RenderMeshWithModeOverride(mesh, model, view, proj, true, includeFog: false);
+        });
 
         Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Fill);
         Gl.DepthMask(true);
@@ -1990,24 +1920,20 @@ public partial class Viewport : UiPanel
         Gl.CullFace(GLEnum.Back);
     }
 
-    private void RenderParticleSpawnerEmissionShapesRecursive(SceneObject obj, mat4 view, mat4 proj)
-    {
-        if (!obj.GetEffectiveVisibility())
-            return;
+    private static readonly vec4 EmissionGuideColor = new(0.25f, 0.85f, 1f, 1f);
 
-        if (obj is FluidSceneObject fluid && fluid.Settings.ShowBounds &&
-            (_showHiddenObjects || !obj.IsHiddenForRendering()))
+    private void VisitEmissionShapes(Action<bool, mat4> draw) => VisitVisibleEditorObjects(obj =>
+    {
+        if (obj is FluidSceneObject fluid && fluid.Settings.ShowBounds)
         {
             vec3 scale = new vec3(
                 MathF.Max(0.0001f, fluid.Settings.Bounds.x * 2f),
                 MathF.Max(0.0001f, fluid.Settings.Bounds.y * 2f),
                 MathF.Max(0.0001f, fluid.Settings.Bounds.z * 2f));
-            RenderMeshWithModeOverride(_particleEmissionWireCube!,
-                fluid.GetWorldMatrix() * mat4.Scale(scale), view, proj, true, includeFog: false);
+            draw(true, fluid.GetWorldMatrix() * mat4.Scale(scale));
         }
 
-        if (obj is ParticleSpawnerSceneObject spawner && !spawner.IsRuntimeTransient &&
-            (_showHiddenObjects || !obj.IsHiddenForRendering()))
+        if (obj is ParticleSpawnerSceneObject spawner && !spawner.IsRuntimeTransient)
         {
             vec3 extents = new vec3(
                 MathF.Max(0f, spawner.EmissionExtents.x),
@@ -2026,27 +1952,24 @@ public partial class Viewport : UiPanel
             if (spawner.EffectiveEmissionShape == ParticleEmissionShape.Box)
             {
                 mat4 boxModel = baseTransform * mat4.Scale(emissionScale);
-                RenderMeshWithModeOverride(_particleEmissionWireCube!, boxModel, view, proj, true, includeFog: false);
+                draw(true, boxModel);
             }
             else
             {
                 mat4 scaled = baseTransform * mat4.Scale(emissionScale);
 
                 // Draw 3 orthogonal rings to represent a wireframe ellipsoid.
-                RenderMeshWithModeOverride(_particleEmissionWireRing!, scaled, view, proj, true, includeFog: false);
+                draw(false, scaled);
 
                 mat4 xyRing = scaled * mat4.Rotate(MathF.PI * 0.5f, vec3.UnitX);
-                RenderMeshWithModeOverride(_particleEmissionWireRing!, xyRing, view, proj, true, includeFog: false);
+                draw(false, xyRing);
 
                 mat4 yzRing = scaled * mat4.Rotate(MathF.PI * 0.5f, vec3.UnitZ);
-                RenderMeshWithModeOverride(_particleEmissionWireRing!, yzRing, view, proj, true, includeFog: false);
+                draw(false, yzRing);
             }
         }
 
-        var children = obj.Children;
-        for (int i = 0; i < children.Count; i++)
-            RenderParticleSpawnerEmissionShapesRecursive(children[i], view, proj);
-    }
+    });
 
     /// <summary>
     /// Loads an image from the embedded assembly resources and uploads it as a
@@ -2865,7 +2788,7 @@ public partial class Viewport : UiPanel
         {
             UiText.Disabled($"Experimental {VeldridContext.GraphicsDevice!.BackendType} scene | {(VeldridContext.Presenter == null ? "OpenGL bridge" : "native presentation")}");
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Veldrid presents the editor and samples the finished scene directly. Frames requiring legacy editor overlays use a compatibility copy. Camera previews and exports still use OpenGL.");
+                ImGui.SetTooltip("Veldrid presents the editor and draws selection outlines, transform handles, light and bone guides, and simulation bounds on the scene texture. Camera previews, picking and exports still use OpenGL.");
         }
 
         var size = ImGui.GetContentRegionAvail();
@@ -3241,7 +3164,7 @@ public partial class Viewport : UiPanel
                 RenderEdgePass();
 
                 // ── Gizmo 3D ──────────────────────────────────────────────────────────
-                Gizmo?.Render(Camera, view, proj, imageMin, size);
+                Gizmo?.Render(activeCamera, view, proj, imageMin, size);
             }
 
             Gl.Disable(GLEnum.CullFace);
@@ -3281,7 +3204,7 @@ public partial class Viewport : UiPanel
 
         // ── Gizmo overlay (rotation arc drawn on the ImGui draw list) ─────────
         if (OverlaysEnabled)
-            Gizmo?.RenderOverlay(Camera, imageMin, size);
+            Gizmo?.RenderOverlay(activeCamera, imageMin, size);
 
         // ── Inline preview viewport (bottom-right overlay) ──────────────────────
         if (PreviewViewport?.IsInlineVisible == true)
@@ -3915,20 +3838,12 @@ public partial class Viewport : UiPanel
         }
         var nativeEffects = BuildVeldridEffects(activeCamObj, camera, renderer, width, height,
             renderMode == SceneRenderMode.Rendered && combinedPass, combinedPass, out bool openGlTail);
-        bool glOverlays = OverlaysEnabled && (presenter == null || SelectionManager.Instance?.SelectedObjects.Count > 0 ||
-            SceneObjects.Any(HasLegacyOverlay));
-        bool direct = presenter != null && !openGlTail && !glOverlays;
+        bool direct = presenter != null && !openGlTail;
         var meshOverlays = OverlaysEnabled && !openGlTail ? _cachedOverlays : null;
-        if (direct)
-        {
-            presenter!.SceneView = renderer.EndFrameNative(processor, nativeEffects, meshOverlays);
-            _nativeThumbnailSource = renderer;
-        }
-        else
-        {
-            _nativeThumbnailSource = null;
-            renderer.EndFrame(_colorTex, processor, nativeEffects, meshOverlays);
-        }
+        var image = renderer.FinishFrame(direct ? null : _colorTex, processor, nativeEffects, meshOverlays,
+            OverlaysEnabled && !openGlTail ? DrawEditorOverlays : null);
+        _nativeThumbnailSource = direct ? renderer : null;
+        if (direct) presenter!.SceneView = image.ColorTextureView;
         if (openGlTail)
         {
             // The watermark could not be imported by Veldrid; keep it and the bars on OpenGL.
@@ -3936,15 +3851,13 @@ public partial class Viewport : UiPanel
             ApplyCinematicBarsPass(_fbo, width, height, activeCamObj);
         }
 
-        // Keep editor tools usable during the scene-renderer migration. These
-        // draw over the bridged colour target; scene shading above is Veldrid.
         Mesh.ShadowsEnabled = false;
         Mesh.ShadowMapTexture = 0;
         Mesh.ShadowLightSpaceMatrix = mat4.Identity;
         Mesh.ShadowDebugMode = 0;
         Mesh.IndirectWorldEnabled = false;
         Array.Clear(Mesh.PointShadowCubeTextures);
-        if (glOverlays)
+        if (openGlTail && OverlaysEnabled)
         {
             Gl.BindFramebuffer(GLEnum.Framebuffer, _fbo);
             Gl.DrawBuffer(GLEnum.ColorAttachment0);
@@ -3952,16 +3865,15 @@ public partial class Viewport : UiPanel
             Gl.Viewport(0, 0, width, height);
             Gl.DepthMask(true);
             Gl.Clear(ClearBufferMask.DepthBufferBit);
-            if (openGlTail)
-                foreach (var (model, mesh) in _cachedOverlays)
-                    mesh.Render(model, view, projection, useSceneLighting: false);
+            foreach (var (model, mesh) in _cachedOverlays)
+                mesh.Render(model, view, projection, useSceneLighting: false);
             RenderLightBillboards(view, projection);
             RenderBoneIndicators(view, projection);
             RenderLightGizmos(view, projection, (int)width, (int)height, glm.Degrees(camera.FovY));
             RenderParticleSpawnerEmissionShapes(view, projection);
             RenderSilhouettePass(view, projection);
             RenderEdgePass();
-            Gizmo?.Render(Camera, view, projection, imageMin, imageSize);
+            Gizmo?.Render(activeCamera, view, projection, imageMin, imageSize);
         }
         Gl.Disable(GLEnum.CullFace);
         Gl.Disable(GLEnum.DepthTest);
@@ -3970,15 +3882,22 @@ public partial class Viewport : UiPanel
             ExecutePendingPick(imageMin, imageSize);
         return direct ? VeldridImGuiRenderer.SceneImage : _colorTex;
 
-        bool HasLegacyOverlay(SceneObject obj)
+        void DrawEditorOverlays(VeldridFramebuffer final)
         {
-            if (!obj.GetEffectiveVisibility()) return false;
-            if ((_showHiddenObjects || !obj.IsHiddenForRendering()) &&
-                (obj is LightSceneObject or ParticleSpawnerSceneObject { IsRuntimeTransient: false } or FluidSceneObject { Settings.ShowBounds: true } ||
-                obj is BoneSceneObject { IndicatorMesh: not null } bone && ShouldShowBoneIndicator(bone))) return true;
-            foreach (var child in obj.Children)
-                if (HasLegacyOverlay(child)) return true;
-            return false;
+            using var scope = FrameProfiler.Shared.Measure(ProfileStage.Overlays);
+            var overlay = new VeldridSceneRenderer.EditorOverlays(renderer, processor, final, view, projection);
+            VisitLightBillboards(overlay.Billboard);
+            VisitBoneIndicators(projection * view, overlay.FlatMesh);
+            _lightGizmoRenderer?.VisitLines(SceneObjects, view, projection, (int)width, (int)height,
+                glm.Degrees(camera.FovY), overlay.LightLines);
+            overlay.FlushLightLines();
+            VisitEmissionShapes((box, model) => overlay.Bounds(box, model, EmissionGuideColor));
+            if (SelectionManager.Instance is { SelectedObjects.Count: > 0 } sm)
+            {
+                VisitSelectionMeshes(sm, overlay.Silhouette);
+                overlay.Outline(EdgeColor, EdgeThreshold);
+            }
+            Gizmo?.Render(activeCamera, view, projection, imageMin, imageSize, overlay.Handle);
         }
 
         void DrawItems(List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> items,
@@ -5396,6 +5315,17 @@ public partial class Viewport : UiPanel
 
         int mvpLoc = Gl.GetUniformLocation(prog, "uMVP");
 
+        VisitSelectionMeshes(sm, (mesh, model, _) =>
+        {
+            UploadFlatMVP(mvpLoc, proj * view * model);
+            mesh.ApplySkinningUniforms(_silhouetteShader);
+            mesh.RenderPickPass(_silhouetteShader, model);
+        });
+        Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
+    }
+
+    private void VisitSelectionMeshes(SelectionManager sm, Action<Mesh, mat4, bool> draw)
+    {
         // Outline the full selected hierarchy: each selected object plus all descendants.
         var outlineObjects = new List<SceneObject>();
         var outlineVisited = new HashSet<SceneObject>();
@@ -5410,46 +5340,23 @@ public partial class Viewport : UiPanel
             if (obj.Visuals.Count == 0) continue;
 
             mat4 sourceModel = GetRenderableWorldMatrix(obj, Mesh.GlobalCameraPosition);
-            foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel, Mesh.GlobalCameraPosition))
+            foreach (var mesh in obj.Visuals)
             {
-                mat4 mvp = proj * view * model;
-
-                if (mvpLoc >= 0)
-                {
-                    float[] f =
-                    {
-                    mvp.m00, mvp.m01, mvp.m02, mvp.m03,
-                    mvp.m10, mvp.m11, mvp.m12, mvp.m13,
-                    mvp.m20, mvp.m21, mvp.m22, mvp.m23,
-                    mvp.m30, mvp.m31, mvp.m32, mvp.m33,
-                };
-                    fixed (float* p = f)
-                        Gl.UniformMatrix4(mvpLoc, 1, false, p);
-                }
-
-                // Build a bone dictionary for the top-level hierarchy that contains
-                // the selected object, caching by root to avoid recomputation.
+                if (!mesh.IsSkinned) continue;
                 var root = obj;
-                while (root.Parent != null)
-                    root = root.Parent;
-
+                while (root.Parent != null) root = root.Parent;
                 if (!boneDictCache.TryGetValue(root, out var boneDict))
                 {
                     boneDict = BuildBoneDictionary(root);
                     boneDictCache[root] = boneDict;
                 }
 
-                foreach (var mesh in obj.Visuals)
-                {
-                    if (mesh.IsSkinned && boneDict != null)
-                        UpdateBoneMatrices(mesh, sourceModel, boneDict);
-                    mesh.ApplySkinningUniforms(_silhouetteShader);
-                    mesh.RenderPickPass(_silhouetteShader, model);
-                }
+                UpdateBoneMatrices(mesh, sourceModel, boneDict);
             }
+            foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel, Mesh.GlobalCameraPosition))
+                foreach (var mesh in obj.Visuals)
+                    draw(mesh, model, obj.BlurTexture);
         }
-
-        Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
     }
 
     private static void CollectObjectAndDescendants(SceneObject root, List<SceneObject> output, HashSet<SceneObject> visited)

@@ -189,6 +189,25 @@ public class Camera
         return mat4.Perspective(FovY, aspectRatio, Near, Far);
     }
 
+    internal static bool ClipSegment(ref vec4 a, ref vec4 b)
+    {
+        // Clip in homogeneous space before dividing by W, including edges crossing behind the eye.
+        for (int plane = 0; plane < 6; plane++)
+        {
+            int axis = plane / 2;
+            int sign = (plane & 1) == 0 ? 1 : -1;
+            float da = a.w + sign * a[axis], db = b.w + sign * b[axis];
+            if (da < 0 && db < 0) return false;
+            if (da < 0 || db < 0)
+            {
+                var intersection = a + (b - a) * (da / (da - db));
+                if (da < 0) a = intersection;
+                else b = intersection;
+            }
+        }
+        return a.w > 0 && b.w > 0;
+    }
+
     // ── Ray casting / unprojection ─────────────────────────────────────────────
 
     /// <summary>

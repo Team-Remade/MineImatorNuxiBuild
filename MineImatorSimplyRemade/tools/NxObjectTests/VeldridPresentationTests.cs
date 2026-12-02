@@ -7,6 +7,7 @@ using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.window;
+using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using PanelViewport = MineImatorSimplyRemade.core.ui.Panels.Viewport;
 using Silk.NET.GLFW;
@@ -208,13 +209,33 @@ internal static partial class Program
                     }
                     Equal(1, scene.SceneReadbacks, "Only the explicit thumbnail requested a readback");
                     var light = new MineImatorSimplyRemadeNuxi.core.objs.sceneObjects.LightSceneObject();
+                    showLegacy = false;
+                    int importsBeforeOverlays = presenter.LegacyImageReads;
                     viewport.SceneObjects.Add(light);
                     viewport.OverlaysEnabled = true;
                     window.Render();
-                    Check(lastSceneImage <= uint.MaxValue && scene.SceneReadbacks == 2, "A legacy light overlay uses the compatibility image");
+                    Equal(VeldridImGuiRenderer.SceneImage, lastSceneImage, "Light overlays stay on the native scene");
+                    byte[] withLight = ReadUi();
+                    int uiStride = (int)device.MainSwapchain.Framebuffer.Width * 4;
+                    Check(Enumerable.Range(0, 32).Count(y =>
+                        !withLight.AsSpan(y * uiStride, 32 * 4).SequenceEqual(updated.AsSpan(y * uiStride, 32 * 4))) > 3,
+                        "A visible light changes pixels inside the native viewport image");
                     viewport.SceneObjects.Remove(light);
+                    viewport.Gizmo!.Mode = 0;
+                    SelectionManager.Instance.SelectObject(obj);
                     window.Render();
-                    Equal(VeldridImGuiRenderer.SceneImage, lastSceneImage, "Removing the overlay restores direct presentation");
+                    Equal(VeldridImGuiRenderer.SceneImage, lastSceneImage, "Selection outlines stay on the native scene");
+                    Equal(1, scene.SceneReadbacks, "Selections and lights do not read back the viewport");
+                    Equal(importsBeforeOverlays, presenter.LegacyImageReads, "Editor overlays do not import a GL-composited image");
+                    Equal(0, scene.LegacyTextureImports, "Light overlays sample device-owned billboard textures");
+                    Check(viewport.SaveThumbnail(thumb, 32, 32), "Capture a native frame with its selection outline");
+                    using (var stream = File.OpenRead(thumb))
+                    {
+                        var png = StbImageSharp.ImageResult.FromStream(stream, StbImageSharp.ColorComponents.RedGreenBlue);
+                        Check(png.Data[0] == 255 && Math.Abs(png.Data[1] - 166) <= 1 && png.Data[2] == 0,
+                            "Thumbnail contains the orange selection edge, not just the bare scene");
+                    }
+                    SelectionManager.Instance.ClearSelection();
                     injectInvalidId = true;
                     window.Render();
                     Check(VeldridContext.GraphicsDevice == null && window.WindowHandle == window.GlContextHandle,

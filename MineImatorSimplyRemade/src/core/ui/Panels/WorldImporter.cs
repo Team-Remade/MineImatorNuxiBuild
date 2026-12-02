@@ -757,31 +757,12 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
                 continue;
             var a = corners[i];
             var b = corners[i | bit];
-            if (!ClipSelectionEdge(ref a, ref b)) continue;
+            if (!Camera.ClipSegment(ref a, ref b)) continue;
             var start = position + new Vector2(a.x / a.w + 1, 1 - a.y / a.w) * size * 0.5f;
             var end = position + new Vector2(b.x / b.w + 1, 1 - b.y / b.w) * size * 0.5f;
             edges.Add((start, end));
         }
         return edges;
-    }
-
-    private static bool ClipSelectionEdge(ref vec4 a, ref vec4 b)
-    {
-        // Clip in homogeneous space before dividing by W, including edges crossing behind the eye.
-        for (int plane = 0; plane < 6; plane++)
-        {
-            int axis = plane / 2;
-            int sign = (plane & 1) == 0 ? 1 : -1;
-            float da = a.w + sign * a[axis], db = b.w + sign * b[axis];
-            if (da < 0 && db < 0) return false;
-            if (da < 0 || db < 0)
-            {
-                var intersection = a + (b - a) * (da / (da - db));
-                if (da < 0) a = intersection;
-                else b = intersection;
-            }
-        }
-        return a.w > 0 && b.w > 0;
     }
 
     private (int X, int Y, int Z)? Pick(Vector2 mouse, Vector2 position, Vector2 size)

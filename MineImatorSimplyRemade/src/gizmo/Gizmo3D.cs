@@ -338,7 +338,7 @@ public class Gizmo3D : IDisposable
     {
         public uint Vao;
         public uint Vbo;
-        public int  VertexCount;
+        public vec3[] Vertices;
         public bool IsLines;       // true = GL_LINES, false = GL_TRIANGLES
         public vec4 NormalColor;
         public vec4 HighlightColor;
@@ -351,6 +351,8 @@ public class Gizmo3D : IDisposable
     private GizmoPart[] _scaleGizmo      = new GizmoPart[3];
     private GizmoPart[] _scalePlaneGizmo = new GizmoPart[3];
     private GizmoPart[] _axisGizmo       = new GizmoPart[3];
+    private GizmoPart _selectionBox;
+    internal delegate void PartDraw(vec3[] vertices, mat4 mvp, vec4 color, bool lines, bool testDepth);
 
     private int _highlightAxis = -1;
 
@@ -418,13 +420,10 @@ public class Gizmo3D : IDisposable
     }
 
     /// <summary>
-    /// Compile shaders and build all GPU geometry buffers.
-    /// Must be called once after the OpenGL context is ready (e.g. from Viewport.InitFramebuffer).
+    /// Build the shared handle geometry. Each graphics backend uploads the parts it actually draws.
     /// </summary>
     public void Init()
     {
-        _shader = new core.mdl.Shader(_gl);
-        _shader.CompileShader("gizmo.vert", "gizmo.frag");
         InitIndicators();
     }
 
@@ -618,22 +617,31 @@ public class Gizmo3D : IDisposable
     /// Draw all gizmo 3D geometry.  Call after all scene objects are rendered.
     /// <paramref name="view"/> and <paramref name="proj"/> come from the viewport camera.
     /// </summary>
-    public void Render(Camera camera, mat4 view, mat4 proj, Vector2 imageMin, Vector2 imageSize)
+    public void Render(Camera camera, mat4 view, mat4 proj, Vector2 imageMin, Vector2 imageSize) =>
+        Render(camera, view, proj, imageMin, imageSize, null);
+
+    internal void Render(Camera camera, mat4 view, mat4 proj, Vector2 imageMin, Vector2 imageSize, PartDraw? native)
     {
         _camera    = camera;
         _imageMin  = imageMin;
         _imageSize = imageSize;
         UpdateTransformGizmo();
 
-        if (!Visible || _selections.Count == 0 || _shader == null) return;
+        if (!Visible || _selections.Count == 0 || _selectionBox.Vertices == null) return;
 
         UpdateTransformGizmoView();
 
-        // Disable depth test so gizmo always renders on top
-        _gl.Disable(GLEnum.DepthTest);
-        _gl.Disable(GLEnum.CullFace);
-
-        _gl.UseProgram(_shader.ShaderProgram);
+        if (native == null)
+        {
+            if (_shader == null)
+            {
+                _shader = new core.mdl.Shader(_gl);
+                _shader.CompileShader("gizmo.vert", "gizmo.frag");
+            }
+            _gl.Disable(GLEnum.DepthTest);
+            _gl.Disable(GLEnum.CullFace);
+            _gl.UseProgram(_shader.ShaderProgram);
+        }
 
         bool showGizmo    = !IsRotationArcVisible();
         bool hasMove      = (Mode & ToolMode.Move)   != 0;
@@ -695,10 +703,16 @@ public class Gizmo3D : IDisposable
 
         // Selection boxes
         if (ShowSelectionBox)
-            DrawSelectionBoxes(view, proj);
+            DrawSelectionBoxes(view, proj, native);
 
-        _gl.Enable(GLEnum.DepthTest);
-        _gl.Enable(GLEnum.CullFace);
+        if (native == null)
+        {
+            _gl.Enable(GLEnum.DepthTest);
+            _gl.Enable(GLEnum.CullFace);
+        }
+
+        void DrawPart(ref GizmoPart part, mat4 mvp, int axis) =>
+            DrawPartColor(ref part, mvp, _highlightAxis == axis ? part.HighlightColor : part.NormalColor, native);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -844,7 +858,7 @@ public class Gizmo3D : IDisposable
             nivec * 0.01f + ivec * GIZMO_ARROW_OFFSET,
             nivec * GIZMO_ARROW_WIDTH + ivec * GIZMO_ARROW_OFFSET,
             nivec * 0.0f  + ivec * (GIZMO_ARROW_OFFSET + GIZMO_ARROW_SIZE)
-        ], ivec, 5, 16);
+        ], ivec, 5, 16).ToArray();
 
         var canonScaleVerts = BuildArrow(
         [
@@ -854,10 +868,10 @@ public class Gizmo3D : IDisposable
             nivec * 0.07f + ivec * 1.0f * GIZMO_SCALE_OFFSET,
             nivec * 0.07f + ivec * 1.2f * GIZMO_SCALE_OFFSET,
             nivec * 0.0f  + ivec * 1.2f * GIZMO_SCALE_OFFSET
-        ], ivec, 6, 4);
+        ], ivec, 6, 4).ToArray();
 
-        var canonPlaneVerts = BuildPlaneQuad(ivec, ivec2, ivec3);
-        var canonRingVerts  = BuildRotationRing(ivec, ivec2);
+        var canonPlaneVerts = BuildPlaneQuad(ivec, ivec2, ivec3).ToArray();
+        var canonRingVerts  = BuildRotationRing(ivec, ivec2).ToArray();
 
         for (int i = 0; i < 3; i++)
         {
@@ -876,6 +890,10 @@ public class Gizmo3D : IDisposable
             vec3 axisDir = i == 0 ? vec3.UnitX : i == 1 ? vec3.UnitY : vec3.UnitZ;
             _axisGizmo[i] = MakePart(BuildAxisLine(axisDir), colHl, colHl, isLines: true);
         }
+        var box = new vec3[24];
+        for (int i = 0; i < 12; i++)
+            GizmoHelper.GetEdge(vec3.Zero, vec3.Ones, i, out box[2 * i], out box[2 * i + 1]);
+        _selectionBox = MakePart(box, _selBoxColor, _selBoxColor, isLines: true);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -978,7 +996,7 @@ public class Gizmo3D : IDisposable
         return verts;
     }
 
-    private static List<vec3> BuildAxisLine(vec3 dir)
+    private static vec3[] BuildAxisLine(vec3 dir)
     {
         vec3 d = dir.LengthSqr > 1e-8f ? dir.Normalized : vec3.UnitX;
         return [d * -1048576f, d * 1048576f];
@@ -988,26 +1006,19 @@ public class Gizmo3D : IDisposable
     // GPU buffer helpers
     // ─────────────────────────────────────────────────────────────────────────
 
-    private unsafe GizmoPart MakePart(List<vec3> verts, vec4 normalColor, vec4 highlightColor, bool isLines)
+    private static GizmoPart MakePart(vec3[] verts, vec4 normalColor, vec4 highlightColor, bool isLines) =>
+        new() { Vertices = verts, IsLines = isLines, NormalColor = normalColor, HighlightColor = highlightColor };
+
+    private unsafe void UploadPart(ref GizmoPart part)
     {
-        if (verts.Count == 0) return new GizmoPart();
+        _gl.GenVertexArrays(1, out part.Vao);
+        _gl.GenBuffers(1, out part.Vbo);
 
-        _gl.GenVertexArrays(1, out uint vao);
-        _gl.GenBuffers(1, out uint vbo);
+        _gl.BindVertexArray(part.Vao);
+        _gl.BindBuffer(GLEnum.ArrayBuffer, part.Vbo);
 
-        _gl.BindVertexArray(vao);
-        _gl.BindBuffer(GLEnum.ArrayBuffer, vbo);
-
-        float[] data = new float[verts.Count * 3];
-        for (int i = 0; i < verts.Count; i++)
-        {
-            data[i * 3 + 0] = verts[i].x;
-            data[i * 3 + 1] = verts[i].y;
-            data[i * 3 + 2] = verts[i].z;
-        }
-
-        fixed (float* p = data)
-            _gl.BufferData(GLEnum.ArrayBuffer, (uint)(data.Length * sizeof(float)), p, GLEnum.StaticDraw);
+        fixed (vec3* p = part.Vertices)
+            _gl.BufferData(GLEnum.ArrayBuffer, (uint)(part.Vertices.Length * sizeof(vec3)), p, GLEnum.StaticDraw);
 
         _gl.VertexAttribPointer(0, 3, GLEnum.Float, false, 3 * (uint)sizeof(float), 0);
         _gl.EnableVertexAttribArray(0);
@@ -1015,86 +1026,50 @@ public class Gizmo3D : IDisposable
         _gl.BindBuffer(GLEnum.ArrayBuffer, 0);
         _gl.BindVertexArray(0);
 
-        return new GizmoPart
-        {
-            Vao            = vao,
-            Vbo            = vbo,
-            VertexCount    = verts.Count,
-            IsLines        = isLines,
-            NormalColor    = normalColor,
-            HighlightColor = highlightColor,
-        };
     }
 
     // ─────────────────────────────────────────────────────────────────────────
     // Draw helpers
     // ─────────────────────────────────────────────────────────────────────────
 
-    private void DrawPart(ref GizmoPart part, mat4 mvp, int highlightAxisCode)
+    private unsafe void DrawPartColor(ref GizmoPart part, mat4 mvp, vec4 color, PartDraw? native, bool testDepth = false)
     {
-        if (part.Vao == 0 || part.VertexCount == 0 || _shader == null) return;
-        bool hl = _highlightAxis == highlightAxisCode;
-        DrawPartColor(ref part, mvp, hl ? part.HighlightColor : part.NormalColor);
-    }
+        if (part.Vertices is not { Length: > 0 } vertices) return;
+        if (native != null)
+        {
+            native(vertices, mvp, color, part.IsLines, testDepth);
+            return;
+        }
+        if (part.Vao == 0) UploadPart(ref part);
 
-    private unsafe void DrawPartColor(ref GizmoPart part, mat4 mvp, vec4 color)
-    {
-        if (part.Vao == 0 || part.VertexCount == 0 || _shader == null) return;
-
-        int mvpLoc   = _gl.GetUniformLocation(_shader.ShaderProgram, "uMVP");
-        int colorLoc = _gl.GetUniformLocation(_shader.ShaderProgram, "uColor");
-
-        float[] m =
-        [
-            mvp.m00, mvp.m01, mvp.m02, mvp.m03,
-            mvp.m10, mvp.m11, mvp.m12, mvp.m13,
-            mvp.m20, mvp.m21, mvp.m22, mvp.m23,
-            mvp.m30, mvp.m31, mvp.m32, mvp.m33,
-        ];
-        fixed (float* p = m)
-            _gl.UniformMatrix4(mvpLoc, 1, false, p);
-
-        _gl.Uniform4(colorLoc, color.x, color.y, color.z, color.w);
+        var shader = _shader ?? throw new InvalidOperationException("OpenGL gizmo shader has not been initialized.");
+        _gl.UniformMatrix4(shader.GetUniformLocation("uMVP"), 1, false, (float*)&mvp);
+        _gl.Uniform4(shader.GetUniformLocation("uColor"), color.x, color.y, color.z, color.w);
 
         _gl.BindVertexArray(part.Vao);
-        _gl.DrawArrays(part.IsLines ? GLEnum.Lines : GLEnum.Triangles, 0, (uint)part.VertexCount);
+        _gl.DrawArrays(part.IsLines ? GLEnum.Lines : GLEnum.Triangles, 0, (uint)vertices.Length);
         _gl.BindVertexArray(0);
     }
 
-    private void DrawSelectionBoxes(mat4 view, mat4 proj)
+    private void DrawSelectionBoxes(mat4 view, mat4 proj, PartDraw? native)
     {
         foreach (var item in _selections)
         {
             var (pos, size) = GetObjectAabb(item.Object);
-            var lineVerts = new List<vec3>();
-
-            for (int e = 0; e < 12; e++)
-            {
-                GizmoHelper.GetEdge(pos, size, e, out var a, out var b);
-                lineVerts.Add(a);
-                lineVerts.Add(b);
-            }
-
-            if (lineVerts.Count == 0) continue;
-
             mat4 worldMat = item.Object.SpawnCategory == "Blocks"
                 ? item.Object.GetWorldMatrix() : item.TargetGlobal.ToMat4();
-            mat4 mvp      = proj * view * worldMat;
+            mat4 mvp = proj * view * worldMat * mat4.Translate(pos) * mat4.Scale(size);
 
             vec4 col     = _selBoxColor;
             vec4 xrayCol = WithAlpha(col, 0.15f * Opacity);
 
             // X-ray pass
-            var xrayPart = MakePart(lineVerts, xrayCol, xrayCol, isLines: true);
-            DrawPartColor(ref xrayPart, mvp, xrayCol);
-            FreePart(ref xrayPart);
+            DrawPartColor(ref _selectionBox, mvp, xrayCol, native);
 
             // Solid pass (re-enable depth briefly)
-            _gl.Enable(GLEnum.DepthTest);
-            var solidPart = MakePart(lineVerts, col, col, isLines: true);
-            DrawPartColor(ref solidPart, mvp, col);
-            FreePart(ref solidPart);
-            _gl.Disable(GLEnum.DepthTest);
+            if (native == null) _gl.Enable(GLEnum.DepthTest);
+            DrawPartColor(ref _selectionBox, mvp, col, native, testDepth: true);
+            if (native == null) _gl.Disable(GLEnum.DepthTest);
         }
     }
 
@@ -1102,6 +1077,7 @@ public class Gizmo3D : IDisposable
     {
         if (part.Vao != 0) { _gl.DeleteVertexArrays(1, part.Vao); part.Vao = 0; }
         if (part.Vbo != 0) { _gl.DeleteBuffers(1, part.Vbo); part.Vbo = 0; }
+        part = default;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -2249,6 +2225,7 @@ public class Gizmo3D : IDisposable
 
     public void Dispose()
     {
+        FreePart(ref _selectionBox);
         for (int i = 0; i < 3; i++)
         {
             FreePart(ref _moveGizmo[i]);

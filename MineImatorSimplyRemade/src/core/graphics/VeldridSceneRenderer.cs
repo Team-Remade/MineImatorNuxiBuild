@@ -50,7 +50,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     private readonly Sampler _pointSampler;
     private readonly Sampler _linearSampler;
     private readonly Dictionary<(bool Wire, bool Overlay, bool NoDepthWrite, FaceCullMode Cull, bool AlphaClip, MaterialBlendMode BlendMode, bool Translucent), Pipeline> _pipelines = new();
-    private readonly Dictionary<uint, VeldridTexture> _textures = new();
+    private readonly Dictionary<uint, (VeldridTexture Texture, bool Linear)> _textures = new();
     private readonly Dictionary<string, (uint GlTexture, int Revision, VeldridTexture Texture)> _persistentTextures = new();
     private readonly Dictionary<Mesh, (int Version, VeldridMesh Mesh)> _staticGeometry = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Mesh> _seenStaticGeometry = new(ReferenceEqualityComparer.Instance);
@@ -718,15 +718,23 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         Draw(clearMesh, mat4.Identity, forceUnshaded: true);
     }
 
-    private VeldridTexture ImportTexture(uint id)
+    private VeldridTexture ImportTexture(uint id) => ImportTexture(id, out _);
+
+    private VeldridTexture ImportTexture(uint id, out bool linear)
     {
+        linear = false;
         if (id == 0) return _white;
-        if (_assets != null && _assets.TryResolve(id, out var owned, out _)) return owned;
-        if (_textures.TryGetValue(id, out var existing)) return existing;
-        var (pixels, width, height, _) = GlTextureBridge.Read(_gl, id);
+        if (_assets != null && _assets.TryResolve(id, out var owned, out linear)) return owned;
+        if (_textures.TryGetValue(id, out var existing))
+        {
+            linear = existing.Linear;
+            return existing.Texture;
+        }
+        var (pixels, width, height, glLinear) = GlTextureBridge.Read(_gl, id);
         LegacyTextureImports++;
         var texture = VeldridTexture.CreateFromRgbaBytes(_device, pixels, width, height);
-        _textures.Add(id, texture);
+        linear = glLinear;
+        _textures.Add(id, (texture, linear));
         _frameResources.Add(texture);
         return texture;
     }
@@ -747,8 +755,9 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     internal TextureView EndFrameNative(VeldridPostProcessor? postProcessor = null, IReadOnlyList<IVeldridPostEffect>? effects = null,
         IReadOnlyList<(mat4 Model, Mesh Mesh)>? overlays = null) => FinishFrame(null, postProcessor, effects, overlays).ColorTextureView;
 
-    private VeldridFramebuffer FinishFrame(uint? destinationGlTexture, VeldridPostProcessor? postProcessor,
-        IReadOnlyList<IVeldridPostEffect>? effects, IReadOnlyList<(mat4 Model, Mesh Mesh)>? overlays)
+    internal VeldridFramebuffer FinishFrame(uint? destinationGlTexture, VeldridPostProcessor? postProcessor,
+        IReadOnlyList<IVeldridPostEffect>? effects, IReadOnlyList<(mat4 Model, Mesh Mesh)>? overlays,
+        Action<VeldridFramebuffer>? drawEditor = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_recording) throw new InvalidOperationException("BeginFrame must be called before EndFrame.");
@@ -766,6 +775,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
                     if (!mesh.PickOnly && mesh.Vertices.Count > 0 && mesh.Alpha > 0)
                         DrawNativeScene(mesh, model, true, final.ColorOnlyFramebuffer);
                 }
+            drawEditor?.Invoke(final);
             if (destinationGlTexture.HasValue) Stage(final);
             _commands.End();
             _recording = false;
@@ -798,6 +808,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _nativeScenePass?.ReleaseFrame();
         _directionalCasters?.ReleaseFrame();
         _pointCasters?.ReleaseFrame();
+        ReleaseEditorOverlayFrame();
         ReleaseFrame();
         _assets?.ReleaseRetired();
     }
@@ -865,6 +876,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _device.WaitForIdle();
         CompleteSubmission();
         DisposeNativeScenePass();
+        DisposeEditorOverlays();
         _directionalCasters?.Dispose();
         _pointCasters?.Dispose();
         _directionalShadow?.Dispose();

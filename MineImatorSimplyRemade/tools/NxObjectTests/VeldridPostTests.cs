@@ -20,7 +20,8 @@ internal static partial class Program
     /// <summary>Vertex/fragment pairs drawn without the shared fullscreen vertex shader.</summary>
     private static readonly (string Vertex, string Fragment)[] VeldridBackdropShaders =
     [
-        ("sky.vert", "sky.frag"), ("background.vert", "background.frag")
+        ("sky.vert", "sky.frag"), ("background.vert", "background.frag"), ("billboard.vert", "billboard.frag"),
+        ("gizmo.vert", "gizmo.frag"), ("pick.vert", "silhouette.frag")
     ];
 
     private static readonly (string Vertex, string Fragment)[] VeldridSceneShaders =
@@ -171,7 +172,9 @@ internal static partial class Program
     }
 
     /// <summary>Runs every Veldrid pixel check on each backend the machine supports (D3D11 is Windows-only).</summary>
-    private static void VeldridPostGraphics(Fixture fixture)
+    private static void VeldridPostGraphics(Fixture fixture) => RunVeldridGraphics(overlaysOnly: false);
+
+    private static void RunVeldridGraphics(bool overlaysOnly)
     {
         int ran = 0;
         var sceneFailures = new List<string>();
@@ -188,13 +191,15 @@ internal static partial class Program
             Console.WriteLine($"  == {backend} ==");
             using var harness = new VeldridPostHarness(backend);
             using var renderer = new VeldridSceneRenderer(harness.Device, oracle.Gl);
+            sceneFailures.AddRange(VeldridOverlayParity(renderer, harness, oracle).Select(message => $"{backend}: {message}"));
+            ran++;
+            if (overlaysOnly) continue;
             VeldridPixelate(harness);
             VeldridSceneOrientation(renderer, oracle);
             sceneFailures.AddRange(VeldridScenePassParity(renderer, harness, oracle).Select(message => $"{backend}: {message}"));
             VeldridEffectParity(harness, oracle);
             VeldridChainParity(harness, oracle);
             VeldridBackdropParity(renderer, harness, oracle);
-            ran++;
         }
         Check(ran > 0, "At least one Veldrid backend (Direct3D 11 or Vulkan) must be available to run this check");
         Check(sceneFailures.Count == 0, string.Join(Environment.NewLine, sceneFailures));

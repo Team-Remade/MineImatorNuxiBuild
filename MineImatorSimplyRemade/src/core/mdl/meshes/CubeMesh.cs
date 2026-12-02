@@ -8,12 +8,14 @@ public class CubeMesh : Mesh
     public bool Mapped { get; private set; }
     private bvec2 _mappedMirrors;
 
-    public CubeMesh(GL gl, bool mapped = false) : base(gl)
+    public CubeMesh(GL gl, bool mapped = false) : this(gl, mapped, upload: true) { }
+
+    internal CubeMesh(GL gl, bool mapped, bool upload) : base(gl)
     {
         Mapped = mapped;
         BuildDefaultCube();
         BuildTexCoords();
-        Upload();
+        if (upload) Upload();
     }
 
     public CubeMesh(GL gl, IEnumerable<vec3> vertices, IEnumerable<vec3>? normals = null, uint[]? indices = null) : base(gl, vertices, normals, indices)

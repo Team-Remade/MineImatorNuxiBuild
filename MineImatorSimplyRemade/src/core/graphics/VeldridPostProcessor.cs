@@ -77,7 +77,7 @@ public sealed class VeldridPostContext
 /// </summary>
 public sealed class VeldridPostProcessor : IDisposable
 {
-    private readonly Dictionary<string, VeldridFullscreenPass> _passes = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Vertex, string Fragment, VertexLayoutDescription? Layout, bool RemapDepth), VeldridFullscreenPass> _passes = new();
     private readonly Dictionary<(SamplerFilter, SamplerAddressMode, SamplerAddressMode), Sampler> _samplers = new();
     private readonly Dictionary<int, VeldridFramebuffer> _scratchTargets = new();
     private VeldridFramebuffer? _spare;
@@ -158,13 +158,13 @@ public sealed class VeldridPostProcessor : IDisposable
     /// give their vertex shader and the matching <see cref="QuadPositionLayout"/> or <see cref="QuadPositionUvLayout"/>.
     /// </summary>
     public VeldridFullscreenPass GetPass(string fragmentShader, string vertexShader = "edge.vert",
-        VertexLayoutDescription? vertexLayout = null)
+        VertexLayoutDescription? vertexLayout = null, bool remapClipZ = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        string key = vertexShader + "|" + fragmentShader;
+        var key = (vertexShader, fragmentShader, vertexLayout, remapClipZ);
         if (!_passes.TryGetValue(key, out var pass))
         {
-            pass = new VeldridFullscreenPass(Device, fragmentShader, vertexShader, vertexLayout);
+            pass = new VeldridFullscreenPass(Device, fragmentShader, vertexShader, vertexLayout, remapClipZ: remapClipZ);
             _passes.Add(key, pass);
         }
         pass.ClearUniforms();

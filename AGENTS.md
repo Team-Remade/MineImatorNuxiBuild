@@ -159,6 +159,7 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --instancing-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-glsl
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-post-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-overlay-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-presentation-graphics
 ```
 
@@ -276,11 +277,17 @@ Coverage and prerequisites:
   that created them. The scene-pass cases compare the live Veldrid viewport with a rendered
   OpenGL camera preview: shadow maps and caster toggles, AO/exclusions, depth and normal
   outlines, reduced-resolution multi-bounce GI, and unclipped HDR highlights.
+- `--veldrid-overlay-graphics`: just the editor-overlay pixel comparisons from
+  `--veldrid-post-graphics`. Exercises occluded selections and descendants, filtered
+  masks, pick-only proxies, skinning, resize, gizmo hover/drag, billboards, all three
+  light guides, bones and particle/fluid bounds. Line comparisons allow one pixel of
+  rasterizer-dependent displacement and check coverage in both directions.
 - `--veldrid-presentation-graphics`: desktop GLFW/OpenGL plus D3D11 or Vulkan. Presents
   real main and detached swapchains and checks the same UI draw data on a readable
   target (swapchain images are not portably readable). Covers clipped images, font
   pixels, native scene orientation, same-handle asset reload/resize, dynamic GL images,
-  explicit thumbnail capture, overlay routing and runtime recovery. A deliberate bad
+  explicit thumbnail capture (including selection edges), native selection/light
+  presentation without a scene readback or GL UI import, and runtime recovery. A deliberate bad
   native image ID logs a presentation failure before the OpenGL recovery assertion.
 - `--block-rotation-graphics`: OpenGL 3.3; button mounting/facing (including legacy
   stone and wooden buttons), trapdoors, both door halves, multipart rotations,
@@ -900,6 +907,18 @@ What the Veldrid viewport covers:
   Screen-space mode does not also create proxy lights for emissive surfaces.
 - Backdrop (`Viewport.DrawVeldridBackdrop`): the procedural, sphere and box sky and the
   background image, drawn before the geometry with `sky.frag` and `background.frag`.
+- Editor overlays (`VeldridSceneRenderer.Overlays.cs`): after post-processing and editor
+  meshes, draw light billboards, bone indicators, light guides, emission/domain bounds,
+  the selection mask and Sobel edge, then transform gizmos. Depth-tested draws use the
+  original scene depth even when post-processing ends on the spare colour texture.
+  Selection silhouettes ignore scene depth and use the same poses, cutouts, animation
+  and wind as the scene. The native `pick.vert` variant reads already-deformed positions
+  and UVs with a compact input layout matching the real offsets and full scene stride.
+  D3D11 caches input layouts by description: do not bind the full scene layout to a
+  shader with a different input signature. Wide light-guide lines use clipped quads
+  (two triangles per segment) so they do not depend on device line widths.
+  OpenGL and Veldrid consume the same gizmo geometry, colours, visibility and
+  selection/instance traversal. Hit testing and the subsequent 2D ImGui overlays stay shared.
 - Camera effects (`VeldridCameraEffects`, assembled by `Viewport.BuildVeldridEffects` in the
   OpenGL order): transparent-background alpha resolve, colour management, colour correction
   with the camera material, vignette, chromatic aberration, distort, heat distort, FXAA, film
@@ -959,10 +978,13 @@ How the port works:
 - `VeldridImGuiRenderer` handles draw-list offsets, clipping, DPI, atlas create/update/
   destroy and the swapchains of detached editor panels. ImGui IDs above the GL `uint`
   range identify native views; no framebuffer readback is needed to show the scene.
-  Active legacy gizmos/selection outlines and the GL watermark tail still require
-  composition over a GL scene copy. Saving a thumbnail explicitly captures the latest
+  Selections and gizmos do not force a compatibility copy; the GL watermark tail
+  still does. Saving a thumbnail explicitly captures the latest
   native frame. A scene failure leaves native UI presentation alive; a presentation
   failure restores the original GL window/ImGui backend and logs the exception.
+  [Veldrid.ImGui](https://www.nuget.org/packages/Veldrid.ImGui/) renders ImGui.NET draw
+  data and uses SDL2 integration. It is not a drop-in backend for this editor's
+  Hexa.NET.ImGui/GLFW contexts and does not implement 3D overlays or selection masks.
 - Direct3D cannot compile implicit-derivative lookups (`texture()`) inside divergent loops, so
   `sky.frag` and the directional/point shadow lookups in `simple.frag` use `textureLod(..., 0.0)`
   for their mipmap-less textures. Use explicit levels for lookups inside loops in any shader
@@ -976,7 +998,7 @@ pass's settings, skip rules and uniforms; add a case to `VeldridEffectParity`
 `Viewport.BuildVeldridEffects` (or remove its type from `GetVeldridFallbackReason`); and list new
 shaders in `VeldridFullscreenShaders` so the CPU compile check covers them.
 
-The next steps are moving GL editor overlays, camera feeds/previews and exports to
+The next steps are moving camera feeds/previews and exports to
 native render destinations, then retiring compatibility texture aliases. Shader graphs,
 screen-space optics, fog volumes, NuxT, picking and the GLFW platform backend remain.
 Native presentation is not a claim that the whole editor is GL-free or faster: GL-only

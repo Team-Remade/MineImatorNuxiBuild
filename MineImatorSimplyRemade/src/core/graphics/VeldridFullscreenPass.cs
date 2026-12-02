@@ -41,10 +41,13 @@ public sealed class VeldridFullscreenPass : IDisposable
         Multiply,
         /// <summary>Inverse-destination-colour screen blend, used by scene materials.</summary>
         Screen,
-        AlphaPreserveDestinationAlpha
+        AlphaPreserveDestinationAlpha,
+        /// <summary>GL overlay blending uses SrcAlpha/InvSrcAlpha on all four channels.</summary>
+        OverlayAlpha
     }
 
     private readonly GraphicsDevice _device;
+    private readonly bool _remapClipZ;
     private readonly VertexLayoutDescription? _vertexLayout;
     private readonly VeldridGlslAdapter.Program _program;
     private readonly Shader[] _shaders;
@@ -56,7 +59,7 @@ public sealed class VeldridFullscreenPass : IDisposable
     private readonly TextureView?[] _textures;
     private readonly Sampler?[] _samplers;
     private readonly Dictionary<(OutputDescription Output, BlendMode Blend, bool DepthTest, bool DepthWrite,
-        FaceCullMode Cull, PolygonFillMode Fill, bool WriteAuxiliaryAttachments, ColorWriteMask Mask), Pipeline> _pipelines = new();
+        FaceCullMode Cull, PolygonFillMode Fill, bool WriteAuxiliaryAttachments, ColorWriteMask Mask, PrimitiveTopology Topology), Pipeline> _pipelines = new();
     private readonly List<DeviceBuffer> _uniformBuffers = new();
     private readonly List<ResourceSet> _frameSets = new();
     private int _uniformBuffersUsed;
@@ -72,6 +75,7 @@ public sealed class VeldridFullscreenPass : IDisposable
     {
         _device = device ?? throw new ArgumentNullException(nameof(device));
         _vertexLayout = vertexLayout;
+        _remapClipZ = remapClipZ;
         Name = fragmentShader;
         string vertexSource = MineImatorSimplyRemade.core.mdl.Shader.LoadShaderSource(vertexShader);
         string fragmentSource = MineImatorSimplyRemade.core.mdl.Shader.LoadShaderSource(fragmentShader);
@@ -278,7 +282,7 @@ public sealed class VeldridFullscreenPass : IDisposable
         DeviceBuffer? vertexBuffer = null, uint vertexCount = 3, bool depthTest = false, bool depthWrite = false,
         FaceCullMode cull = FaceCullMode.None, PolygonFillMode fill = PolygonFillMode.Solid,
         bool writeAuxiliaryAttachments = true, bool issueDraw = true, ColorWriteMask colorMask = ColorWriteMask.All,
-        Viewport? region = null)
+        Viewport? region = null, PrimitiveTopology topology = PrimitiveTopology.TriangleList, uint vertexStart = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if ((_vertexLayout != null) != (vertexBuffer != null))
@@ -317,10 +321,10 @@ public sealed class VeldridFullscreenPass : IDisposable
         commands.SetViewport(0, viewport);
         commands.SetScissorRect(0, (uint)viewport.X, (uint)viewport.Y, (uint)viewport.Width, (uint)viewport.Height);
         commands.SetPipeline(GetPipeline(target.OutputDescription, blend, depthTest, depthWrite, cull, fill,
-            writeAuxiliaryAttachments, colorMask));
+            writeAuxiliaryAttachments, colorMask, topology));
         if (vertexBuffer != null) commands.SetVertexBuffer(0, vertexBuffer);
         commands.SetGraphicsResourceSet(0, set);
-        if (issueDraw) commands.Draw(vertexCount, 1, 0, 0);
+        if (issueDraw) commands.Draw(vertexCount, 1, vertexStart, 0);
     }
 
     private DeviceBuffer RentUniformBuffer()
@@ -332,14 +336,16 @@ public sealed class VeldridFullscreenPass : IDisposable
     }
 
     private Pipeline GetPipeline(OutputDescription output, BlendMode blend, bool depthTest, bool depthWrite,
-        FaceCullMode cull, PolygonFillMode fill, bool writeAuxiliaryAttachments, ColorWriteMask colorMask)
+        FaceCullMode cull, PolygonFillMode fill, bool writeAuxiliaryAttachments, ColorWriteMask colorMask, PrimitiveTopology topology)
     {
-        var key = (output, blend, depthTest, depthWrite, cull, fill, writeAuxiliaryAttachments, colorMask);
+        var key = (output, blend, depthTest, depthWrite, cull, fill, writeAuxiliaryAttachments, colorMask, topology);
         if (_pipelines.TryGetValue(key, out var existing)) return existing;
         var attachment = blend switch
         {
             BlendMode.Alpha => new BlendAttachmentDescription(true, BlendFactor.SourceAlpha, BlendFactor.InverseSourceAlpha,
                 BlendFunction.Add, BlendFactor.One, BlendFactor.InverseSourceAlpha, BlendFunction.Add),
+            BlendMode.OverlayAlpha => new BlendAttachmentDescription(true, BlendFactor.SourceAlpha, BlendFactor.InverseSourceAlpha,
+                BlendFunction.Add, BlendFactor.SourceAlpha, BlendFactor.InverseSourceAlpha, BlendFunction.Add),
             BlendMode.AlphaPreserveDestinationAlpha => new BlendAttachmentDescription(true, BlendFactor.SourceAlpha,
                 BlendFactor.InverseSourceAlpha, BlendFunction.Add, BlendFactor.Zero, BlendFactor.One, BlendFunction.Add),
             BlendMode.Premultiplied => new BlendAttachmentDescription(true, BlendFactor.One, BlendFactor.InverseSourceAlpha,
@@ -371,8 +377,8 @@ public sealed class VeldridFullscreenPass : IDisposable
             DepthStencilState = new DepthStencilStateDescription(depthTest, depthWrite, ComparisonKind.Less),
             RasterizerState = new RasterizerStateDescription(cull, fill,
                 FlipClipY(_device) ? FrontFace.Clockwise : FrontFace.CounterClockwise,
-                depthClipEnabled: depthTest || depthWrite, scissorTestEnabled: true),
-            PrimitiveTopology = PrimitiveTopology.TriangleList,
+                depthClipEnabled: _remapClipZ || depthTest || depthWrite, scissorTestEnabled: true),
+            PrimitiveTopology = topology,
             ResourceLayouts = [_layout],
             ShaderSet = new ShaderSetDescription(_vertexLayout is { } layout ? [layout] : Array.Empty<VertexLayoutDescription>(), _shaders),
             Outputs = output

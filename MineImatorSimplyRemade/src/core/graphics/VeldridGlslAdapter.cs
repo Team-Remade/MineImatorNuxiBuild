@@ -145,7 +145,7 @@ internal static class VeldridGlslAdapter
     public static Program Adapt(string vertexSource, string fragmentSource, bool flipClipY, bool remapClipZ = false,
         bool disableShaderGraphs = false)
     {
-        string[]? extraDefines = disableShaderGraphs ? ["NX_VELDRID_NO_SHADER_GRAPH"] : null;
+        string[] extraDefines = disableShaderGraphs ? ["NX_VELDRID", "NX_VELDRID_NO_SHADER_GRAPH"] : ["NX_VELDRID"];
         var vertex = new StageInfo { Source = Prepare(vertexSource, extraDefines) };
         var fragment = new StageInfo { Source = Prepare(fragmentSource, extraDefines) };
         Collect(vertex);
