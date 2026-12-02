@@ -855,11 +855,16 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         SceneReadbacks++;
     }
 
-    private void ReleaseFrame()
+    private void ReleaseTransientResources()
     {
         for (int i = _frameResources.Count - 1; i >= 0; i--) _frameResources[i].Dispose();
         _frameResources.Clear();
         _textures.Clear();
+    }
+
+    private void ReleaseFrame()
+    {
+        ReleaseTransientResources();
         foreach (var mesh in _staticGeometry.Keys.Where(mesh => !_seenStaticGeometry.Contains(mesh)).ToArray())
         {
             _staticGeometry[mesh].Mesh.Dispose();
@@ -877,6 +882,10 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         CompleteSubmission();
         DisposeNativeScenePass();
         DisposeEditorOverlays();
+        _pickPass?.Dispose();
+        _focusPass?.Dispose();
+        _pickTile?.Dispose();
+        _pickStaging?.Dispose();
         _directionalCasters?.Dispose();
         _pointCasters?.Dispose();
         _directionalShadow?.Dispose();

@@ -1083,7 +1083,9 @@ internal static partial class Program
         if (args.Contains("--veldrid-post-graphics", StringComparer.Ordinal))
             tests = [("Veldrid post-process effects match their OpenGL references pixel for pixel", VeldridPostGraphics)];
         if (args.Contains("--veldrid-overlay-graphics", StringComparer.Ordinal))
-            tests = [("Veldrid editor overlays match the OpenGL reference", _ => RunVeldridGraphics(overlaysOnly: true))];
+            tests = [("Veldrid editor overlays match the OpenGL reference", _ => RunVeldridGraphics(VeldridChecks.Overlays))];
+        if (args.Contains("--veldrid-picking-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid selection, surface placement and camera focus match OpenGL", _ => RunVeldridGraphics(VeldridChecks.Picking))];
         if (args.Contains("--veldrid-presentation-graphics", StringComparer.Ordinal))
             tests = [("Veldrid texture ownership and native editor presentation", VeldridPresentationGraphics)];
         int miBenchmark = Array.IndexOf(args, "--mi-benchmark-project");

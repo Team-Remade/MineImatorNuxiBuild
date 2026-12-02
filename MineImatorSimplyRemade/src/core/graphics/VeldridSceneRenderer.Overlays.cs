@@ -147,25 +147,8 @@ public sealed partial class VeldridSceneRenderer
                 Commands.SetFramebuffer(_mask.Framebuffer);
                 Commands.ClearColorTarget(0, RgbaFloat.Clear);
             }
-            var geometry = scene.GetDrawGeometry(mesh);
             var pass = processor.GetPass("silhouette.frag", "pick.vert", MeshPositionUvLayout, remapClipZ: true);
-            scene.SetGeometryUniforms(pass, mesh, model);
-            pass.Set("uMVP", _viewProj * model);
-            pass.Set("uAlpha", mesh.Alpha);
-            pass.Set("uBlendColor", mesh.BlendColor);
-            pass.Set("uForceOpaque", mesh.PickOnly);
-            pass.Set("uAlphaClipEnabled", mesh.AlphaMode is MaterialAlphaMode.Clip or MaterialAlphaMode.Hashed);
-            pass.Set("uAlphaHashed", mesh.AlphaMode == MaterialAlphaMode.Hashed);
-            pass.Set("uAlphaClipThreshold", mesh.AlphaClipThreshold);
-            bool uv = mesh.TexCoords.Count == mesh.Vertices.Count;
-            bool useTexture = !mesh.PickOnly && uv && mesh.TextureId != 0;
-            bool useMask = !mesh.PickOnly && uv && mesh.AlphaMaskTextureId != 0 && mesh.AlphaMaskTextureId != mesh.TextureId;
-            pass.Set("uUseTexture", useTexture);
-            pass.Set("uUseAlphaMask", useMask);
-            pass.SetTexture("uTexture", scene.ImportTexture(useTexture ? mesh.TextureId : 0).TextureView,
-                blur ? scene._linearSampler : scene._pointSampler);
-            var alphaMask = scene.ImportTexture(useMask ? mesh.AlphaMaskTextureId : 0, out bool maskLinear);
-            pass.SetTexture("uAlphaMask", alphaMask.TextureView, maskLinear ? scene._linearSampler : scene._pointSampler);
+            var geometry = scene.PreparePickGeometry(pass, mesh, model, _viewProj, blur);
             pass.Draw(Commands, _mask.Framebuffer, vertexBuffer: geometry.VertexBuffer, issueDraw: false);
             geometry.Draw(Commands);
         }

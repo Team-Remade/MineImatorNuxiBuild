@@ -6,9 +6,11 @@ using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.mineImator;
+using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
+using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 using PanelViewport = MineImatorSimplyRemade.core.ui.Panels.Viewport;
 using Silk.NET.GLFW;
 using Veldrid;
@@ -70,6 +72,7 @@ internal static partial class Program
                 var viewport = new PanelViewport { Gl = gl, OverlaysEnabled = false };
                 viewport.InitFramebuffer(32, 32);
                 var obj = new SceneObject { PivotOffset = vec3.Zero };
+                obj.AssignObjectId();
                 obj.Visuals.Add(quad);
                 viewport.SceneObjects.Add(obj);
                 var camera = new MineImatorSimplyRemade.core.Camera { Pitch = 0, Yaw = 0, Distance = 1, FovY = MathF.PI / 2 };
@@ -87,9 +90,10 @@ internal static partial class Program
                 bool showLegacy = false, detached = false, injectInvalidId = false;
                 uint transient = 0;
                 ulong lastSceneImage = 0;
+                CameraSceneObject? activeCamera = null;
                 window.DrawFrame = () =>
                 {
-                    ulong image = viewport.RenderVeldridScene(scene, VeldridContext.PostProcessor!, camera, null, 32, 32,
+                    ulong image = viewport.RenderVeldridScene(scene, VeldridContext.PostProcessor!, camera, activeCamera, 32, 32,
                         Vector2.Zero, new Vector2(32), presenter);
                     lastSceneImage = image;
                     var vp = ImGui.GetMainViewport();
@@ -200,6 +204,38 @@ internal static partial class Program
                     detached = false;
                     for (int i = 0; i < 4; i++) window.Render();
                     Equal(1, platform.Viewports.Size, "Detached swapchain window was closed");
+                    Equal(0L, scene.PickTexelsRead, "Ordinary viewport frames do not run the picker");
+                    showLegacy = false;
+                    int importsBeforePick = presenter.LegacyImageReads;
+                    const System.Reflection.BindingFlags pickFlags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    typeof(PanelViewport).GetField("_pendingPickX", pickFlags)!.SetValue(viewport, 12.5f);
+                    typeof(PanelViewport).GetField("_pendingPickY", pickFlags)!.SetValue(viewport, 18.5f);
+                    window.Render();
+                    Check(SelectionManager.Instance.SelectedObjects.SequenceEqual([obj]) && scene.PickTexelsRead == 1,
+                        "A queued editor click selects through the native picker");
+                    Equal(VeldridImGuiRenderer.SceneImage, lastSceneImage, "Picking preserves the presenter's completed scene");
+                    Equal(0, scene.SceneReadbacks, "Picking never reads back the displayed image");
+                    Equal(0, scene.LegacyTextureImports, "Picking uses the material's device-owned texture");
+                    SelectionManager.Instance.ClearSelection();
+                    bool wasDirty = ProjectManager.Instance.IsDirty;
+                    try
+                    {
+                        activeCamera = new CameraSceneObject { Near = 0.1f, Far = 30f, Fov = 90f };
+                        activeCamera.AddEffect(CameraEffectType.DepthOfField);
+                        var lens = activeCamera.Effects[0];
+                        viewport.RequestDepthOfFieldFocus(activeCamera, lens, DepthOfFieldFocusTarget.Foreground);
+                        window.Render();
+                        Check(Math.Abs(lens.DepthOfField.Depth - 1f) < 0.0001f && scene.FocusDepthReads == 1,
+                            "Native focus samples the visible quad at one block");
+                        Pixel(ReadUi(), 8, 8, 255, 0, 255);
+                        Equal(0, scene.SceneReadbacks, "Focus does not stage the displayed frame");
+                        Equal(importsBeforePick, presenter.LegacyImageReads, "Picking and focus do not import a GL viewport image");
+                    }
+                    finally
+                    {
+                        activeCamera = null;
+                        ProjectManager.Instance.SetDirty(wasDirty);
+                    }
                     string thumb = fixture.NewPath(".png");
                     Check(viewport.SaveThumbnail(thumb, 8, 8), "On-demand thumbnail from native scene");
                     using (var stream = File.OpenRead(thumb))
@@ -209,7 +245,6 @@ internal static partial class Program
                     }
                     Equal(1, scene.SceneReadbacks, "Only the explicit thumbnail requested a readback");
                     var light = new MineImatorSimplyRemadeNuxi.core.objs.sceneObjects.LightSceneObject();
-                    showLegacy = false;
                     int importsBeforeOverlays = presenter.LegacyImageReads;
                     viewport.SceneObjects.Add(light);
                     viewport.OverlaysEnabled = true;

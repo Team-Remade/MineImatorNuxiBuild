@@ -39,8 +39,11 @@ OpenGL. With either Veldrid option, the main editor and detached ImGui panels pr
 through native swapchains. Ordinary scene frames stay on the GPU; decoded material
 textures are reused until they change. Turning on **Overlays** keeps the main
 viewport on the GPU: selection outlines, transform handles, light and bone guides,
-and particle/fluid bounds are drawn after camera effects. The startup splash,
-separate camera window, camera feeds, picking and exports still need OpenGL and GLFW.
+and particle/fluid bounds are drawn after camera effects. Clicking to select or place an
+object in the main viewport uses the same backend that drew the scene. The camera's
+depth-of-field focus tools read the rendered depth without copying the viewport image.
+The startup splash, separate camera window, camera feeds and exports still require OpenGL;
+the editor still uses GLFW for windowing and input.
 
 Open **Properties > Render Settings > NuxT Path Tracer** to adjust samples per
 pixel, maximum bounces, render scale, exposure, and the deterministic sampling

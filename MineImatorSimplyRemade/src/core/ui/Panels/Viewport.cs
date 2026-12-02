@@ -266,8 +266,7 @@ public partial class Viewport : UiPanel
     // ── Click position for deferred pick ──────────────────────────────────────
 
     /// <summary>
-    /// Screen-space mouse position captured on left-button release so that the
-    /// colour-pick read-back can happen inside the render loop (GL context active).
+    /// Screen-space mouse position captured on left-button release for the scene renderer.
     /// NaN means no pick is pending.
     /// </summary>
     private float _pendingPickX = float.NaN;
@@ -311,8 +310,7 @@ public partial class Viewport : UiPanel
     private CameraSceneObject? _focusCamera;
     private CameraEffect? _focusEffect;
     private DepthOfFieldFocusTarget _focusTarget;
-    private Vector2? _focusPoint;
-    private Viewport? _focusSource;
+    private (Viewport Source, Vector2 Offset, Vector2 Size)? _focusPoint;
     public string DepthOfFieldFocusMessage { get; private set; } = "";
     private struct IndirectTargets
     {
@@ -374,6 +372,7 @@ public partial class Viewport : UiPanel
 
     /// <summary>Depth renderbuffer shared with the pick FBO.</summary>
     private uint _pickRbo;
+    private uint _pickWidth, _pickHeight;
 
     /// <summary>Flat-colour shader used in the pick pass (outputs uPickColor).</summary>
     private Shader? _pickShader;
@@ -505,12 +504,7 @@ public partial class Viewport : UiPanel
     private int _previewPointShadowCacheSignature;
     private bool _hasPreviewPointShadowCache;
 
-    // Preview pick / silhouette FBOs. Mirrors the main viewport's resources so
-    // the camera preview can run its own GPU colour-ID pick and Sobel outline
-    // pass without disturbing the main viewport's framebuffers.
-    private uint _previewPickFbo;
-    private uint _previewPickColorTex;
-    private uint _previewPickRbo;
+    // The preview has its own Sobel outline targets.
     private uint _previewSilhouetteFbo;
     private uint _previewSilhouetteTex;
 
@@ -521,12 +515,8 @@ public partial class Viewport : UiPanel
     private uint _cameraFeedCopyFbo;
     private const uint CameraFeedSize = 512;
 
-    // Screen-space mouse position captured on left-button release inside the
-    // preview viewport so the colour-pick read-back can happen inside the
-    // preview render (GL context active). NaN means no pick is pending.
-    private float _pendingPreviewPickX = float.NaN;
-    private float _pendingPreviewPickY = float.NaN;
-    private bool  _pendingPreviewPickCtrl;
+    // Keep the relative point until the next preview render, which may have a different size.
+    private (Vector2 Offset, Vector2 Size, bool Ctrl)? _pendingPreviewPick;
 
     public uint ColorTexture => _previewColorTex;
 
@@ -866,13 +856,6 @@ public partial class Viewport : UiPanel
 
         Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
         Gl.BindTexture(GLEnum.Texture2D, 0);
-
-        // ── Pick FBO ──────────────────────────────────────────────────────────
-        InitPickFramebuffer(width, height);
-
-        // ── Pick shader ───────────────────────────────────────────────────────
-        _pickShader = new Shader(Gl);
-        _pickShader.CompileShader("pick.vert", "pick.frag");
 
         // ── Silhouette mask FBO ───────────────────────────────────────────────
         InitSilhouetteFbo(width, height);
@@ -1552,11 +1535,11 @@ public partial class Viewport : UiPanel
 
     private unsafe void InitPickFramebuffer(uint width, uint height)
     {
-        Gl.GenFramebuffers(1, out _pickFbo);
+        if (_pickFbo != 0 && _pickWidth == width && _pickHeight == height) return;
+        if (_pickFbo == 0) Gl.GenFramebuffers(1, out _pickFbo);
         Gl.BindFramebuffer(GLEnum.Framebuffer, _pickFbo);
 
-        // RGBA colour texture — we read back individual pixels via GetTexImage.
-        Gl.GenTextures(1, out _pickColorTex);
+        if (_pickColorTex == 0) Gl.GenTextures(1, out _pickColorTex);
         Gl.BindTexture(GLEnum.Texture2D, _pickColorTex);
         Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, width, height, 0,
                       PixelFormat.Rgba, GLEnum.UnsignedByte, (void*)0);
@@ -1566,18 +1549,19 @@ public partial class Viewport : UiPanel
                                 GLEnum.Texture2D, _pickColorTex, 0);
 
         // Depth renderbuffer (no stencil needed for the pick pass).
-        Gl.GenRenderbuffers(1, out _pickRbo);
+        if (_pickRbo == 0) Gl.GenRenderbuffers(1, out _pickRbo);
         Gl.BindRenderbuffer(GLEnum.Renderbuffer, _pickRbo);
         Gl.RenderbufferStorage(GLEnum.Renderbuffer, GLEnum.DepthComponent24, width, height);
         Gl.FramebufferRenderbuffer(GLEnum.Framebuffer, GLEnum.DepthAttachment,
                                    GLEnum.Renderbuffer, _pickRbo);
 
         var status = Gl.CheckFramebufferStatus(GLEnum.Framebuffer);
-        if (status != GLEnum.FramebufferComplete)
-            Console.Error.WriteLine($"Pick framebuffer incomplete: {status}");
-
         Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
         Gl.BindTexture(GLEnum.Texture2D, 0);
+        if (status != GLEnum.FramebufferComplete)
+            throw new InvalidOperationException($"Pick framebuffer incomplete: {status}");
+        _pickWidth = width;
+        _pickHeight = height;
     }
 
     private unsafe void InitSilhouetteFbo(uint width, uint height)
@@ -2031,14 +2015,6 @@ public partial class Viewport : UiPanel
         Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.DepthComponent24, width, height, 0,
             PixelFormat.DepthComponent, GLEnum.UnsignedInt, null);
 
-        // Resize pick FBO attachments.
-        Gl.BindTexture(GLEnum.Texture2D, _pickColorTex);
-        Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, width, height, 0,
-                      PixelFormat.Rgba, GLEnum.UnsignedByte, (void*)0);
-
-        Gl.BindRenderbuffer(GLEnum.Renderbuffer, _pickRbo);
-        Gl.RenderbufferStorage(GLEnum.Renderbuffer, GLEnum.DepthComponent24, width, height);
-
         // Resize silhouette mask FBO attachment.
         Gl.BindTexture(GLEnum.Texture2D, _silhouetteTex);
         Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.R8, width, height, 0,
@@ -2138,6 +2114,12 @@ public partial class Viewport : UiPanel
 
         DisposeLensDirtResources();
         DisposeCustomFillShadowTargets();
+        _pickShader?.Dispose();
+        _pickShader = null;
+        DeleteFramebuffer(ref _pickFbo);
+        DeleteTexture(ref _pickColorTex);
+        if (_pickRbo != 0) Gl.DeleteRenderbuffer(_pickRbo);
+        _pickRbo = _pickWidth = _pickHeight = 0;
         ReleaseTransparentShadowTargets(preview: false);
         ReleaseTransparentShadowTargets(preview: true);
         _outlineShader?.Dispose();
@@ -2788,7 +2770,7 @@ public partial class Viewport : UiPanel
         {
             UiText.Disabled($"Experimental {VeldridContext.GraphicsDevice!.BackendType} scene | {(VeldridContext.Presenter == null ? "OpenGL bridge" : "native presentation")}");
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Veldrid presents the editor and draws selection outlines, transform handles, light and bone guides, and simulation bounds on the scene texture. Camera previews, picking and exports still use OpenGL.");
+                ImGui.SetTooltip("Veldrid draws the editor overlays and handles main-viewport selection and surface placement. Camera previews and exports still use OpenGL.");
         }
 
         var size = ImGui.GetContentRegionAvail();
@@ -2817,7 +2799,10 @@ public partial class Viewport : UiPanel
         if (!_buildMode)
             HandleGizmoModeShortcuts(_input, ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows));
         bool transformToolbarHovered = !_buildMode && RenderTransformToolbar(imageMin, imageSize);
-        HandleCameraInput(imageMin, imageSize, activeCamera, activeCamObj, transformToolbarHovered);
+        bool renderNuxT = _useNuxT && _viewportRenderMode == ViewportRenderMode.Rendered &&
+                          _renderedPassMode == RenderedPassMode.Combined;
+        var nativeScene = graphFallback || renderNuxT ? null : VeldridContext.SceneRenderer;
+        HandleCameraInput(imageMin, imageSize, activeCamera, activeCamObj, transformToolbarHovered, nativeScene);
 
         Mesh.DeltaTime = ImGui.GetIO().DeltaTime;
         bool timelinePlaying = Timeline.Instance?.IsPlaying ?? false;
@@ -2843,13 +2828,11 @@ public partial class Viewport : UiPanel
         bool renderedWithVeldrid = false;
         ulong displayTexture = _colorTex;
         _nativeThumbnailSource = null;
-        bool renderNuxT = _useNuxT && _viewportRenderMode == ViewportRenderMode.Rendered &&
-                          _renderedPassMode == RenderedPassMode.Combined;
-        if (!graphFallback && !renderNuxT && VeldridContext.SceneRenderer is { } sceneRenderer)
+        if (nativeScene != null)
         {
             try
             {
-                displayTexture = RenderVeldridScene(sceneRenderer, VeldridContext.PostProcessor!, activeCamera, activeCamObj,
+                displayTexture = RenderVeldridScene(nativeScene, VeldridContext.PostProcessor!, activeCamera, activeCamObj,
                     w, h, imageMin, imageSize, VeldridContext.Presenter);
                 renderedWithVeldrid = true;
             }
@@ -3179,7 +3162,7 @@ public partial class Viewport : UiPanel
 
             // ── Colour-pick pass (only when a click was queued this frame) ─────────
             if (!float.IsNaN(_pendingPickX))
-                ExecutePendingPick(imageMin, imageSize);
+                ExecutePendingPick(imageMin, imageSize, view, proj);
         }
 
         UsesOpenGlScene = !renderedWithVeldrid;
@@ -3836,6 +3819,7 @@ public partial class Viewport : UiPanel
             if (aoOnly)
                 renderer.ApplyAmbientOcclusion(processor, PropertiesPanel, camera.Near, camera.Far, true);
         }
+        ResolveDepthOfFieldFocus(_fbo, width, height, camera.Near, camera.Far, activeCamObj, renderer);
         var nativeEffects = BuildVeldridEffects(activeCamObj, camera, renderer, width, height,
             renderMode == SceneRenderMode.Rendered && combinedPass, combinedPass, out bool openGlTail);
         bool direct = presenter != null && !openGlTail;
@@ -3879,7 +3863,7 @@ public partial class Viewport : UiPanel
         Gl.Disable(GLEnum.DepthTest);
         Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
         if (!float.IsNaN(_pendingPickX))
-            ExecutePendingPick(imageMin, imageSize);
+            ExecutePendingPick(imageMin, imageSize, view, projection, renderer);
         return direct ? VeldridImGuiRenderer.SceneImage : _colorTex;
 
         void DrawEditorOverlays(VeldridFramebuffer final)
@@ -4948,53 +4932,26 @@ public partial class Viewport : UiPanel
         }
     }
 
-    // ── Colour-pick pass ──────────────────────────────────────────────────────
+    // ── Viewport picking ──────────────────────────────────────────────────────
 
-    /// <summary>
-    /// Renders every selectable scene object as a flat solid colour (its
-    /// <see cref="SceneObject.PickColor"/>) into the off-screen pick FBO,
-    /// reads back the pixel under the cursor, and resolves the clicked object.
-    ///
-    /// Called from <see cref="Render"/> when a pending pick has been queued
-    /// by <see cref="HandleCameraInput"/>.
-    ///
-    /// <paramref name="imageMin"/> and <paramref name="imageSize"/> are the
-    /// screen-space rectangle of the rendered image so we can map screen
-    /// coordinates to FBO pixel coordinates correctly.
-    /// </summary>
-    private void ExecutePendingPick(Vector2 imageMin, Vector2 imageSize)
+    // Scale before dividing: normalizing a one-pixel offset to float first can round it into the previous row.
+    private static ivec2 ViewportPixel(Vector2 offset, Vector2 size, uint width, uint height) => new(
+        Math.Clamp((int)((double)offset.X * width / size.X), 0, (int)width - 1),
+        (int)height - 1 - Math.Clamp((int)((double)offset.Y * height / size.Y), 0, (int)height - 1));
+    private void ExecutePendingPick(Vector2 imageMin, Vector2 imageSize, mat4 view, mat4 proj, VeldridSceneRenderer? renderer = null)
     {
-        using var uncached = SceneObject.SuspendRenderEvaluation();
-        using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.Picking);
-        var (pickCamera, pickCamObj) = GetActiveRenderCamera();
-        var preparedPickCamera = BuildPreparedCamera(pickCamera, pickCamObj);
-        float aspect = (_viewportHeight > 0) ? (float)_viewportWidth / _viewportHeight : 1f;
-        mat4 view = preparedPickCamera.GetViewMatrix();
-        mat4 proj = preparedPickCamera.GetProjectionMatrix(aspect);
-
-        ExecutePendingPickGeneric(
-            _pickFbo, _pickColorTex, _viewportWidth, _viewportHeight,
-            view, proj, SceneObjects, imageMin, imageSize,
-            _pendingPickX, _pendingPickY, _pendingPickCtrl);
-
-        // Consume the main-viewport pending pick regardless of outcome.
+        var point = new Vector2(_pendingPickX, _pendingPickY);
         _pendingPickX = float.NaN;
         _pendingPickY = float.NaN;
+        ExecuteViewportPick(_viewportWidth, _viewportHeight, view, proj, SceneObjects, imageMin, imageSize,
+            point, _pendingPickCtrl, renderer);
     }
 
     /// <summary>
-    /// Renders the pick pass into the supplied framebuffer, reads the pixel
-    /// under the cursor, decodes the pick ID and updates the global
-    /// <see cref="SelectionManager"/> accordingly.
-    ///
-    /// Shared by the main viewport and the preview viewport so both can select
-    /// objects with a left-click.  The caller is responsible for supplying the
-    /// correct view/projection matrices (matching whatever was used for the
-    /// visible scene render) and the full <see cref="SceneObject"/> list.
+    /// Hit testing is backend-specific; selection and placement decisions are shared.
+    /// The caller supplies the same prepared camera and image rectangle as the displayed scene.
     /// </summary>
-    private unsafe void ExecutePendingPickGeneric(
-        uint pickFbo,
-        uint pickColorTex,
+    internal void ExecuteViewportPick(
         uint w,
         uint h,
         mat4 view,
@@ -5002,69 +4959,44 @@ public partial class Viewport : UiPanel
         IEnumerable<SceneObject> sceneObjects,
         Vector2 imageMin,
         Vector2 imageSize,
-        float screenX,
-        float screenY,
+        Vector2 screenPoint,
         bool ctrlHeld,
+        VeldridSceneRenderer? renderer = null,
         Action<vec3>? placeAtSurface = null,
         Action<vec3, vec3>? placeOnSurface = null)
     {
         // Selection callbacks can edit raw public fields while handling a pick.
         using var uncached = SceneObject.SuspendRenderEvaluation();
-        ResetModifierEvaluation();
-        if (_pickShader == null) return;
-        if (pickFbo == 0 || pickColorTex == 0 || w == 0 || h == 0) return;
-
-        // ── Render pick pass ─────────────────────────────────────────────────
-        Gl.BindFramebuffer(GLEnum.Framebuffer, pickFbo);
-        Gl.Viewport(0, 0, w, h);
-        Gl.Enable(GLEnum.DepthTest);
-        Gl.DepthFunc(GLEnum.Less);
-        Gl.ClearColor(0f, 0f, 0f, 0f);
-        Gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
-
-        Gl.UseProgram(_pickShader.ShaderProgram);
-        vec3 previousCameraPosition = Mesh.GlobalCameraPosition;
-        bool surfacePlacement = placeAtSurface != null || placeOnSurface != null;
-        if (surfacePlacement)
-            Mesh.GlobalCameraPosition = (view.Inverse * new vec4(0f, 0f, 0f, 1f)).xyz;
-        RenderPickObjects(sceneObjects, view, proj, surfacesOnly: surfacePlacement);
-        Mesh.GlobalCameraPosition = previousCameraPosition;
-
-        // ── Read back the clicked pixel ───────────────────────────────────────
-        // Map screen-space click coords into pick texture pixel coords.
-        // imageMin / imageSize describe the sub-rect of the window where the
-        // 3D image is displayed.  We clamp to valid texture bounds.
-        float relX = (screenX - imageMin.X) / imageSize.X;
-        float relY = (screenY - imageMin.Y) / imageSize.Y;
-
-        // Guard: click outside the image rect → clear selection.
-        if (relX < 0f || relX > 1f || relY < 0f || relY > 1f)
+        using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.Picking);
+        if (w == 0 || h == 0 || imageSize.X <= 0f || imageSize.Y <= 0f) return;
+        var offset = screenPoint - imageMin;
+        if (!(offset.X >= 0f && offset.X <= imageSize.X && offset.Y >= 0f && offset.Y <= imageSize.Y))
         {
-            Gl.Disable(GLEnum.DepthTest);
-            Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
             if (!ctrlHeld) SelectionManager.Instance?.ClearSelection();
             return;
         }
 
-        int pixelX = (int)(relX * w);
-        int pixelY = (int)((1f - relY) * h); // flip Y: OpenGL origin is bottom-left
-
-        pixelX = Math.Clamp(pixelX, 0, (int)w - 1);
-        pixelY = Math.Clamp(pixelY, 0, (int)h - 1);
+        var pixel = ViewportPixel(offset, imageSize, w, h);
+        int pixelX = pixel.x, pixelY = pixel.y;
+        bool surfacePlacement = placeAtSurface != null || placeOnSurface != null;
+        bool neighbors = placeOnSurface != null;
+        ResetModifierEvaluation();
+        var cameraPosition = (view.Inverse * new vec4(0, 0, 0, 1)).xyz;
+        PickSamples samples = renderer?.ReadPick(w, h, pixelX, pixelY, proj * view, surfacePlacement, neighbors,
+            draw => VisitPickGeometry(sceneObjects, cameraPosition, surfacePlacement, draw))
+            ?? ReadGlPick(w, h, pixelX, pixelY, view, proj, sceneObjects, surfacePlacement, neighbors);
 
         if (surfacePlacement)
         {
-            float depth;
-            Gl.ReadPixels(pixelX, pixelY, 1, 1, GLEnum.DepthComponent, GLEnum.Float, &depth);
-
+            float depth = samples.Depth;
             mat4 inverse = (proj * view).Inverse;
             float x = (pixelX + 0.5f) / w * 2f - 1f;
             float y = (pixelY + 0.5f) / h * 2f - 1f;
             vec4 surfacePoint = inverse * new vec4(x, y, depth * 2f - 1f, 1f);
             bool hasSurface = depth < 1f && MathF.Abs(surfacePoint.w) > 1e-6f;
             vec3 position = hasSurface ? surfacePoint.xyz / surfacePoint.w : vec3.Zero;
-            vec3 normal = hasSurface
-                ? EstimatePickingSurfaceNormal(pixelX, pixelY, w, h, inverse, position)
+            vec3 normal = hasSurface && neighbors
+                ? EstimatePickingSurfaceNormal(pixelX, pixelY, w, h, inverse, position, samples)
                 : vec3.UnitY;
             vec4 near = inverse * new vec4(x, y, -1f, 1f);
             vec4 far = inverse * new vec4(x, y, 1f, 1f);
@@ -5086,9 +5018,6 @@ public partial class Viewport : UiPanel
                                 float.IsFinite(position.z);
             if (!float.IsFinite(normal.x) || !float.IsFinite(normal.y) || !float.IsFinite(normal.z))
                 normal = vec3.UnitY;
-            Gl.Disable(GLEnum.DepthTest);
-            Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
-            Gl.BindTexture(GLEnum.Texture2D, 0);
             if (validSurface)
             {
                 if (placeOnSurface != null)
@@ -5099,28 +5028,7 @@ public partial class Viewport : UiPanel
             return;
         }
 
-        // Read a single pixel from the pick texture.
-        byte[] pixel = new byte[4]; // RGBA
-        fixed (byte* p = pixel)
-        {
-            Gl.ReadPixels(pixelX, pixelY, 1, 1, GLEnum.Rgba, GLEnum.UnsignedByte, p);
-        }
-
-        Gl.Disable(GLEnum.DepthTest);
-        Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
-        Gl.BindTexture(GLEnum.Texture2D, 0);
-
-        byte r = pixel[0], g = pixel[1], b = pixel[2], a = pixel[3];
-
-        // Alpha near zero → empty space was clicked.
-        if (a < 5)
-        {
-            if (!ctrlHeld) SelectionManager.Instance?.ClearSelection();
-            return;
-        }
-
-        // Decode the pick ID from the RGB channels.
-        int pickId = r | (g << 8) | (b << 16);
+        int pickId = samples.Id;
         if (pickId == 0)
         {
             if (!ctrlHeld) SelectionManager.Instance?.ClearSelection();
@@ -5143,15 +5051,97 @@ public partial class Viewport : UiPanel
         }
     }
 
-    private unsafe vec3 EstimatePickingSurfaceNormal(int pixelX, int pixelY, uint width, uint height,
-        mat4 inverse, vec3 center)
+    private unsafe PickSamples ReadGlPick(uint width, uint height, int x, int y, mat4 view, mat4 proj,
+        IEnumerable<SceneObject> objects, bool surfacesOnly, bool neighbors)
     {
-        bool TryRead(int x, int y, out vec3 position)
+        int drawFbo = Gl.GetInteger(GLEnum.DrawFramebufferBinding), readFbo = Gl.GetInteger(GLEnum.ReadFramebufferBinding);
+        int rbo = Gl.GetInteger(GLEnum.RenderbufferBinding), program = Gl.GetInteger(GLEnum.CurrentProgram);
+        int vao = Gl.GetInteger(GLEnum.VertexArrayBinding);
+        int cullMode = Gl.GetInteger(GLEnum.CullFaceMode), depthFunc = Gl.GetInteger(GLEnum.DepthFunc);
+        int winding = Gl.GetInteger(GLEnum.FrontFace);
+        bool depthWrite = Gl.GetInteger(GLEnum.DepthWritemask) != 0, depthTest = Gl.IsEnabled(GLEnum.DepthTest);
+        bool cull = Gl.IsEnabled(GLEnum.CullFace), blend = Gl.IsEnabled(GLEnum.Blend), scissor = Gl.IsEnabled(GLEnum.ScissorTest);
+        int* viewport = stackalloc int[4];
+        Gl.GetInteger(GLEnum.Viewport, viewport);
+        int activeTexture = Gl.GetInteger(GLEnum.ActiveTexture);
+        Gl.ActiveTexture(GLEnum.Texture1);
+        int texture1 = Gl.GetInteger(GLEnum.TextureBinding2D);
+        Gl.ActiveTexture(GLEnum.Texture0);
+        var pack = new GlTextureBridge.TransferState(Gl, read: true);
+        try
+        {
+            InitPickFramebuffer(width, height);
+            if (_pickShader == null)
+            {
+                var shader = new Shader(Gl);
+                shader.CompileShader("pick.vert", "pick.frag");
+                _pickShader = shader;
+            }
+            Gl.BindFramebuffer(GLEnum.Framebuffer, _pickFbo);
+            Gl.Viewport(0, 0, width, height);
+            Gl.Enable(GLEnum.DepthTest);
+            Gl.DepthFunc(GLEnum.Less);
+            Gl.DepthMask(true);
+            Gl.Disable(GLEnum.Blend);
+            Gl.Disable(GLEnum.ScissorTest);
+            Gl.Disable(GLEnum.CullFace);
+            Gl.FrontFace(GLEnum.Ccw);
+            float* clear = stackalloc float[4] { 0, 0, 0, 0 };
+            Gl.ClearBuffer(GLEnum.Color, 0, clear);
+            float one = 1f;
+            Gl.ClearBuffer(GLEnum.Depth, 0, &one);
+            Gl.UseProgram(_pickShader.ShaderProgram);
+            RenderPickObjects(objects, view, proj, surfacesOnly: surfacesOnly);
+            if (!surfacesOnly)
+            {
+                byte* rgba = stackalloc byte[4];
+                Gl.ReadPixels(x, y, 1, 1, GLEnum.Rgba, GLEnum.UnsignedByte, rgba);
+                return new PickSamples(rgba[3] < 5 ? 0 : rgba[0] | (rgba[1] << 8) | (rgba[2] << 16), 1f);
+            }
+            int radius = neighbors ? 1 : 0;
+            int left = Math.Max(0, x - radius), bottom = Math.Max(0, y - radius);
+            int cols = Math.Min((int)width - 1, x + radius) - left + 1;
+            int rows = Math.Min((int)height - 1, y + radius) - bottom + 1;
+            float* depths = stackalloc float[9];
+            Gl.ReadPixels(left, bottom, (uint)cols, (uint)rows, GLEnum.DepthComponent, GLEnum.Float, depths);
+            float At(int dx, int dy)
+            {
+                int col = x - left + dx, row = y - bottom + dy;
+                return (uint)col < cols && (uint)row < rows ? depths[row * cols + col] : 1f;
+            }
+            return new PickSamples(0, At(0, 0), At(-1, 0), At(1, 0), At(0, -1), At(0, 1));
+        }
+        finally
+        {
+            Gl.BindFramebuffer(GLEnum.DrawFramebuffer, (uint)drawFbo);
+            Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)readFbo);
+            Gl.BindRenderbuffer(GLEnum.Renderbuffer, (uint)rbo);
+            Gl.Viewport(viewport[0], viewport[1], (uint)viewport[2], (uint)viewport[3]);
+            Gl.DepthMask(depthWrite);
+            Gl.DepthFunc((GLEnum)depthFunc);
+            if (!depthTest) Gl.Disable(GLEnum.DepthTest);
+            if (cull) Gl.Enable(GLEnum.CullFace); else Gl.Disable(GLEnum.CullFace);
+            Gl.CullFace((GLEnum)cullMode);
+            Gl.FrontFace((GLEnum)winding);
+            if (blend) Gl.Enable(GLEnum.Blend);
+            if (scissor) Gl.Enable(GLEnum.ScissorTest);
+            Gl.UseProgram((uint)program);
+            Gl.BindVertexArray((uint)vao);
+            Gl.ActiveTexture(GLEnum.Texture0);
+            pack.Dispose();
+            Gl.ActiveTexture(GLEnum.Texture1);
+            Gl.BindTexture(GLEnum.Texture2D, (uint)texture1);
+            Gl.ActiveTexture((GLEnum)activeTexture);
+        }
+    }
+
+    private static vec3 EstimatePickingSurfaceNormal(int pixelX, int pixelY, uint width, uint height,
+        mat4 inverse, vec3 center, PickSamples samples)
+    {
+        bool TryRead(int x, int y, float depth, out vec3 position)
         {
             position = vec3.Zero;
             if (x < 0 || y < 0 || x >= width || y >= height) return false;
-            float depth;
-            Gl.ReadPixels(x, y, 1, 1, GLEnum.DepthComponent, GLEnum.Float, &depth);
             if (!float.IsFinite(depth) || depth >= 1f) return false;
             float ndcX = (x + 0.5f) / width * 2f - 1f;
             float ndcY = (y + 0.5f) / height * 2f - 1f;
@@ -5161,10 +5151,10 @@ public partial class Viewport : UiPanel
             return float.IsFinite(position.x) && float.IsFinite(position.y) && float.IsFinite(position.z);
         }
 
-        bool hasLeft = TryRead(pixelX - 1, pixelY, out vec3 left);
-        bool hasRight = TryRead(pixelX + 1, pixelY, out vec3 right);
-        bool hasDown = TryRead(pixelX, pixelY - 1, out vec3 down);
-        bool hasUp = TryRead(pixelX, pixelY + 1, out vec3 up);
+        bool hasLeft = TryRead(pixelX - 1, pixelY, samples.Left, out vec3 left);
+        bool hasRight = TryRead(pixelX + 1, pixelY, samples.Right, out vec3 right);
+        bool hasDown = TryRead(pixelX, pixelY - 1, samples.Down, out vec3 down);
+        bool hasUp = TryRead(pixelX, pixelY + 1, samples.Up, out vec3 up);
         if ((!hasLeft && !hasRight) || (!hasDown && !hasUp)) return vec3.UnitY;
 
         vec3 horizontal = hasLeft && hasRight ? right - left : hasRight ? right - center : center - left;
@@ -5194,80 +5184,64 @@ public partial class Viewport : UiPanel
         bool surfacesOnly = false)
     {
         if (_pickShader == null) return;
-
-        foreach (var obj in objects)
+        mat4 viewProj = proj * view;
+        int mvpLoc = _pickShader.GetUniformLocation("uMVP"), colorLoc = _pickShader.GetUniformLocation("uPickColor");
+        VisitPickGeometry(objects, (view.Inverse * new vec4(0, 0, 0, 1)).xyz, surfacesOnly, (mesh, model, owner, _) =>
         {
-            if (surfacesOnly && ReferenceEquals(obj, (MainViewport ?? this)._placementExcludedRoot)) continue;
-            if (!obj.GetEffectiveVisibility()) continue;
-
-            var localBoneDict = boneDict;
-            if (localBoneDict == null)
-                localBoneDict = BuildBoneDictionary(obj);
-
-            bool hasBoneIndicator = obj is BoneSceneObject b && b.IndicatorMesh != null && ShouldShowBoneIndicator(b);
-            var geometryOwner = obj.GetCombinedGeometryOwner();
-            if (IsObjectVisible(obj) && (surfacesOnly || geometryOwner.IsSelectable) && (obj.Visuals.Count > 0 || hasBoneIndicator))
+            UploadFlatMVP(mvpLoc, viewProj * model);
+            if (colorLoc >= 0) Gl.Uniform3(colorLoc, owner.PickColor.x, owner.PickColor.y, owner.PickColor.z);
+            if (surfacesOnly)
             {
-                mat4 sourceModel = GetRenderableWorldMatrix(obj, Mesh.GlobalCameraPosition);
-                foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel, Mesh.GlobalCameraPosition))
+                if (mesh.DoubleSided) Gl.Disable(GLEnum.CullFace);
+                else
                 {
-                    mat4 mvp = proj * view * model;
+                    Gl.Enable(GLEnum.CullFace);
+                    Gl.CullFace(mesh.CullFrontFaces ? GLEnum.Front : GLEnum.Back);
+                }
+            }
+            mesh.ApplySkinningUniforms(_pickShader);
+            mesh.RenderPickPass(_pickShader, model);
+        }, boneDict);
+    }
 
-                    // Upload MVP.
-                    int mvpLoc = Gl.GetUniformLocation(_pickShader.ShaderProgram, "uMVP");
-                    if (mvpLoc >= 0)
-                    {
-                        float[] f =
-                        {
-                        mvp.m00, mvp.m01, mvp.m02, mvp.m03,
-                        mvp.m10, mvp.m11, mvp.m12, mvp.m13,
-                        mvp.m20, mvp.m21, mvp.m22, mvp.m23,
-                        mvp.m30, mvp.m31, mvp.m32, mvp.m33,
-                    };
-                        fixed (float* p = f)
-                            Gl.UniformMatrix4(mvpLoc, 1, false, p);
-                    }
+    private void VisitPickGeometry(IEnumerable<SceneObject> objects, vec3 cameraPosition, bool surfacesOnly,
+        DrawPickMesh draw, Dictionary<string, BoneSceneObject>? boneDict = null)
+    {
+        foreach (var root in objects)
+        {
+            var bones = boneDict;
+            Visit(root, root, ref bones);
+        }
 
-                    // Upload pick colour.
-                    int colorLoc = Gl.GetUniformLocation(_pickShader.ShaderProgram, "uPickColor");
-                    if (colorLoc >= 0)
-                        Gl.Uniform3(colorLoc, geometryOwner.PickColor.x, geometryOwner.PickColor.y, geometryOwner.PickColor.z);
-
-                    // Draw geometry meshes.
+        void Visit(SceneObject obj, SceneObject root, ref Dictionary<string, BoneSceneObject>? bones)
+        {
+            if (surfacesOnly && ReferenceEquals(obj, (MainViewport ?? this)._placementExcludedRoot)) return;
+            if (!obj.GetEffectiveVisibility()) return;
+            Mesh? indicator = !surfacesOnly && obj is BoneSceneObject bone && ShouldShowBoneIndicator(bone)
+                ? bone.IndicatorMesh : null;
+            var geometryOwner = obj.GetCombinedGeometryOwner();
+            if (IsObjectVisible(obj) && (surfacesOnly || geometryOwner.IsSelectable) && (obj.Visuals.Count > 0 || indicator != null))
+            {
+                mat4 sourceModel = GetRenderableWorldMatrix(obj, cameraPosition);
+                foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel, cameraPosition))
+                {
                     foreach (var mesh in obj.Visuals)
                     {
                         if (surfacesOnly && mesh.PickOnly) continue;
-                        if (mesh.IsSkinned && localBoneDict != null)
-                            UpdateBoneMatrices(mesh, sourceModel, localBoneDict);
-                        mesh.ApplySkinningUniforms(_pickShader);
-                        if (surfacesOnly)
+                        if (mesh.IsSkinned)
                         {
-                            if (mesh.DoubleSided) Gl.Disable(GLEnum.CullFace);
-                            else
-                            {
-                                Gl.Enable(GLEnum.CullFace);
-                                Gl.CullFace(mesh.CullFrontFaces ? GLEnum.Front : GLEnum.Back);
-                            }
+                            bones ??= BuildBoneDictionary(root);
+                            UpdateBoneMatrices(mesh, sourceModel, bones);
                         }
-                        mesh.RenderPickPass(_pickShader, model);
-                        if (surfacesOnly)
-                        {
-                            Gl.Enable(GLEnum.CullFace);
-                            Gl.CullFace(GLEnum.Back);
-                        }
+                        draw(mesh, model, geometryOwner, obj.BlurTexture);
                     }
 
                     // Draw the bone indicator octahedron as an additional pick target.
-                    if (!surfacesOnly && obj is BoneSceneObject bone && bone.IndicatorMesh != null && ShouldShowBoneIndicator(bone))
-                    {
-                        bone.IndicatorMesh.ApplySkinningUniforms(_pickShader);
-                        bone.IndicatorMesh.RenderPickPass(_pickShader);
-                    }
+                    if (indicator != null) draw(indicator, model, geometryOwner, obj.BlurTexture);
                 }
             }
 
-            // Recurse into children.
-            RenderPickObjects(obj.Children, view, proj, localBoneDict, surfacesOnly);
+            foreach (var child in obj.Children) Visit(child, root, ref bones);
         }
     }
 
@@ -6995,20 +6969,11 @@ public partial class Viewport : UiPanel
         // shadow light-space matrix independently from the main viewport.
         _sceneUBO ??= new SceneUniformBuffer(Gl);
 
-        // ── Pick + silhouette FBOs ──────────────────────────────────────────
-        // The preview viewport needs its own GPU picking resources so it can
-        // resolve a left-click on the preview image to a scene object.
-        EnsurePreviewPickFbo(width, height);
         EnsurePreviewSilhouetteFbo(width, height);
 
         // Shaders are shared conceptually with the main viewport; compile them
         // here too so the preview can run its own passes without depending on
         // the main viewport having initialised first.
-        if (_pickShader == null)
-        {
-            _pickShader = new Shader(Gl);
-            _pickShader.CompileShader("pick.vert", "pick.frag");
-        }
         if (_silhouetteShader == null)
         {
             _silhouetteShader = new Shader(Gl);
@@ -7082,36 +7047,6 @@ public partial class Viewport : UiPanel
             Gizmo = MainViewport.Gizmo;
     }
 
-    private unsafe void EnsurePreviewPickFbo(uint width, uint height)
-    {
-        if (Gl == null || _previewPickFbo != 0) return;
-
-        Gl.GenFramebuffers(1, out _previewPickFbo);
-        Gl.BindFramebuffer(GLEnum.Framebuffer, _previewPickFbo);
-
-        Gl.GenTextures(1, out _previewPickColorTex);
-        Gl.BindTexture(GLEnum.Texture2D, _previewPickColorTex);
-        Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, width, height, 0,
-                      PixelFormat.Rgba, GLEnum.UnsignedByte, (void*)0);
-        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Nearest);
-        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)TextureMagFilter.Nearest);
-        Gl.FramebufferTexture2D(GLEnum.Framebuffer, GLEnum.ColorAttachment0,
-                                GLEnum.Texture2D, _previewPickColorTex, 0);
-
-        Gl.GenRenderbuffers(1, out _previewPickRbo);
-        Gl.BindRenderbuffer(GLEnum.Renderbuffer, _previewPickRbo);
-        Gl.RenderbufferStorage(GLEnum.Renderbuffer, GLEnum.DepthComponent24, width, height);
-        Gl.FramebufferRenderbuffer(GLEnum.Framebuffer, GLEnum.DepthAttachment,
-                                   GLEnum.Renderbuffer, _previewPickRbo);
-
-        var status = Gl.CheckFramebufferStatus(GLEnum.Framebuffer);
-        if (status != GLEnum.FramebufferComplete)
-            Console.Error.WriteLine($"Preview pick framebuffer incomplete: {status}");
-
-        Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
-        Gl.BindTexture(GLEnum.Texture2D, 0);
-    }
-
     private unsafe void EnsurePreviewSilhouetteFbo(uint width, uint height)
     {
         if (Gl == null || _previewSilhouetteFbo != 0) return;
@@ -7151,21 +7086,7 @@ public partial class Viewport : UiPanel
         Gl.BindTexture(GLEnum.Texture2D, 0);
         Gl.BindRenderbuffer(GLEnum.Renderbuffer, 0);
 
-        // Lazily create the pick / silhouette FBOs the first time we have a
-        // valid size, then resize the attachments.
-        EnsurePreviewPickFbo(w, h);
         EnsurePreviewSilhouetteFbo(w, h);
-
-        if (_previewPickColorTex != 0)
-        {
-            Gl.BindTexture(GLEnum.Texture2D, _previewPickColorTex);
-            Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, w, h, 0,
-                          PixelFormat.Rgba, GLEnum.UnsignedByte, (void*)0);
-            Gl.BindRenderbuffer(GLEnum.Renderbuffer, _previewPickRbo);
-            Gl.RenderbufferStorage(GLEnum.Renderbuffer, GLEnum.DepthComponent24, w, h);
-            Gl.BindTexture(GLEnum.Texture2D, 0);
-            Gl.BindRenderbuffer(GLEnum.Renderbuffer, 0);
-        }
 
         if (_previewSilhouetteTex != 0)
         {
@@ -7349,7 +7270,6 @@ public partial class Viewport : UiPanel
         _focusEffect = effect;
         _focusTarget = target;
         _focusPoint = null;
-        _focusSource = null;
         DepthOfFieldFocusMessage = target == DepthOfFieldFocusTarget.PickPoint
             ? Localization.T("text.panel.viewport.click_in_a_viewport_showing_this_camera_escape_to_cancel")
             : Localization.T("text.panel.viewport.waiting_for_this_camera_to_render_foreground_background_selects_the_nearest");
@@ -7362,13 +7282,12 @@ public partial class Viewport : UiPanel
     {
         _focusCamera = null;
         _focusEffect = null;
-        _focusSource = null;
         _focusPoint = null;
         DepthOfFieldFocusMessage = "";
     }
 
     private bool HandleObjectPlacementInput(Camera camera, CameraSceneObject? sceneObject, bool hovered,
-        Vector2 imageMin, Vector2 imageSize, bool preview)
+        Vector2 imageMin, Vector2 imageSize, bool preview, VeldridSceneRenderer? renderer = null)
     {
         var owner = MainViewport ?? this;
         // Consume the release in every viewport too, so it cannot become a selection click.
@@ -7402,21 +7321,12 @@ public partial class Viewport : UiPanel
             uint width = preview ? _previewWidth : _viewportWidth;
             uint height = preview ? _previewHeight : _viewportHeight;
             if (width == 0 || height == 0) return true;
-            ExecutePendingPickGeneric(
-                preview ? _previewPickFbo : _pickFbo,
-                preview ? _previewPickColorTex : _pickColorTex, width, height,
+            ExecuteViewportPick(width, height,
                 prepared.GetViewMatrix(), prepared.GetProjectionMatrix((float)width / height),
-                owner.SceneObjects, imageMin, imageSize, ImGui.GetMousePos().X, ImGui.GetMousePos().Y, false,
-                placeOnSurface: (position, normal) =>
-                {
-                    var place = owner._placeObject;
-                    var placeOnSurface = owner._placeObjectOnSurface;
-                    owner.CancelObjectPlacement();
-                    if (placeOnSurface != null)
-                        placeOnSurface(position, normal);
-                    else
-                        place?.Invoke(position);
-                });
+                owner.SceneObjects, imageMin, imageSize, ImGui.GetMousePos(), false, renderer,
+                owner._placeObject is { } place ? position => { owner.CancelObjectPlacement(); place(position); } : null,
+                owner._placeObjectOnSurface is { } placeOnSurface ? (position, normal) =>
+                    { owner.CancelObjectPlacement(); placeOnSurface(position, normal); } : null);
         }
         return true;
     }
@@ -7439,63 +7349,68 @@ public partial class Viewport : UiPanel
             return false;
         ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
-        {
-            owner._focusPoint = point / imageSize;
-            owner._focusSource = this;
-        }
+            owner._focusPoint = (this, point, imageSize);
         return true;
     }
 
-    private unsafe void ResolveDepthOfFieldFocus(uint framebuffer, uint width, uint height, float near, float far,
-        CameraSceneObject? camera)
+    private void ResolveDepthOfFieldFocus(uint framebuffer, uint width, uint height, float near, float far,
+        CameraSceneObject? camera, VeldridSceneRenderer? renderer = null)
     {
         using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.DepthOfField);
         var owner = MainViewport ?? this;
         var effect = owner._focusEffect;
-        if (Gl == null || effect == null || camera == null || !ReferenceEquals(owner._focusCamera, camera))
+        if (effect == null || camera == null || !ReferenceEquals(owner._focusCamera, camera) || (renderer == null && Gl == null))
             return;
         if (!camera.Effects.Contains(effect))
         {
             owner.CancelDepthOfFieldFocus();
             return;
         }
-        if (owner._focusTarget == DepthOfFieldFocusTarget.PickPoint &&
-            (!owner._focusPoint.HasValue || !ReferenceEquals(owner._focusSource, this)))
-            return;
-
-        Gl.BindFramebuffer(GLEnum.ReadFramebuffer, framebuffer);
-        float depth;
+        ivec2 point = default;
         if (owner._focusTarget == DepthOfFieldFocusTarget.PickPoint)
         {
-            Vector2 point = owner._focusPoint!.Value;
-            int x = Math.Clamp((int)(point.X * width), 0, (int)width - 1);
-            int y = Math.Clamp((int)((1f - point.Y) * height), 0, (int)height - 1);
-            Gl.ReadPixels(x, y, 1, 1, GLEnum.DepthComponent, GLEnum.Float, &depth);
+            if (owner._focusPoint is not { } click || !ReferenceEquals(click.Source, this)) return;
+            point = ViewportPixel(click.Offset, click.Size, width, height);
         }
-        else
+        float depth = renderer != null ? renderer.ReadFocusDepth(owner._focusTarget, point) :
+            ReadGlFocusDepth(framebuffer, width, height, owner._focusTarget, point);
+        if (owner._focusTarget != DepthOfFieldFocusTarget.PickPoint && (depth < 0f || depth >= 1f))
         {
-            // One readback per button press, never a per-frame autofocus stall.
-            float[] depths = new float[checked((int)(width * height))];
-            fixed (float* pixels = depths)
-                Gl.ReadPixels(0, 0, width, height, GLEnum.DepthComponent, GLEnum.Float, pixels);
-            bool foreground = owner._focusTarget == DepthOfFieldFocusTarget.Foreground;
-            depth = foreground ? 1f : -1f;
-            foreach (float sample in depths)
-                if (sample >= 0f && sample < 1f)
-                    depth = foreground ? MathF.Min(depth, sample) : MathF.Max(depth, sample);
-            if (depth < 0f || depth >= 1f)
-            {
-                owner.CancelDepthOfFieldFocus();
-                owner.DepthOfFieldFocusMessage = Localization.T("text.panel.viewport.no_visible_surface_found_view_this_camera_s_scene_and_try_again");
-                return;
-            }
+            owner.CancelDepthOfFieldFocus();
+            owner.DepthOfFieldFocusMessage = Localization.T("text.panel.viewport.no_visible_surface_found_view_this_camera_s_scene_and_try_again");
+            return;
         }
-
         effect.DepthOfField.Depth = DepthOfFieldSettings.LinearizeDepth(depth, near, far);
         int index = camera.Effects.IndexOf(effect);
         Timeline.Instance?.RecordAutoKeyframe(camera, $"camera.effect.{index}.depth_of_field.depth");
         ProjectManager.Instance.SetDirty(true);
         owner.CancelDepthOfFieldFocus();
+    }
+
+    private unsafe float ReadGlFocusDepth(uint framebuffer, uint width, uint height, DepthOfFieldFocusTarget target, ivec2 point)
+    {
+        int previous = Gl.GetInteger(GLEnum.ReadFramebufferBinding);
+        using var pack = new GlTextureBridge.TransferState(Gl, read: true);
+        Gl.BindFramebuffer(GLEnum.ReadFramebuffer, framebuffer);
+        try
+        {
+            if (target == DepthOfFieldFocusTarget.PickPoint)
+            {
+                float depth;
+                Gl.ReadPixels(point.x, point.y, 1, 1, GLEnum.DepthComponent, GLEnum.Float, &depth);
+                return depth;
+            }
+            float[] depths = new float[checked((int)(width * height))];
+            fixed (float* pixels = depths)
+                Gl.ReadPixels(0, 0, width, height, GLEnum.DepthComponent, GLEnum.Float, pixels);
+            bool foreground = target == DepthOfFieldFocusTarget.Foreground;
+            float result = foreground ? 1f : -1f;
+            foreach (float sample in depths)
+                if (sample >= 0f && sample < 1f)
+                    result = foreground ? MathF.Min(result, sample) : MathF.Max(result, sample);
+            return result;
+        }
+        finally { Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)previous); }
     }
 
     private void ApplyDepthOfFieldPass(uint sceneFbo, uint sceneTexture, uint depthTexture,
@@ -8656,7 +8571,8 @@ public partial class Viewport : UiPanel
 
         // Live camera textures must include their camera's post effects even
         // when the preview viewport itself is in a shaded/unrendered mode.
-        if (!applyCameraEffects && !highQuality)
+        bool interactivePreview = !applyCameraEffects && !highQuality && !applyWatermark;
+        if (interactivePreview)
             ResolveDepthOfFieldFocus(_previewFbo, w, h, renderCamera.Near, renderCamera.Far, sceneObj);
         if ((renderMode == SceneRenderMode.Rendered || applyCameraEffects) &&
             effectivePassMode == RenderedPassMode.Combined)
@@ -8714,17 +8630,10 @@ public partial class Viewport : UiPanel
         }
 
         // ── Pending pick (left-click) → GPU colour-ID pass ───────────────────
-        if (!float.IsNaN(_pendingPreviewPickX))
+        if (interactivePreview && _pendingPreviewPick is { } point)
         {
-            using var pickingScope = FrameProfiler.Shared.Measure(ProfileStage.Picking);
-            ExecutePendingPickGeneric(
-                _previewPickFbo, _previewPickColorTex, w, h,
-                view, proj, MainViewport.SceneObjects,
-                Vector2.Zero, new Vector2(w, h), // pick FBO is unscaled; coords already in FBO space
-                _pendingPreviewPickX, _pendingPreviewPickY, _pendingPreviewPickCtrl);
-
-            _pendingPreviewPickX = float.NaN;
-            _pendingPreviewPickY = float.NaN;
+            _pendingPreviewPick = null;
+            ExecuteViewportPick(w, h, view, proj, MainViewport.SceneObjects, Vector2.Zero, point.Size, point.Offset, point.Ctrl);
         }
 
         Gl.Disable(GLEnum.CullFace);
@@ -8748,8 +8657,7 @@ public partial class Viewport : UiPanel
             HandleDepthOfFieldFocusInput(sceneObj, hovered, imageMin, imageSize))
         {
             _previewInput.ClearPendingPick();
-            _pendingPreviewPickX = float.NaN;
-            _pendingPreviewPickY = float.NaN;
+            _pendingPreviewPick = null;
             return;
         }
         // Allow input to continue while free-fly is active even if the ImGui
@@ -8823,22 +8731,10 @@ public partial class Viewport : UiPanel
         if (previousCameraPose != (cam.Target, cam.Yaw, cam.Pitch, cam.Roll, cam.Distance))
             sceneObj?.SyncTransformFromCamera();
 
-        // If the input handler queued a left-click pick, convert it from
-        // screen-space into the preview FBO's pixel space and store it so the
-        // next RenderScenePublic call can run the GPU colour-ID pick pass.
-        // Y is intentionally NOT flipped here — ExecutePendingPickGeneric
-        // handles the OpenGL bottom-left → ImGui top-left conversion itself.
         if (_previewInput.HasPendingPick)
         {
             var (pickX, pickY) = _previewInput.PendingPickPosition;
-            float relX = (pickX - imageMin.X) / imageSize.X;
-            float relY = (pickY - imageMin.Y) / imageSize.Y;
-            int pixelX = (int)(relX * _previewWidth);
-            int pixelY = (int)(relY * _previewHeight);
-
-            _pendingPreviewPickX     = pixelX;
-            _pendingPreviewPickY     = pixelY;
-            _pendingPreviewPickCtrl  = _previewInput.PendingPickCtrl;
+            _pendingPreviewPick = (new Vector2(pickX, pickY) - imageMin, imageSize, _previewInput.PendingPickCtrl);
             _previewInput.ClearPendingPick();
         }
     }
@@ -9062,7 +8958,7 @@ public partial class Viewport : UiPanel
     }
 
     private unsafe void HandleCameraInput(Vector2 imageMin, Vector2 imageSize, Camera camera, CameraSceneObject? sceneObj,
-        bool transformToolbarHovered)
+        bool transformToolbarHovered, VeldridSceneRenderer? renderer)
     {
         var io = ImGui.GetIO();
         bool keyboardBlocked = io.WantTextInput || io.AppFocusLost || Keybinds.IsCapturing;
@@ -9095,7 +8991,7 @@ public partial class Viewport : UiPanel
             return;
         }
 
-        if (HandleObjectPlacementInput(camera, sceneObj, ImGui.IsWindowHovered(), imageMin, imageSize, false) ||
+        if (HandleObjectPlacementInput(camera, sceneObj, ImGui.IsWindowHovered(), imageMin, imageSize, false, renderer) ||
             HandleDepthOfFieldFocusInput(sceneObj, ImGui.IsWindowHovered(), imageMin, imageSize))
         {
             _input.ClearPendingPick();

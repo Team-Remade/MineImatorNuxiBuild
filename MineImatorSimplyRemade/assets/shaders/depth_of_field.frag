@@ -84,8 +84,13 @@ void main()
         float sampleBlur = blurAmount(sampleDepth);
         bool inFront = sampleDepth < centerDepth - max(0.001, centerDepth * 0.001);
         float aperture = inFront ? sampleBlur : centerBlur;
-        float coverage = 1.0 - smoothstep(aperture, aperture + 1.0 / maxRadius, radius);
-        if (coverage <= 0.0 || aperture <= 0.0)
+        if (aperture <= 0.0)
+            continue;
+        // A subpixel aperture must shrink to zero, not keep a whole pixel of feather
+        // because the sampled focus plane rounded differently from the saved distance.
+        float feather = min(aperture, 1.0 / maxRadius);
+        float coverage = 1.0 - smoothstep(aperture, aperture + feather, radius);
+        if (coverage <= 0.0)
             continue;
 
         vec4 color = sampleColor(sampleUv, sampleBlur);

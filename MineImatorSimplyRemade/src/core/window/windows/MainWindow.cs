@@ -639,7 +639,8 @@ public class MainWindow : Window
         string sceneBackend = sceneDevice == null ? "OpenGL" : $"{sceneDevice.BackendType} ({sceneDevice.DeviceName})";
         string transfers = VeldridContext.Presenter is { } ui
             ? $"Native UI window presents: {ui.PresentedWindows}; legacy UI image imports: {ui.LegacyImageReads}; " +
-              $"scene readbacks: {VeldridContext.SceneRenderer?.SceneReadbacks}; legacy material imports: {VeldridContext.SceneRenderer?.LegacyTextureImports}\n"
+              $"scene readbacks: {VeldridContext.SceneRenderer?.SceneReadbacks}; pick texels: {VeldridContext.SceneRenderer?.PickTexelsRead}; " +
+              $"focus depth reads: {VeldridContext.SceneRenderer?.FocusDepthReads}; legacy material imports: {VeldridContext.SceneRenderer?.LegacyTextureImports}\n"
             : "";
         return $"Scene backend: {(_mainViewport?.UsesOpenGlScene == true ? "OpenGL" : sceneBackend)}\nUI: {(VeldridContext.Presenter == null ? "OpenGL" : sceneDevice!.BackendType.ToString())}; camera previews / exports: OpenGL\nGPU (OpenGL): {gpu}\nOpenGL: {glVersion}\nWindow framebuffer: {WindowWidth}x{WindowHeight}\n" +
                transfers +

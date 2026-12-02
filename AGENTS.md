@@ -160,6 +160,7 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-glsl
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-post-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-overlay-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-picking-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-presentation-graphics
 ```
 
@@ -282,11 +283,15 @@ Coverage and prerequisites:
   masks, pick-only proxies, skinning, resize, gizmo hover/drag, billboards, all three
   light guides, bones and particle/fluid bounds. Line comparisons allow one pixel of
   rasterizer-dependent displacement and check coverage in both directions.
+- `--veldrid-picking-graphics`: compares native hits, placement positions/normals and
+  depth-of-field focus distances with OpenGL on each supported scene backend. Covers
+  alpha masks and hashing, helpers and bones, skinned geometry, combined Array copies,
+  viewport edges, ground, point focus and nearest/farthest visible depth.
 - `--veldrid-presentation-graphics`: desktop GLFW/OpenGL plus D3D11 or Vulkan. Presents
   real main and detached swapchains and checks the same UI draw data on a readable
   target (swapchain images are not portably readable). Covers clipped images, font
   pixels, native scene orientation, same-handle asset reload/resize, dynamic GL images,
-  explicit thumbnail capture (including selection edges), native selection/light
+  explicit thumbnail capture (including selection edges), queued editor clicks, native selection/light
   presentation without a scene readback or GL UI import, and runtime recovery. A deliberate bad
   native image ID logs a presentation failure before the OpenGL recovery assertion.
 - `--block-rotation-graphics`: OpenGL 3.3; button mounting/facing (including legacy
@@ -919,6 +924,15 @@ What the Veldrid viewport covers:
   (two triangles per segment) so they do not depend on device line widths.
   OpenGL and Veldrid consume the same gizmo geometry, colours, visibility and
   selection/instance traversal. Hit testing and the subsequent 2D ImGui overlays stay shared.
+- Selection and click-to-place share the OpenGL hierarchy and hit resolution. On Veldrid,
+  a depth-tested 3x3 target uses the full viewport shifted to the cursor; hashed cutouts
+  keep their full-image coordinates. Read one `R32_Float` texel for an object ID or
+  position, or up to nine for a face normal. Focus picks instead sample the rendered
+  scene depth before camera effects: fetch the clicked pixel or reduce non-sky depths
+  to the nearest/farthest on the GPU. Only one float comes back per focus request.
+  The shared lens shader limits its feather to the aperture radius so depth rounding
+  cannot blur an in-focus edge when the focus range is zero.
+  Camera previews and OpenGL fallback frames allocate their GL pick framebuffer on demand.
 - Camera effects (`VeldridCameraEffects`, assembled by `Viewport.BuildVeldridEffects` in the
   OpenGL order): transparent-background alpha resolve, colour management, colour correction
   with the camera material, vignette, chromatic aberration, distort, heat distort, FXAA, film
@@ -1000,7 +1014,7 @@ shaders in `VeldridFullscreenShaders` so the CPU compile check covers them.
 
 The next steps are moving camera feeds/previews and exports to
 native render destinations, then retiring compatibility texture aliases. Shader graphs,
-screen-space optics, fog volumes, NuxT, picking and the GLFW platform backend remain.
+screen-space optics, fog volumes, NuxT and the GLFW platform backend remain.
 Native presentation is not a claim that the whole editor is GL-free or faster: GL-only
 images still incur transfers. Verify the active backend and transfer counts when testing.
 `VeldridPostProcessPipeline`, `VeldridShadowPass` and the other unused scaffolding in

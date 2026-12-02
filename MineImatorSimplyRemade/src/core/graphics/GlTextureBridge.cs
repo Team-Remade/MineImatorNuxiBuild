@@ -6,7 +6,7 @@ internal static class GlTextureBridge
 {
     internal static unsafe (byte[] Pixels, uint Width, uint Height, bool Linear) Read(GL gl, uint id)
     {
-        using var state = new TransferState(gl, id, true);
+        using var state = new TransferState(gl, true, id);
         gl.GetTexLevelParameter(GLEnum.Texture2D, 0, GLEnum.TextureWidth, out int width);
         gl.GetTexLevelParameter(GLEnum.Texture2D, 0, GLEnum.TextureHeight, out int height);
         if (width <= 0 || height <= 0) throw new InvalidOperationException("Bridge texture has no level-zero storage.");
@@ -18,7 +18,7 @@ internal static class GlTextureBridge
 
     internal static unsafe void Write(GL gl, uint id, uint width, uint height, byte[] pixels, GLEnum type)
     {
-        using var state = new TransferState(gl, id, false);
+        using var state = new TransferState(gl, false, id);
         gl.GetTexLevelParameter(GLEnum.Texture2D, 0, GLEnum.TextureWidth, out int actualWidth);
         gl.GetTexLevelParameter(GLEnum.Texture2D, 0, GLEnum.TextureHeight, out int actualHeight);
         if (width != actualWidth || height != actualHeight)
@@ -26,7 +26,7 @@ internal static class GlTextureBridge
         fixed (byte* data = pixels) gl.TexSubImage2D(GLEnum.Texture2D, 0, 0, 0, width, height, GLEnum.Rgba, type, data);
     }
 
-    private readonly struct TransferState : IDisposable
+    internal readonly struct TransferState : IDisposable
     {
         private readonly GL _gl;
         private readonly GLEnum _target;
@@ -36,9 +36,9 @@ internal static class GlTextureBridge
         private static readonly GLEnum[] Pack = [GLEnum.PackAlignment, GLEnum.PackRowLength, GLEnum.PackSkipPixels, GLEnum.PackSkipRows];
         private static readonly GLEnum[] Unpack = [GLEnum.UnpackAlignment, GLEnum.UnpackRowLength, GLEnum.UnpackSkipPixels, GLEnum.UnpackSkipRows];
 
-        internal TransferState(GL gl, uint id, bool read)
+        internal TransferState(GL gl, bool read, uint? id = null)
         {
-            if (!gl.IsTexture(id)) throw new ArgumentException($"No live OpenGL 2D texture for bridge ID {id}.", nameof(id));
+            if (id.HasValue && !gl.IsTexture(id.Value)) throw new ArgumentException($"No live OpenGL 2D texture for bridge ID {id}.", nameof(id));
             _gl = gl;
             _target = read ? GLEnum.PixelPackBuffer : GLEnum.PixelUnpackBuffer;
             _stores = read ? Pack : Unpack;
@@ -46,7 +46,7 @@ internal static class GlTextureBridge
             _buffer = gl.GetInteger(read ? GLEnum.PixelPackBufferBinding : GLEnum.PixelUnpackBufferBinding);
             _previous = new int[_stores.Length];
             for (int i = 0; i < _stores.Length; i++) _previous[i] = gl.GetInteger(_stores[i]);
-            gl.BindTexture(GLEnum.Texture2D, id);
+            if (id.HasValue) gl.BindTexture(GLEnum.Texture2D, id.Value);
             gl.BindBuffer(_target, 0);
             for (int i = 0; i < _stores.Length; i++) gl.PixelStore(_stores[i], i == 0 ? 1 : 0);
         }

@@ -14,14 +14,14 @@ internal static partial class Program
         "cinematic_bars.frag", "color_correction.frag", "color_management.frag", "depth_of_field.frag",
         "distort.frag", "edge.frag", "film_grain.frag", "fxaa.frag", "glow.frag", "heat_distort.frag",
         "indirect_denoise.frag", "indirect_lighting.frag", "lens_dirt.frag", "nuxt_composite.frag",
-        "outline.frag", "pixelate.frag", "vignette.frag", "watermark.frag"
+        "outline.frag", "pixelate.frag", "vignette.frag", "watermark.frag", "focus_depth.frag"
     ];
 
     /// <summary>Vertex/fragment pairs drawn without the shared fullscreen vertex shader.</summary>
     private static readonly (string Vertex, string Fragment)[] VeldridBackdropShaders =
     [
         ("sky.vert", "sky.frag"), ("background.vert", "background.frag"), ("billboard.vert", "billboard.frag"),
-        ("gizmo.vert", "gizmo.frag"), ("pick.vert", "silhouette.frag")
+        ("gizmo.vert", "gizmo.frag"), ("pick.vert", "silhouette.frag"), ("pick.vert", "pick.frag")
     ];
 
     private static readonly (string Vertex, string Fragment)[] VeldridSceneShaders =
@@ -172,9 +172,11 @@ internal static partial class Program
     }
 
     /// <summary>Runs every Veldrid pixel check on each backend the machine supports (D3D11 is Windows-only).</summary>
-    private static void VeldridPostGraphics(Fixture fixture) => RunVeldridGraphics(overlaysOnly: false);
+    private enum VeldridChecks { Full, Overlays, Picking }
 
-    private static void RunVeldridGraphics(bool overlaysOnly)
+    private static void VeldridPostGraphics(Fixture fixture) => RunVeldridGraphics(VeldridChecks.Full);
+
+    private static void RunVeldridGraphics(VeldridChecks checks)
     {
         int ran = 0;
         var sceneFailures = new List<string>();
@@ -191,9 +193,15 @@ internal static partial class Program
             Console.WriteLine($"  == {backend} ==");
             using var harness = new VeldridPostHarness(backend);
             using var renderer = new VeldridSceneRenderer(harness.Device, oracle.Gl);
-            sceneFailures.AddRange(VeldridOverlayParity(renderer, harness, oracle).Select(message => $"{backend}: {message}"));
+            if (checks != VeldridChecks.Overlays)
+            {
+                VeldridPickingParity(renderer, oracle);
+                VeldridFocusParity(renderer, harness, oracle);
+            }
+            if (checks != VeldridChecks.Picking)
+                sceneFailures.AddRange(VeldridOverlayParity(renderer, harness, oracle).Select(message => $"{backend}: {message}"));
             ran++;
-            if (overlaysOnly) continue;
+            if (checks != VeldridChecks.Full) continue;
             VeldridPixelate(harness);
             VeldridSceneOrientation(renderer, oracle);
             sceneFailures.AddRange(VeldridScenePassParity(renderer, harness, oracle).Select(message => $"{backend}: {message}"));
