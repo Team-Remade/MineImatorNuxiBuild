@@ -77,7 +77,7 @@ public sealed partial class VeldridSceneRenderer
             MoonFillLightCastsShadows = Mesh.MoonFillLightCastsShadows ? 1 : 0,
             FillLights = fillLights
         };
-        if (_fillShadow != null)
+        if (_hasFillShadow)
             for (int slot = 1; slot <= fillLights.ShadowCount; slot++)
                 data.FillLights.SetShadowMatrix(slot, _fillShadowMatrices[slot - 1]);
         _device.UpdateBuffer(_nativeSceneDataBuffer!, 0, ref data);
@@ -253,10 +253,10 @@ public sealed partial class VeldridSceneRenderer
         pass.Set("uSSSHighlightDesaturation", Mesh.SssHighlightDesaturation);
         pass.Set("uSSSHighlightColorThreshold", Mesh.SssHighlightColorThreshold);
         pass.Set("uSSSAbsorption", Mesh.SssAbsorption);
-        pass.Set("uUseShadowMap", _directionalShadow != null && !forceUnshaded && !mesh.Unlit);
-        pass.Set("uUseCustomFillShadows", _fillShadow != null && !forceUnshaded && !mesh.Unlit);
-        pass.Set("uTransparentShadows", _directionalShadow?.Transparent == true || _pointShadows[0]?.Transparent == true ||
-            _fillShadow?.Transparent == true);
+        pass.Set("uUseShadowMap", _hasDirectionalShadow && !forceUnshaded && !mesh.Unlit);
+        pass.Set("uUseCustomFillShadows", _hasFillShadow && !forceUnshaded && !mesh.Unlit);
+        pass.Set("uTransparentShadows", (_hasDirectionalShadow && _directionalShadow!.Transparent) ||
+            (_pointShadowCount > 0 && _pointShadows[0]!.Transparent) || (_hasFillShadow && _fillShadow!.Transparent));
         pass.Set("uShadowBlurStrength", Mesh.ShadowBlurStrength);
         pass.Set("uIsUnlit", forceUnshaded || mesh.Unlit);
         pass.Set("uEndPortalSurface", mesh.EndPortalSurface);
@@ -290,7 +290,7 @@ public sealed partial class VeldridSceneRenderer
             _nativePointLightRanges[i] = light.range; _nativePointLightEnergies[i] = light.energy;
             _nativePointLightIndirectEnergies[i] = light.indirectEnergy; _nativePointLightSpeculars[i] = light.specular;
             _nativePointLightRealisticFalloffs[i] = light.realisticFalloff ? 1 : 0;
-            _nativePointLightShadowIndices[i] = (uint)light.shadowIndex < _pointShadows.Length && _pointShadows[light.shadowIndex] != null
+            _nativePointLightShadowIndices[i] = (uint)light.shadowIndex < _pointShadowCount
                 ? light.shadowIndex : -1;
             _nativePointLightDirections[i * 3] = light.direction.x; _nativePointLightDirections[i * 3 + 1] = light.direction.y; _nativePointLightDirections[i * 3 + 2] = light.direction.z;
             _nativePointLightOuterAngles[i] = light.spotCosOuterAngle; _nativePointLightInnerAngles[i] = light.spotCosInnerAngle;

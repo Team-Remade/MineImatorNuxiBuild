@@ -726,9 +726,9 @@ internal static partial class Program
             });
             Check(!expected.SequenceEqual(input), $"Chain ({label}): the OpenGL passes change the image");
 
-            object?[] arguments = [camera, new Camera(), null!, width, height, true, true, false];
+            object?[] arguments = [camera, new Camera(), null!, width, height, true, true, VeldridSceneRenderer.View.Main, false];
             var effects = (List<IVeldridPostEffect>)oracle.Call("BuildVeldridEffects", arguments)!;
-            Check(!(bool)arguments[7]!, $"Chain ({label}): no OpenGL tail without a watermark");
+            Check(!(bool)arguments[^1]!, $"Chain ({label}): no OpenGL tail without a watermark");
             // Colour management, colour correction, camera material, vignette, chromatic aberration, distort, heat
             // distort, FXAA, film grain, pixelate, Glow, Depth of Field, Bloom, Lens Dirt, Watermark and cinematic
             // bars, plus the alpha resolve on a transparent background.

@@ -14,6 +14,8 @@ public sealed partial class VeldridSceneRenderer
     private readonly ShadowTarget?[] _pointShadows = new ShadowTarget?[8];
     private bool _hasDirectionalShadow, _hasFillShadow;
     private int _pointShadowCount;
+    private bool _usedDirectional, _usedFill;
+    private int _usedPointSlots;
 
     private sealed class ShadowTarget : IDisposable
     {
@@ -167,20 +169,27 @@ public sealed partial class VeldridSceneRenderer
 
     private void ReleaseInactiveShadowMaps()
     {
-        if (!_hasDirectionalShadow)
+        // A shaded preview must not evict the rendered viewport's maps (or vice versa).
+        _usedDirectional |= _hasDirectionalShadow;
+        _usedFill |= _hasFillShadow;
+        _usedPointSlots = Math.Max(_usedPointSlots, _pointShadowCount);
+        if (_view != View.Main) return;
+        if (!_usedDirectional)
         {
             _directionalShadow?.Dispose();
             _directionalShadow = null;
         }
-        if (!_hasFillShadow)
+        if (!_usedFill)
         {
             _fillShadow?.Dispose();
             _fillShadow = null;
         }
-        for (int i = _pointShadowCount; i < _pointShadows.Length; i++)
+        for (int i = _usedPointSlots; i < _pointShadows.Length; i++)
         {
             _pointShadows[i]?.Dispose();
             _pointShadows[i] = null;
         }
+        _usedDirectional = _usedFill = false;
+        _usedPointSlots = 0;
     }
 }

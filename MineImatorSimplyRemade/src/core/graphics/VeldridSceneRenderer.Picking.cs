@@ -119,8 +119,6 @@ public sealed partial class VeldridSceneRenderer
         {
             _pickPass?.ReleaseFrame();
             ReleaseTransientResources();
-            // A pick visits only a subset. Don't evict geometry used by the last displayed frame.
-            _seenStaticGeometry.Clear();
         }
     }
 

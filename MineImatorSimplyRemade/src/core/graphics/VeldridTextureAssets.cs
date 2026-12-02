@@ -17,7 +17,40 @@ internal sealed class VeldridTextureAssets : IDisposable
 
     private static readonly ConditionalWeakTable<GL, VeldridTextureAssets> Stores = new();
     private readonly Dictionary<uint, Asset> _assets = [];
-    private readonly List<VeldridTexture> _retired = [];
+    internal sealed class CameraFeed(GraphicsDevice device, uint size, byte[] initial) : IDisposable
+    {
+        private VeldridTexture? _image;
+        private Veldrid.Framebuffer? _framebuffer;
+        private byte[]? _initial = initial;
+        internal enum Writer { Synchronized, OpenGL, Veldrid }
+        internal Writer Latest;
+
+        internal VeldridTexture Image
+        {
+            get
+            {
+                if (_image != null) return _image;
+                var texture = device.ResourceFactory.CreateTexture(TextureDescription.Texture2D(size, size, 1, 1,
+                    Veldrid.PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Sampled | TextureUsage.RenderTarget));
+                try
+                {
+                    device.UpdateTexture(texture, _initial!, 0, 0, 0, size, size, 1, 0, 0);
+                    _image = new VeldridTexture(device, texture);
+                    _initial = null;
+                    return _image;
+                }
+                catch { texture.Dispose(); throw; }
+            }
+        }
+
+        internal Veldrid.Framebuffer Framebuffer => _framebuffer ??= device.ResourceFactory.CreateFramebuffer(
+            new FramebufferDescription(null, Image.DeviceTexture));
+
+        public void Dispose() { _framebuffer?.Dispose(); _image?.Dispose(); }
+    }
+
+    private readonly Dictionary<uint, CameraFeed> _feeds = [];
+    private readonly List<IDisposable> _retired = [];
     private readonly HashSet<uint> _pendingGlDeletes = [];
     private readonly GraphicsDevice _device;
     private readonly GL _gl;
@@ -56,12 +89,44 @@ internal sealed class VeldridTextureAssets : IDisposable
 
     private void Forget(uint id)
     {
+        if (_feeds.Remove(id, out var feed)) _retired.Add(feed);
         if (_assets.Remove(id, out var asset) && asset.Texture != null)
             _retired.Add(asset.Texture);
     }
 
+    internal void RegisterFeed(uint id, uint size, byte[] initial) =>
+        _feeds.Add(id, new CameraFeed(_device, size, initial));
+
+    internal CameraFeed GetFeed(uint id) => _feeds[id];
+    internal int FeedReadbacks { get; private set; }
+    internal int FeedUploads { get; private set; }
+
+    internal void SyncFeedsToGl(VeldridSceneRenderer renderer)
+    {
+        foreach (var (id, feed) in _feeds)
+        {
+            if (feed.Latest != CameraFeed.Writer.Veldrid || _pendingGlDeletes.Contains(id)) continue;
+            renderer.CopyTextureToGl(feed.Image.DeviceTexture, id);
+            feed.Latest = CameraFeed.Writer.Synchronized;
+            FeedReadbacks++;
+        }
+    }
+
     internal bool TryResolve(uint id, out VeldridTexture texture, out bool linear)
     {
+        if (_feeds.TryGetValue(id, out var feed))
+        {
+            texture = feed.Image;
+            linear = true;
+            if (feed.Latest == CameraFeed.Writer.OpenGL)
+            {
+                var (pixels, width, height, _) = GlTextureBridge.Read(_gl, id);
+                _device.UpdateTexture(texture.DeviceTexture, pixels, 0, 0, 0, width, height, 1, 0, 0);
+                feed.Latest = CameraFeed.Writer.Synchronized;
+                FeedUploads++;
+            }
+            return true;
+        }
         if (_assets.TryGetValue(id, out var asset))
         {
             texture = asset.Texture ??= VeldridTexture.CreateFromRgbaBytes(_device, asset.Pixels!, asset.Width, asset.Height);
@@ -97,6 +162,8 @@ internal sealed class VeldridTextureAssets : IDisposable
     {
         Stores.Remove(_gl);
         EndUiFrame();
+        foreach (var feed in _feeds.Values) feed.Dispose();
+        _feeds.Clear();
         foreach (var asset in _assets.Values) asset.Texture?.Dispose();
         _assets.Clear();
     }

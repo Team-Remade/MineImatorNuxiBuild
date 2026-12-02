@@ -31,12 +31,17 @@ namespace MineImatorSimplyRemade.core.graphics;
 /// </summary>
 public sealed partial class VeldridSceneRenderer : IDisposable
 {
+    internal enum View { Main, Preview, Feed }
+    private View _view;
+    private readonly VeldridFramebuffer?[] _targets = new VeldridFramebuffer?[3];
     private const int MaxPointLights = 16;
 
     private readonly GraphicsDevice _device;
     private readonly GL _gl;
     private readonly VeldridTextureAssets? _assets;
-    private VeldridFramebuffer? _completedFrame;
+    private VeldridFramebuffer? _completedMain;
+    internal int CameraPreviewsRendered { get; private set; }
+    internal int CameraFeedsRendered { get; private set; }
     internal int SceneReadbacks { get; private set; }
     internal int LegacyTextureImports { get; private set; }
     private readonly CommandList _commands;
@@ -53,9 +58,12 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     private readonly Dictionary<uint, (VeldridTexture Texture, bool Linear)> _textures = new();
     private readonly Dictionary<string, (uint GlTexture, int Revision, VeldridTexture Texture)> _persistentTextures = new();
     private readonly Dictionary<Mesh, (int Version, VeldridMesh Mesh)> _staticGeometry = new(ReferenceEqualityComparer.Instance);
-    private readonly HashSet<Mesh> _seenStaticGeometry = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Mesh>[] _geometryByView = [new(ReferenceEqualityComparer.Instance),
+        new(ReferenceEqualityComparer.Instance), new(ReferenceEqualityComparer.Instance)];
+    private HashSet<Mesh> _seenStaticGeometry => _geometryByView[(int)_view];
     private readonly List<IDisposable> _frameResources = new();
-    private VeldridFramebuffer? _target;
+    // Targets of a given view can be resized; other views may already be queued for presentation.
+    private VeldridFramebuffer? _target => _targets[(int)_view];
     private Veldrid.Texture? _staging;
     private byte[] _pixels = Array.Empty<byte>();
     private mat4 _viewProjection;
@@ -331,20 +339,24 @@ public sealed partial class VeldridSceneRenderer : IDisposable
 
     public void BeginFrame(uint width, uint height, mat4 view, mat4 projection, Vector4 clearColor, bool wireframe = false,
         in FillLightUniforms fillLights = default, Action? recordShadowMaps = null, bool hdr = false)
+        => BeginFrame(View.Main, width, height, view, projection, clearColor, wireframe, fillLights, recordShadowMaps, hdr);
+
+    internal void BeginFrame(View output, uint width, uint height, mat4 view, mat4 projection, Vector4 clearColor, bool wireframe,
+        in FillLightUniforms fillLights, Action? recordShadowMaps, bool hdr)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_recording) throw new InvalidOperationException("EndFrame must complete before BeginFrame.");
         CompleteSubmission();
-        _completedFrame = null;
+        _view = output;
+        _seenStaticGeometry.Clear();
+        if (output == View.Main) _completedMain = null;
         width = Math.Max(1, width);
         height = Math.Max(1, height);
         var colorFormat = hdr ? Veldrid.PixelFormat.R16_G16_B16_A16_Float : Veldrid.PixelFormat.R8_G8_B8_A8_UNorm;
         if (_target == null || _target.Width != width || _target.Height != height || _target.ColorFormat != colorFormat)
         {
             _target?.Dispose();
-            _staging?.Dispose();
-            _staging = null;
-            _target = new VeldridFramebuffer(_device, width, height, colorFormat: colorFormat,
+            _targets[(int)_view] = new VeldridFramebuffer(_device, width, height, colorFormat: colorFormat,
                 depthFormat: Veldrid.PixelFormat.R32_Float,
                 additionalColorFormats: [
                     Veldrid.PixelFormat.R16_G16_B16_A16_Float,
@@ -355,7 +367,6 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _cameraPosition = (view.Inverse * new vec4(0, 0, 0, 1)).xyz;
         _wireframe = wireframe;
         _hasDraws = false;
-        _seenStaticGeometry.Clear();
         if (Mesh.AnimatedTextureTimelineTimeSeconds == null && Mesh.AdvanceAnimatedTextures)
             _animationTime += Mesh.DeltaTime * Mesh.AnimatedTextureSpeedScale;
         _commands.Begin();
@@ -365,7 +376,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         recordShadowMaps?.Invoke();
         ReleaseInactiveShadowMaps();
         UpdateNativeSceneData(fillLights);
-        _commands.SetFramebuffer(_target.Framebuffer);
+        _commands.SetFramebuffer(_target!.Framebuffer);
         _commands.SetFullViewports();
         _commands.SetFullScissorRects();
         _commands.ClearColorTarget(0, new RgbaFloat(clearColor.X, clearColor.Y, clearColor.Z, clearColor.W));
@@ -705,6 +716,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     {
         if (!_recording) throw new InvalidOperationException("Ambient occlusion requires an active scene frame.");
         EnsureSceneCleared();
+        processor.ActiveView = _view;
         VeldridSceneEffects.DrawAmbientOcclusion(processor, _commands, _target!, settings, near, far, occlusionOnly);
     }
 
@@ -751,22 +763,24 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         IReadOnlyList<IVeldridPostEffect>? effects = null, IReadOnlyList<(mat4 Model, Mesh Mesh)>? overlays = null)
         => FinishFrame(destinationGlTexture, postProcessor, effects, overlays);
 
-    /// <summary>The returned view belongs to the renderer and is valid until its next BeginFrame or disposal.</summary>
+    /// <summary>The returned view is borrowed until this destination's next BeginFrame or renderer disposal.</summary>
     internal TextureView EndFrameNative(VeldridPostProcessor? postProcessor = null, IReadOnlyList<IVeldridPostEffect>? effects = null,
         IReadOnlyList<(mat4 Model, Mesh Mesh)>? overlays = null) => FinishFrame(null, postProcessor, effects, overlays).ColorTextureView;
 
     internal VeldridFramebuffer FinishFrame(uint? destinationGlTexture, VeldridPostProcessor? postProcessor,
         IReadOnlyList<IVeldridPostEffect>? effects, IReadOnlyList<(mat4 Model, Mesh Mesh)>? overlays,
-        Action<VeldridFramebuffer>? drawEditor = null)
+        Action<VeldridFramebuffer>? drawEditor = null, VeldridTextureAssets.CameraFeed? feed = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_recording) throw new InvalidOperationException("BeginFrame must be called before EndFrame.");
         if (effects is { Count: > 0 } && postProcessor == null)
             throw new ArgumentException("A post processor is required to run effects.", nameof(postProcessor));
+        VeldridFramebuffer final;
         try
         {
             EnsureSceneCleared();
-            var final = effects is { Count: > 0 } ? postProcessor!.Run(_commands, _target!, effects) : _target!;
+            if (postProcessor != null) postProcessor.ActiveView = _view;
+            final = effects is { Count: > 0 } ? postProcessor!.Run(_commands, _target!, effects) : _target!;
             if (overlays != null)
                 foreach (var (model, mesh) in overlays)
                 {
@@ -776,13 +790,32 @@ public sealed partial class VeldridSceneRenderer : IDisposable
                         DrawNativeScene(mesh, model, true, final.ColorOnlyFramebuffer);
                 }
             drawEditor?.Invoke(final);
-            if (destinationGlTexture.HasValue) Stage(final);
+            if (feed != null)
+            {
+                if (final.ColorFormat == feed.Image.DeviceTexture.Format)
+                    _commands.CopyTexture(final.ColorTexture, feed.Image.DeviceTexture);
+                else
+                {
+                    // Like the GL blit, convert the display-encoded HDR result to the stable RGBA8 screen texture.
+                    var copy = postProcessor!.GetPass("nuxt_composite.frag");
+                    copy.SetTexture("uNuxT", final.ColorTextureView, postProcessor.PointClamp);
+                    copy.Set("uOutputSize", new vec2(final.Width, final.Height));
+                    copy.Draw(_commands, feed.Framebuffer);
+                }
+            }
+            if (destinationGlTexture.HasValue) Stage(_commands, final.ColorTexture);
             _commands.End();
             _recording = false;
             _device.SubmitCommands(_commands, _frameFence);
             _submittedProcessor = postProcessor;
             _submitted = true;
-            _completedFrame = final;
+            if (_view == View.Main) _completedMain = final;
+            else if (_view == View.Preview) CameraPreviewsRendered++;
+            if (feed != null)
+            {
+                feed.Latest = VeldridTextureAssets.CameraFeed.Writer.Veldrid;
+                CameraFeedsRendered++;
+            }
         }
         catch
         {
@@ -793,8 +826,9 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         {
             CompleteSubmission();
             UploadStaged(destinationGlTexture.Value);
+            SceneReadbacks++;
         }
-        return _completedFrame;
+        return final;
     }
 
     private void CompleteSubmission()
@@ -815,27 +849,35 @@ public sealed partial class VeldridSceneRenderer : IDisposable
 
     internal void CopyCompletedFrameToGl(uint texture)
     {
+        if (_completedMain == null) throw new InvalidOperationException("No completed main viewport to capture.");
+        CopyTextureToGl(_completedMain.ColorTexture, texture);
+        SceneReadbacks++;
+    }
+
+    internal void CopyTextureToGl(Veldrid.Texture source, uint texture)
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_completedFrame == null) throw new InvalidOperationException("No completed Veldrid scene to capture.");
-        CompleteSubmission();
-        _commands.Begin();
-        Stage(_completedFrame);
-        _commands.End();
-        _device.SubmitCommands(_commands);
+        // Also usable during error recovery when the scene command list cannot be reused.
+        using var copy = _device.ResourceFactory.CreateCommandList();
+        copy.Begin();
+        Stage(copy, source);
+        copy.End();
+        _device.SubmitCommands(copy);
         _device.WaitForIdle();
         UploadStaged(texture);
     }
 
-    private void Stage(VeldridFramebuffer final)
+    private void Stage(CommandList commands, Veldrid.Texture source)
     {
-        if (_staging == null)
+        if (_staging == null || _staging.Width != source.Width || _staging.Height != source.Height || _staging.Format != source.Format)
         {
-            _staging = _device.ResourceFactory.CreateTexture(TextureDescription.Texture2D(final.Width, final.Height,
-                1, 1, final.ColorFormat, TextureUsage.Staging));
-            _pixels = new byte[checked((int)(final.Width * final.Height) *
-                (final.ColorFormat == Veldrid.PixelFormat.R16_G16_B16_A16_Float ? 8 : 4))];
+            _staging?.Dispose();
+            _staging = _device.ResourceFactory.CreateTexture(TextureDescription.Texture2D(source.Width, source.Height,
+                1, 1, source.Format, TextureUsage.Staging));
+            _pixels = new byte[checked((int)(source.Width * source.Height) *
+                (source.Format == Veldrid.PixelFormat.R16_G16_B16_A16_Float ? 8 : 4))];
         }
-        _commands.CopyTexture(final.ColorTexture, _staging);
+        commands.CopyTexture(source, _staging);
     }
 
     private void UploadStaged(uint destination)
@@ -852,7 +894,6 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         finally { _device.Unmap(staging); }
         GlTextureBridge.Write(_gl, destination, staging.Width, staging.Height, _pixels,
             staging.Format == Veldrid.PixelFormat.R16_G16_B16_A16_Float ? GLEnum.HalfFloat : GLEnum.UnsignedByte);
-        SceneReadbacks++;
     }
 
     private void ReleaseTransientResources()
@@ -865,12 +906,12 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     private void ReleaseFrame()
     {
         ReleaseTransientResources();
-        foreach (var mesh in _staticGeometry.Keys.Where(mesh => !_seenStaticGeometry.Contains(mesh)).ToArray())
+        foreach (var mesh in _staticGeometry.Keys.Where(mesh =>
+            !_geometryByView[0].Contains(mesh) && !_geometryByView[1].Contains(mesh) && !_geometryByView[2].Contains(mesh)).ToArray())
         {
             _staticGeometry[mesh].Mesh.Dispose();
             _staticGeometry.Remove(mesh);
         }
-        _seenStaticGeometry.Clear();
     }
 
     public void Dispose()
@@ -907,6 +948,6 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _pointSampler.Dispose();
         _linearSampler.Dispose();
         _staging?.Dispose();
-        _target?.Dispose();
+        foreach (var target in _targets) target?.Dispose();
     }
 }

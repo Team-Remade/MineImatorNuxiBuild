@@ -42,8 +42,12 @@ viewport on the GPU: selection outlines, transform handles, light and bone guide
 and particle/fluid bounds are drawn after camera effects. Clicking to select or place an
 object in the main viewport uses the same backend that drew the scene. The camera's
 depth-of-field focus tools read the rendered depth without copying the viewport image.
-The startup splash, separate camera window, camera feeds and exports still require OpenGL;
-the editor still uses GLFW for windowing and input.
+Live camera textures and the camera preview now use Veldrid too. Popping the
+preview out opens a native swapchain; resizing it doesn't disturb the main view.
+A camera can film a screen showing its own last completed image. Camera feeds
+keep camera effects but omit editor overlays and the project watermark.
+OpenGL is still needed for exports, unsupported materials, NuxT GPU tracing and
+the startup splash. The editor still uses GLFW for windowing and input.
 
 Open **Properties > Render Settings > NuxT Path Tracer** to adjust samples per
 pixel, maximum bounces, render scale, exposure, and the deterministic sampling

@@ -966,7 +966,11 @@ public class SceneObject
     {
         if (this is MiBoneSceneObject poseBone) poseBone.RefreshInheritedPoseBend();
         if (UsePropertyInheritance || _materialSettings != null || _inheritedTextures.Count > 0) ApplyMaterialSettingsToMeshes();
-        else ApplyAuxiliaryTextures();
+        else
+        {
+            if (CameraTextureId != 0) ApplyInheritedTexture();
+            ApplyAuxiliaryTextures();
+        }
         foreach (var child in _children)
             child.RefreshInheritedMaterials();
     }
@@ -1062,7 +1066,8 @@ public class SceneObject
 
     private void ApplyInheritedTexture()
     {
-        var source = UsePropertyInheritance ? GetEffectiveTextureSource() : null;
+        var source = UsePropertyInheritance ? GetEffectiveTextureSource() :
+            string.IsNullOrEmpty(CameraTextureObjectId) ? null : this;
         uint? inherited = source != null && source != this
             ? source.Visuals.FirstOrDefault(mesh => !mesh.PickOnly)?.TextureId
             : null;

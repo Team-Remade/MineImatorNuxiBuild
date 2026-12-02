@@ -113,8 +113,8 @@ public partial class Viewport : UiPanel
     /// <summary>Capture-start metadata only; does not include camera or asset names.</summary>
     public string GetProfilingDescription()
     {
-        uint width = IsPreviewViewport ? _previewWidth : _viewportWidth;
-        uint height = IsPreviewViewport ? _previewHeight : _viewportHeight;
+        uint width = IsPreviewViewport ? (_displayPreviewWidth != 0 ? _displayPreviewWidth : _previewWidth) : _viewportWidth;
+        uint height = IsPreviewViewport ? (_displayPreviewHeight != 0 ? _displayPreviewHeight : _previewHeight) : _viewportHeight;
         int cameraIndex = IsPreviewViewport ? _selectedCameraIndex : _activeCameraIndex;
         return $"{(IsPreviewViewport ? "Preview" : "Main")}: framebuffer={width}x{height}; " +
                $"mode={_viewportRenderMode}; pass={_renderedPassMode}; overlays={OverlaysEnabled}; " +
@@ -490,6 +490,7 @@ public partial class Viewport : UiPanel
     private IndirectTargets _previewIndirectTargets;
     private uint _previewWidth = 1;
     private uint _previewHeight = 1;
+    private uint _displayPreviewWidth, _displayPreviewHeight;
     private uint _previewShadowFbo;
     private uint _previewShadowTex;
     private uint _previewAllocatedShadowMapSize;
@@ -512,6 +513,9 @@ public partial class Viewport : UiPanel
     // texture is shared/resized by the UI and therefore cannot be bound
     // directly to scene objects.
     private readonly Dictionary<string, uint> _cameraFeedTextures = new(StringComparer.Ordinal);
+    private int _cameraFeedRevision;
+    private bool _editorFeedsPending;
+    internal void BeginCameraViewsFrame() => _editorFeedsPending = true;
     private uint _cameraFeedCopyFbo;
     private const uint CameraFeedSize = 512;
 
@@ -520,7 +524,7 @@ public partial class Viewport : UiPanel
 
     public uint ColorTexture => _previewColorTex;
 
-    /// <summary>True while a GLFW CameraWindow owns the rendering.</summary>
+    /// <summary>True while the preview is in its own window.</summary>
     private bool _undocked;
     public bool Undocked
     {
@@ -2112,6 +2116,9 @@ public partial class Viewport : UiPanel
         if (Gl == null)
             return;
 
+        foreach (uint texture in _cameraFeedTextures.Values) VeldridTextureAssets.Delete(Gl, texture);
+        _cameraFeedTextures.Clear();
+        DeleteFramebuffer(ref _cameraFeedCopyFbo);
         DisposeLensDirtResources();
         DisposeCustomFillShadowTargets();
         _pickShader?.Dispose();
@@ -2770,7 +2777,7 @@ public partial class Viewport : UiPanel
         {
             UiText.Disabled($"Experimental {VeldridContext.GraphicsDevice!.BackendType} scene | {(VeldridContext.Presenter == null ? "OpenGL bridge" : "native presentation")}");
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Veldrid draws the editor overlays and handles main-viewport selection and surface placement. Camera previews and exports still use OpenGL.");
+                ImGui.SetTooltip("Veldrid draws the scene, camera feeds, previews and editor overlays. Exports still use OpenGL.");
         }
 
         var size = ImGui.GetContentRegionAvail();
@@ -2823,6 +2830,7 @@ public partial class Viewport : UiPanel
         UpdateProceduralEffects(IsPreviewViewport ? MainViewport?.SceneObjects ?? SceneObjects : SceneObjects,
             GetTimelineEffectTimeSeconds());
         PreviewViewport?.UpdateCameraTextureFeeds();
+        if (VeldridContext.SceneRenderer == null) nativeScene = null;
 
         // ── 3D render into FBO ────────────────────────────────────────────────
         bool renderedWithVeldrid = false;
@@ -2846,6 +2854,7 @@ public partial class Viewport : UiPanel
 
         if (!renderedWithVeldrid)
         {
+            VeldridContext.SyncCameraFeedsToGl();
             // Excludes camera feeds above and the inline preview below.
             using var mainSceneScope = FrameProfiler.Shared.Measure(ProfileStage.MainScene);
             FrameProfiler.Shared.Count(ProfileCounter.MainRenderInvocations);
@@ -3652,14 +3661,16 @@ public partial class Viewport : UiPanel
     /// imported; in that case the watermark and cinematic bars remain on OpenGL.
     /// </summary>
     private List<IVeldridPostEffect> BuildVeldridEffects(CameraSceneObject? camera, Camera sceneCamera,
-        VeldridSceneRenderer renderer, uint width, uint height, bool renderedCombined, bool combined, out bool openGlTail)
+        VeldridSceneRenderer renderer, uint width, uint height, bool renderedCombined, bool combined,
+        VeldridSceneRenderer.View view, out bool openGlTail)
     {
         var effects = new List<IVeldridPostEffect>();
         if (TransparentBackground)
             effects.Add(VeldridCameraEffects.AlphaResolve());
-        if (renderedCombined)
+        bool feed = view == VeldridSceneRenderer.View.Feed;
+        if (renderedCombined || (feed && combined))
         {
-            if (ScreenSpaceGiSettings.From(PropertiesPanel) is { } gi)
+            if (renderedCombined && ScreenSpaceGiSettings.From(PropertiesPanel) is { } gi)
                 effects.Add(new VeldridSceneEffects.IndirectLighting(gi, sceneCamera.GetProjectionMatrix((float)width / height)));
             bool bloomActive = camera?.Effects.Any(effect => effect.Enabled && effect.Type == CameraEffectType.Bloom &&
                 effect.Bloom.Intensity != 0f) == true;
@@ -3670,7 +3681,7 @@ public partial class Viewport : UiPanel
                 (effect.LensDirt.AffectedByBloom || effect.LensDirt.AffectedByGlow)).ToArray() ?? [];
             bool captureGlow = glowActive && dirtEffects.Any(effect => effect.LensDirt.AffectedByGlow);
             bool captureBloom = bloomActive && dirtEffects.Any(effect => effect.LensDirt.AffectedByBloom);
-            if (VeldridCameraEffects.Glow(PropertiesPanel, captureGlow) is { } glow)
+            if ((renderedCombined || captureGlow) && VeldridCameraEffects.Glow(PropertiesPanel, captureGlow, renderedCombined) is { } glow)
                 effects.Add(glow);
             effects.AddRange(VeldridCameraEffects.Outline(camera, sceneCamera.Near, sceneCamera.Far));
             effects.AddRange(VeldridCameraEffects.DepthOfField(camera, sceneCamera.Near, sceneCamera.Far));
@@ -3710,7 +3721,9 @@ public partial class Viewport : UiPanel
         else if (combined)
             effects.AddRange(VeldridCameraEffects.CameraMaterial(camera));
         openGlTail = false;
-        if (renderedCombined && IsWatermarkActive(PropertiesPanel))
+        if (view == VeldridSceneRenderer.View.Preview)
+            effects.AddRange(VeldridCameraEffects.CinematicBars(camera));
+        if (!feed && renderedCombined && IsWatermarkActive(PropertiesPanel))
         {
             string path = ProjectManager.Instance.ResolveAssetPath(PropertiesPanel!.WatermarkImagePath);
             uint texture = MineImatorLoader.Instance.LoadTextureFromFile(path, flipVertically: true);
@@ -3729,26 +3742,34 @@ public partial class Viewport : UiPanel
                 openGlTail = true;
             }
         }
-        if (!openGlTail)
+        if (!openGlTail && view != VeldridSceneRenderer.View.Preview)
             effects.AddRange(VeldridCameraEffects.CinematicBars(camera));
         return effects;
     }
 
     internal ulong RenderVeldridScene(
         VeldridSceneRenderer renderer, VeldridPostProcessor processor, Camera activeCamera, CameraSceneObject? activeCamObj,
-        uint width, uint height, Vector2 imageMin, Vector2 imageSize, VeldridImGuiRenderer? presenter = null)
+        uint width, uint height, Vector2 imageMin, Vector2 imageSize, VeldridImGuiRenderer? presenter = null,
+        Viewport? cameraViewport = null, VeldridTextureAssets.CameraFeed? feed = null, bool highQuality = false)
     {
-        using var mainSceneScope = FrameProfiler.Shared.Measure(ProfileStage.MainScene);
-        FrameProfiler.Shared.Count(ProfileCounter.MainRenderInvocations);
+        var output = cameraViewport ?? this;
+        var destination = cameraViewport == null ? VeldridSceneRenderer.View.Main :
+            feed == null ? VeldridSceneRenderer.View.Preview : VeldridSceneRenderer.View.Feed;
+        using var sceneScope = FrameProfiler.Shared.Measure(cameraViewport == null ? ProfileStage.MainScene :
+            feed == null ? ProfileStage.PreviewScene : ProfileStage.CameraFeeds);
+        if (feed == null) FrameProfiler.Shared.Count(cameraViewport == null ? ProfileCounter.MainRenderInvocations : ProfileCounter.PreviewRenderInvocations);
+        var mode = highQuality ? ViewportRenderMode.Rendered : output._viewportRenderMode;
+        var pass = highQuality ? RenderedPassMode.Combined : output._renderedPassMode;
+        bool overlays = feed == null && output.OverlaysEnabled;
         Camera camera = BuildPreparedCamera(activeCamera, activeCamObj);
         var environment = PrepareSceneEnvironment(camera);
         mat4 view = camera.GetViewMatrix();
         mat4 projection = camera.GetProjectionMatrix((float)width / height);
         var frustum = Frustum.FromViewProj(projection * view);
         float[] background = PropertiesPanel?.BackgroundColor ?? [0.18f, 0.18f, 0.18f, 1f];
-        bool wireframe = _viewportRenderMode == ViewportRenderMode.Wireframe;
-        bool forceUnshaded = wireframe || _viewportRenderMode == ViewportRenderMode.FlatUnshaded;
-        SceneRenderMode renderMode = _viewportRenderMode == ViewportRenderMode.Rendered
+        bool wireframe = mode == ViewportRenderMode.Wireframe;
+        bool forceUnshaded = wireframe || mode == ViewportRenderMode.FlatUnshaded;
+        SceneRenderMode renderMode = mode == ViewportRenderMode.Rendered
             ? SceneRenderMode.Rendered : SceneRenderMode.Unrendered;
 
         Mesh.DeltaTime = ImGui.GetIO().DeltaTime;
@@ -3769,7 +3790,7 @@ public partial class Viewport : UiPanel
         bool screenSpaceGi = rendered && ScreenSpaceGiSettings.Enabled(PropertiesPanel);
         Mesh.IndirectWorldEnabled = rendered && PropertiesPanel?.IndirectLightingEnabled == true && !screenSpaceGi;
         Mesh.IndirectWorldStrength = Math.Clamp(PropertiesPanel?.IndirectLightingStrength ?? 1f, 0f, 4f);
-        Mesh.ShadowDebugMode = !rendered ? 0 : _renderedPassMode switch
+        Mesh.ShadowDebugMode = !rendered ? 0 : pass switch
         {
             RenderedPassMode.Shadow => 1,
             RenderedPassMode.SolidColors => 2,
@@ -3781,11 +3802,12 @@ public partial class Viewport : UiPanel
         Dictionary<LightSceneObject, int> shadowIndices = new();
         var fills = CollectFillLights(SceneObjects, renderMode, shadows);
 
-        renderer.BeginFrame(width, height, view, projection,
+        bool combinedPass = pass == RenderedPassMode.Combined;
+        renderer.BeginFrame(destination, width, height, view, projection,
             PropertiesPanel?.TransparentBackground == true ? Vector4.Zero :
                 new Vector4(background[0], background[1], background[2], background[3]), wireframe,
             fills, shadows ? () => RecordVeldridShadows(renderer, camera.Position, fills, shadowIndices) : null,
-            hdr: rendered && _renderedPassMode == RenderedPassMode.Combined && ResolveColorManagementSettings(PropertiesPanel, activeCamObj).Enabled);
+            hdr: (rendered || feed != null) && combinedPass && ResolveColorManagementSettings(PropertiesPanel, activeCamObj).Enabled);
         _cachedAllPointLights.Clear();
         if (rendered)
             CollectPointLights(SceneObjects, renderMode, shadowIndices, screenSpaceGi, _cachedAllPointLights);
@@ -3797,8 +3819,7 @@ public partial class Viewport : UiPanel
             SelectPointLightsForMesh(vec3.Zero, _cachedAllPointLights);
             renderer.Draw(_groundPlane, _groundPlaneModel, forceUnshaded);
         }
-        bool combinedPass = _renderedPassMode == RenderedPassMode.Combined;
-        bool aoOnly = rendered && _renderedPassMode == RenderedPassMode.AmbientOcclusion;
+        bool aoOnly = rendered && pass == RenderedPassMode.AmbientOcclusion;
         bool splitAo = rendered && PropertiesPanel?.AmbientOcclusionEnabled == true;
         if (splitAo)
         {
@@ -3819,16 +3840,21 @@ public partial class Viewport : UiPanel
             if (aoOnly)
                 renderer.ApplyAmbientOcclusion(processor, PropertiesPanel, camera.Near, camera.Far, true);
         }
-        ResolveDepthOfFieldFocus(_fbo, width, height, camera.Near, camera.Far, activeCamObj, renderer);
+        if (feed == null) output.ResolveDepthOfFieldFocus(0, width, height, camera.Near, camera.Far, activeCamObj, renderer);
         var nativeEffects = BuildVeldridEffects(activeCamObj, camera, renderer, width, height,
-            renderMode == SceneRenderMode.Rendered && combinedPass, combinedPass, out bool openGlTail);
-        bool direct = presenter != null && !openGlTail;
-        var meshOverlays = OverlaysEnabled && !openGlTail ? _cachedOverlays : null;
-        var image = renderer.FinishFrame(direct ? null : _colorTex, processor, nativeEffects, meshOverlays,
-            OverlaysEnabled && !openGlTail ? DrawEditorOverlays : null);
-        _nativeThumbnailSource = direct ? renderer : null;
-        if (direct) presenter!.SceneView = image.ColorTextureView;
-        if (openGlTail)
+            rendered && combinedPass, combinedPass, destination, out bool openGlTail);
+        bool retryPreviewOnGl = cameraViewport != null && openGlTail;
+        bool direct = feed != null || retryPreviewOnGl || (presenter != null && !openGlTail);
+        uint glImage = cameraViewport?._previewColorTex ?? _colorTex;
+        var image = renderer.FinishFrame(direct ? null : glImage, processor, nativeEffects, overlays && !openGlTail ? _cachedOverlays : null,
+            overlays && !openGlTail ? DrawEditorOverlays : null, feed);
+        if (cameraViewport == null) _nativeThumbnailSource = direct ? renderer : null;
+        if (feed == null && direct && !retryPreviewOnGl)
+        {
+            if (cameraViewport == null) presenter!.SceneView = image.ColorTextureView;
+            else presenter!.PreviewView = image.ColorTextureView;
+        }
+        if (openGlTail && cameraViewport == null)
         {
             // The watermark could not be imported by Veldrid; keep it and the bars on OpenGL.
             ApplyWatermarkPass(_fbo, _glowFbo, _glowTex, width, height, PropertiesPanel);
@@ -3841,7 +3867,7 @@ public partial class Viewport : UiPanel
         Mesh.ShadowDebugMode = 0;
         Mesh.IndirectWorldEnabled = false;
         Array.Clear(Mesh.PointShadowCubeTextures);
-        if (openGlTail && OverlaysEnabled)
+        if (openGlTail && cameraViewport == null && overlays)
         {
             Gl.BindFramebuffer(GLEnum.Framebuffer, _fbo);
             Gl.DrawBuffer(GLEnum.ColorAttachment0);
@@ -3862,9 +3888,12 @@ public partial class Viewport : UiPanel
         Gl.Disable(GLEnum.CullFace);
         Gl.Disable(GLEnum.DepthTest);
         Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
-        if (!float.IsNaN(_pendingPickX))
+        if (cameraViewport == null && !float.IsNaN(_pendingPickX))
             ExecutePendingPick(imageMin, imageSize, view, projection, renderer);
-        return direct ? VeldridImGuiRenderer.SceneImage : _colorTex;
+        if (retryPreviewOnGl || feed != null) return 0;
+        if (cameraViewport != null && feed == null)
+            cameraViewport.ExecutePreviewPick(width, height, view, projection, renderer);
+        return direct ? (cameraViewport == null ? VeldridImGuiRenderer.SceneImage : VeldridImGuiRenderer.PreviewImage) : glImage;
 
         void DrawEditorOverlays(VeldridFramebuffer final)
         {
@@ -4374,6 +4403,7 @@ public partial class Viewport : UiPanel
         using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.ShadowSignature);
         var hash = new HashCode();
         var source = IsPreviewViewport ? MainViewport ?? this : this;
+        hash.Add(source.PreviewViewport?._cameraFeedRevision ?? 0);
         hash.Add(_showHiddenObjects);
         hash.Add(TerrainAtlas.OpaqueLeaves);
         hash.Add(_shadowMapSize);
@@ -5054,6 +5084,7 @@ public partial class Viewport : UiPanel
     private unsafe PickSamples ReadGlPick(uint width, uint height, int x, int y, mat4 view, mat4 proj,
         IEnumerable<SceneObject> objects, bool surfacesOnly, bool neighbors)
     {
+        VeldridContext.SyncCameraFeedsToGl();
         int drawFbo = Gl.GetInteger(GLEnum.DrawFramebufferBinding), readFbo = Gl.GetInteger(GLEnum.ReadFramebufferBinding);
         int rbo = Gl.GetInteger(GLEnum.RenderbufferBinding), program = Gl.GetInteger(GLEnum.CurrentProgram);
         int vao = Gl.GetInteger(GLEnum.VertexArrayBinding);
@@ -7075,7 +7106,9 @@ public partial class Viewport : UiPanel
 
     public unsafe void ResizeFboPublic(uint w, uint h)
     {
-        if (!IsPreviewViewport || Gl == null || (w == _previewWidth && h == _previewHeight)) return;
+        if (!IsPreviewViewport || Gl == null) return;
+        if (_previewFbo == 0) { InitPreviewViewport(w, h); return; }
+        if (w == _previewWidth && h == _previewHeight) return;
         _previewWidth = w;
         _previewHeight = h;
 
@@ -7318,8 +7351,8 @@ public partial class Viewport : UiPanel
         {
             owner._consumePlacementClick = true;
             Camera prepared = BuildPreparedCamera(camera, sceneObject);
-            uint width = preview ? _previewWidth : _viewportWidth;
-            uint height = preview ? _previewHeight : _viewportHeight;
+            uint width = preview ? (_displayPreviewWidth != 0 ? _displayPreviewWidth : _previewWidth) : _viewportWidth;
+            uint height = preview ? (_displayPreviewHeight != 0 ? _displayPreviewHeight : _previewHeight) : _viewportHeight;
             if (width == 0 || height == 0) return true;
             ExecuteViewportPick(width, height,
                 prepared.GetViewMatrix(), prepared.GetProjectionMatrix((float)width / height),
@@ -8054,17 +8087,46 @@ public partial class Viewport : UiPanel
         _prevImageMin = imageMin;
         _prevImageSize = imageSize;
 
+        DrawCameraPreviewContents(spawned, detached: false);
+        ImGui.End();
+    }
+
+    internal bool DetachedPreviewFocused { get; private set; }
+
+    internal unsafe void RenderNativeDetachedPreview()
+    {
+        DetachedPreviewFocused = false;
+        if (!Undocked || VeldridContext.Presenter == null) return;
+        using var scope = FrameProfiler.Shared.Measure(ProfileStage.PreviewWindow);
+        var windowClass = new ImGuiWindowClass { ViewportFlagsOverrideSet = ImGuiViewportFlags.NoAutoMerge };
+        ImGui.SetNextWindowClass(&windowClass);
+        ImGui.SetNextWindowSize(new Vector2(640, 420), ImGuiCond.FirstUseEver);
+        bool open = true;
+        bool expanded = ImGui.Begin(Localization.Label("text.common.camera_view", "Camera View###DetachedCameraPreview"),
+            ref open, ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoScrollbar);
+        DetachedPreviewFocused = ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows);
+        if (expanded && open) DrawCameraPreviewContents(GetSpawnedCamerasPublic(), detached: true);
+        ImGui.End();
+        if (!open) DockToInlineVisible();
+    }
+
+    internal unsafe void DrawCameraPreviewContents(List<CameraSceneObject> spawned, bool detached)
+    {
         var (activeCam, sceneObj) = DrawCameraDropdown(spawned);
 
         ImGui.SameLine();
         DrawRuleOfThirdsToggle();
 
         ImGui.SameLine();
-        if (ViewportIcons.Button("vpPopOut", ViewportIcons.PopOut, Localization.T("text.panel.viewport.pop")))
+        if (detached ? ViewportIcons.Button("vpDock", ViewportIcons.Dock, Localization.T("text.window.camera.dock")) :
+            ViewportIcons.Button("vpPopOut", ViewportIcons.PopOut, Localization.T("text.panel.viewport.pop")))
         {
-            Undocked = true;
-            PopRequested?.Invoke();
-            ImGui.End();
+            if (detached) DockToInlineVisible();
+            else
+            {
+                Undocked = true;
+                if (VeldridContext.Presenter == null) PopRequested?.Invoke();
+            }
             return;
         }
 
@@ -8092,7 +8154,8 @@ public partial class Viewport : UiPanel
         }
 
         ImGui.SameLine();
-        DrawRenderModeSelector("PreviewInlineHeader", 176f);
+        DrawRenderModeSelector(detached ? "PreviewWindowHeader" : "PreviewInlineHeader", detached ? 176f * UiTheme.Scale : 176f);
+        if (detached) ImGui.Separator();
 
         var avail = ImGui.GetContentRegionAvail();
         if (avail.X >= 4 && avail.Y >= 4)
@@ -8100,8 +8163,7 @@ public partial class Viewport : UiPanel
             Vector2 drawSize = GetPreviewDrawSize(avail);
             uint w = (uint)Math.Max(1, (int)MathF.Round(drawSize.X));
             uint h = (uint)Math.Max(1, (int)MathF.Round(drawSize.Y));
-            ResizeFboPublic(w, h);
-            RenderScenePublic(activeCam, sceneObj, w, h);
+            ulong image = RenderCameraPreview(activeCam, sceneObj, w, h);
 
             Vector2 startPos = ImGui.GetCursorPos();
             if (avail.X > drawSize.X)
@@ -8117,7 +8179,7 @@ public partial class Viewport : UiPanel
 
             RenderTransparencyBackground(previewImageMin, previewImageSize);
             ImGui.Image(
-                new ImTextureRef(texId: (ulong)_previewColorTex),
+                new ImTextureRef(texId: image),
                 drawSize,
                 new Vector2(0, 1),
                 new Vector2(1, 0));
@@ -8136,7 +8198,6 @@ public partial class Viewport : UiPanel
                 RenderFpsOverlay(previewImageMin, previewImageSize, Corner.BottomRight);
         }
 
-        ImGui.End();
     }
 
     public (Camera, CameraSceneObject?) DrawCameraDropdown(List<CameraSceneObject> spawned)
@@ -8210,20 +8271,21 @@ public partial class Viewport : UiPanel
 
     /// <summary>
     /// Updates every camera view currently referenced by a scene object's
-    /// <see cref="SceneObject.CameraTextureObjectId"/> and assigns its stable GL
-    /// texture to that object's meshes.
+    /// <see cref="SceneObject.CameraTextureObjectId"/>. Each camera has a stable material
+    /// texture separate from the render target, including when a camera sees its own screen.
     /// </summary>
     public unsafe void UpdateCameraTextureFeeds()
     {
+        _editorFeedsPending = false;
         // Includes collection, feed rendering and texture copies, but not the visible preview.
         using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.CameraFeeds);
-        if (!IsPreviewViewport || Gl == null || MainViewport == null || _previewFbo == 0)
+        if (!IsPreviewViewport || Gl == null || MainViewport == null)
             return;
 
         var objects = new List<SceneObject>();
         foreach (var root in MainViewport.SceneObjects)
             CollectCameraTextureObjects(root, objects);
-        if (objects.Count == 0) return;
+        if (objects.Count == 0 && _cameraFeedTextures.Count == 0) return;
 
         var cameras = new Dictionary<string, CameraSceneObject>(StringComparer.Ordinal);
         foreach (var camera in GetSpawnedCamerasPublic())
@@ -8235,6 +8297,7 @@ public partial class Viewport : UiPanel
         // Allocate and assign all destinations first. This means feeds sample
         // the previous completed frame rather than the shared preview target,
         // avoiding recursive read/write feedback when cameras see screens.
+        var active = new HashSet<string>(StringComparer.Ordinal);
         foreach (var obj in objects)
         {
             if (!cameras.ContainsKey(obj.CameraTextureObjectId))
@@ -8242,11 +8305,15 @@ public partial class Viewport : UiPanel
                 obj.CameraTextureId = 0;
                 continue;
             }
-            uint texture = GetOrCreateCameraFeedTexture(obj.CameraTextureObjectId);
-            obj.CameraTextureId = texture;
-            foreach (var mesh in obj.Visuals)
-                mesh.TextureId = texture;
+            active.Add(obj.CameraTextureObjectId);
+            obj.CameraTextureId = GetOrCreateCameraFeedTexture(obj.CameraTextureObjectId);
         }
+        foreach (string unused in _cameraFeedTextures.Keys.Where(id => !active.Contains(id)).ToArray())
+        {
+            VeldridTextureAssets.Delete(Gl, _cameraFeedTextures[unused]);
+            _cameraFeedTextures.Remove(unused);
+        }
+        if (active.Count == 0) return;
 
         bool overlays = OverlaysEnabled;
         bool renderFeedsHighQuality =
@@ -8257,12 +8324,6 @@ public partial class Viewport : UiPanel
         _profilingCameraFeeds = true;
         try
         {
-            // RenderScenePublic sets the GL viewport, but it does not allocate
-            // its attachments. Ensure the shared preview FBO really is the
-            // feed resolution before rendering/copying; otherwise a small UI
-            // preview leaves the remainder of the 512x512 copy stale.
-            ResizeFboPublic(CameraFeedSize, CameraFeedSize);
-
             foreach (var cameraId in objects.Select(o => o.CameraTextureObjectId).Distinct(StringComparer.Ordinal))
             {
                 if (!cameras.TryGetValue(cameraId, out var camera)) continue;
@@ -8270,6 +8331,10 @@ public partial class Viewport : UiPanel
 
                 camera.SyncCameraToTransform();
                 FrameProfiler.Shared.Count(ProfileCounter.CameraFeedRenderInvocations);
+                _cameraFeedRevision++;
+                if (TryRenderNativeCamera(camera.ViewCamera, camera, CameraFeedSize, CameraFeedSize, destination, renderFeedsHighQuality, out _))
+                    continue;
+                ResizeFboPublic(CameraFeedSize, CameraFeedSize);
                 RenderScenePublic(camera.ViewCamera, camera, CameraFeedSize, CameraFeedSize,
                     highQuality: renderFeedsHighQuality, applyCameraEffects: true);
 
@@ -8284,6 +8349,7 @@ public partial class Viewport : UiPanel
                 Gl.BlitFramebuffer(0, 0, (int)CameraFeedSize, (int)CameraFeedSize,
                     0, 0, (int)CameraFeedSize, (int)CameraFeedSize,
                     ClearBufferMask.ColorBufferBit, GLEnum.Linear);
+                if (VeldridContext.Assets is { } assets) assets.GetFeed(destination).Latest = VeldridTextureAssets.CameraFeed.Writer.OpenGL;
             }
         }
         finally
@@ -8297,6 +8363,7 @@ public partial class Viewport : UiPanel
     private static void CollectCameraTextureObjects(SceneObject obj, List<SceneObject> result)
     {
         if (!string.IsNullOrEmpty(obj.CameraTextureObjectId)) result.Add(obj);
+        else obj.CameraTextureId = 0;
         foreach (var child in obj.Children)
             CollectCameraTextureObjects(child, result);
     }
@@ -8307,23 +8374,66 @@ public partial class Viewport : UiPanel
 
         Gl!.GenTextures(1, out uint texture);
         Gl.BindTexture(GLEnum.Texture2D, texture);
-        Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, CameraFeedSize, CameraFeedSize,
-            0, GLEnum.Rgba, GLEnum.UnsignedByte, null);
+        // A self-referencing screen has transparent black history on its first frame.
+        byte[] initial = new byte[CameraFeedSize * CameraFeedSize * 4];
+        using (var transfer = new GlTextureBridge.TransferState(Gl, read: false, texture))
+        fixed (byte* pixels = initial)
+            Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, CameraFeedSize, CameraFeedSize,
+                0, GLEnum.Rgba, GLEnum.UnsignedByte, pixels);
         Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Linear);
         Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Linear);
         Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)GLEnum.ClampToEdge);
         Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapT, (int)GLEnum.ClampToEdge);
         Gl.BindTexture(GLEnum.Texture2D, 0);
+        VeldridContext.Assets?.RegisterFeed(texture, CameraFeedSize, initial);
         _cameraFeedTextures[cameraId] = texture;
         return texture;
     }
 
-    public void RenderScenePublic(Camera cam, CameraSceneObject? sceneObj, uint w, uint h,
-        bool highQuality = false, bool applyCameraEffects = false, bool applyWatermark = false,
-        bool progressiveNuxTExport = false)
+    internal ulong RenderCameraPreview(Camera camera, CameraSceneObject? cameraObject, uint width, uint height)
     {
-        if (Gl == null || MainViewport == null) return;
-        using var uncachedPreparation = SceneObject.SuspendRenderEvaluation();
+        // The detached preview can still be visible while the main viewport is collapsed.
+        if (_editorFeedsPending) UpdateCameraTextureFeeds();
+        Gizmo = MainViewport!.Gizmo;
+        _displayPreviewWidth = width;
+        _displayPreviewHeight = height;
+        UsesOpenGlScene = !TryRenderNativeCamera(camera, cameraObject, width, height, 0, false, out var image);
+        if (!UsesOpenGlScene) return image;
+        ResizeFboPublic(width, height);
+        RenderScenePublic(camera, cameraObject, width, height);
+        return _previewColorTex;
+    }
+
+    private bool TryRenderNativeCamera(Camera camera, CameraSceneObject? cameraObject, uint width, uint height,
+        uint feedId, bool highQuality, out ulong image)
+    {
+        image = 0;
+        if (VeldridContext.SceneRenderer is not { } renderer || MainViewport is not { } main || _showHiddenObjects ||
+            main.GetVeldridFallbackReason() != null || (feedId == 0 && main._useNuxT &&
+            _viewportRenderMode == ViewportRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined))
+            return false;
+        using var preparation = SceneObject.SuspendRenderEvaluation();
+        PrepareCameraScene();
+        try
+        {
+            var presenter = VeldridContext.Presenter;
+            if (presenter == null && feedId == 0) ResizeFboPublic(width, height);
+            image = main.RenderVeldridScene(renderer, VeldridContext.PostProcessor!, camera, cameraObject, width, height,
+                Vector2.Zero, new Vector2(width, height), presenter, this,
+                feedId != 0 ? VeldridContext.Assets!.GetFeed(feedId) : null, highQuality);
+            return feedId != 0 || image != 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[Veldrid] Camera {(feedId == 0 ? "preview" : "feed")} failed: {ex}. Reverting to OpenGL.");
+            main.InvalidateNativeThumbnail();
+            VeldridContext.DisableSceneRenderer();
+            return false;
+        }
+    }
+
+    private void PrepareCameraScene()
+    {
         Mesh.DeltaTime = ImGui.GetIO().DeltaTime;
         bool timelinePlaying = Timeline.Instance?.IsPlaying ?? false;
         Mesh.AnimatedTextureTimelineTimeSeconds = (Timeline.Instance?.CurrentFrame ?? 0) /
@@ -8333,11 +8443,21 @@ public partial class Viewport : UiPanel
             using var particleScope = FrameProfiler.Shared.Measure(ProfileStage.ParticleUpdate);
             UpdateParticleSpawners(SceneObjects, (float)Mesh.DeltaTime, timelinePlaying);
         }
-        InverseKinematicsSolver.Evaluate(MainViewport.SceneObjects, Timeline.Instance?.CurrentFrame ?? 0, Timeline.Instance?.Framerate ?? 30f);
+        InverseKinematicsSolver.Evaluate(MainViewport!.SceneObjects, Timeline.Instance?.CurrentFrame ?? 0, Timeline.Instance?.Framerate ?? 30f);
         UpdateWiggle();
         UpdateCloth();
         UpdateProceduralEffects(MainViewport.SceneObjects, GetTimelineEffectTimeSeconds());
+    }
 
+    public void RenderScenePublic(Camera cam, CameraSceneObject? sceneObj, uint w, uint h,
+        bool highQuality = false, bool applyCameraEffects = false, bool applyWatermark = false,
+        bool progressiveNuxTExport = false)
+    {
+        if (Gl == null || MainViewport == null) return;
+        VeldridContext.SyncCameraFeedsToGl();
+        using var uncachedPreparation = SceneObject.SuspendRenderEvaluation();
+        PrepareCameraScene();
+        bool timelinePlaying = Timeline.Instance?.IsPlaying ?? false;
         // Render substages/counters aggregate across all views; feed time stays out of PreviewScene.
         using var sceneScope = FrameProfiler.Shared.Measure(
             _profilingCameraFeeds ? ProfileStage.CameraFeeds : ProfileStage.PreviewScene);
@@ -8630,11 +8750,7 @@ public partial class Viewport : UiPanel
         }
 
         // ── Pending pick (left-click) → GPU colour-ID pass ───────────────────
-        if (interactivePreview && _pendingPreviewPick is { } point)
-        {
-            _pendingPreviewPick = null;
-            ExecuteViewportPick(w, h, view, proj, MainViewport.SceneObjects, Vector2.Zero, point.Size, point.Offset, point.Ctrl);
-        }
+        if (interactivePreview) ExecutePreviewPick(w, h, view, proj, null);
 
         Gl.Disable(GLEnum.CullFace);
         Gl.Disable(GLEnum.DepthTest);
@@ -8647,13 +8763,20 @@ public partial class Viewport : UiPanel
         Array.Clear(Mesh.PointShadowCubeTextures, 0, Mesh.PointShadowCubeTextures.Length);
     }
 
+    private void ExecutePreviewPick(uint width, uint height, mat4 view, mat4 projection, VeldridSceneRenderer? renderer)
+    {
+        if (_pendingPreviewPick is not { } point) return;
+        _pendingPreviewPick = null;
+        ExecuteViewportPick(width, height, view, projection, MainViewport!.SceneObjects, Vector2.Zero, point.Size, point.Offset, point.Ctrl, renderer);
+    }
+
     public unsafe void HandleFreeFlyPublic(Camera cam, CameraSceneObject? sceneObj, bool hovered, Vector2 imageMin, Vector2 imageSize)
     {
         var io = ImGui.GetIO();
         bool keyboardBlocked = io.WantTextInput || io.AppFocusLost || Keybinds.IsCapturing;
         if (keyboardBlocked || !ImGui.IsMouseDown(ImGuiMouseButton.Right))
             _previewInput.StopFreeFly();
-        if (HandleObjectPlacementInput(cam, sceneObj, hovered, imageMin, imageSize, true) ||
+        if (HandleObjectPlacementInput(cam, sceneObj, hovered, imageMin, imageSize, true, UsesOpenGlScene ? null : VeldridContext.SceneRenderer) ||
             HandleDepthOfFieldFocusInput(sceneObj, hovered, imageMin, imageSize))
         {
             _previewInput.ClearPendingPick();
@@ -8772,7 +8895,7 @@ public partial class Viewport : UiPanel
         renderComplete = true;
         completedSamples = 0;
         totalSamples = 0;
-        if (Gl == null || MainViewport == null || _previewFbo == 0 || w == 0 || h == 0)
+        if (Gl == null || MainViewport == null || w == 0 || h == 0)
             return false;
 
         var spawned = GetSpawnedCamerasPublic();

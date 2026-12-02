@@ -1088,6 +1088,8 @@ internal static partial class Program
             tests = [("Veldrid selection, surface placement and camera focus match OpenGL", _ => RunVeldridGraphics(VeldridChecks.Picking))];
         if (args.Contains("--veldrid-presentation-graphics", StringComparer.Ordinal))
             tests = [("Veldrid texture ownership and native editor presentation", VeldridPresentationGraphics)];
+        if (args.Contains("--veldrid-camera-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid live camera feeds, preview windows and GL compatibility", f => VeldridPresentationGraphics(f, cameraOnly: true))];
         int miBenchmark = Array.IndexOf(args, "--mi-benchmark-project");
         if (miBenchmark >= 0)
         {

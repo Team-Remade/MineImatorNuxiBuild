@@ -162,6 +162,7 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-overlay-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-picking-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-presentation-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-camera-graphics
 ```
 
 Coverage and prerequisites:
@@ -294,6 +295,10 @@ Coverage and prerequisites:
   explicit thumbnail capture (including selection edges), queued editor clicks, native selection/light
   presentation without a scene readback or GL UI import, and runtime recovery. A deliberate bad
   native image ID logs a presentation failure before the OpenGL recovery assertion.
+- `--veldrid-camera-graphics`: D3D11/Vulkan camera screens and preview pixels, stable
+  512x512 feeds, feedback, actual dock/pop presentation, preview resize, picking/focus,
+  HDR-to-RGBA8 conversion, main thumbnail isolation, OpenGL export and fallback history.
+  The ordinary native path must not read back a scene or transfer a feed through GL.
 - `--block-rotation-graphics`: OpenGL 3.3; button mounting/facing (including legacy
   stone and wooden buttons), trapdoors, both door halves, multipart rotations,
   legacy and modern wood/nether fences, gate alignment, pane connections and
@@ -895,7 +900,9 @@ frame-scoped. The editor draws ImGui and presents on the selected device. Its vi
 GLFW window has **no client API**; a separate hidden GL window owns the compatibility
 context. Use `WindowHandle` for input, placement, docking and title changes;
 `GlContextHandle` for current-context calls and camera-window resource sharing.
-The startup splash and separate camera window still use their OpenGL ImGui backends.
+The startup splash still uses its OpenGL ImGui backend. With native presentation,
+the camera pop-out is an ImGui platform window on its own swapchain. Only the OpenGL
+presenter creates a separate compatibility `CameraWindow`, lazily on undocking.
 
 What the Veldrid viewport covers:
 
@@ -932,7 +939,8 @@ What the Veldrid viewport covers:
   to the nearest/farthest on the GPU. Only one float comes back per focus request.
   The shared lens shader limits its feather to the aperture radius so depth rounding
   cannot blur an in-focus edge when the focus range is zero.
-  Camera previews and OpenGL fallback frames allocate their GL pick framebuffer on demand.
+  Native previews pick with their own view/projection, not the main camera's.
+  OpenGL fallback frames allocate their GL pick framebuffer on demand.
 - Camera effects (`VeldridCameraEffects`, assembled by `Viewport.BuildVeldridEffects` in the
   OpenGL order): transparent-background alpha resolve, colour management, colour correction
   with the camera material, vignette, chromatic aberration, distort, heat distort, FXAA, film
@@ -975,9 +983,9 @@ How the port works:
   flip. Keep this convention for every new Veldrid target or shader.
 - `VeldridFullscreenPass` runs one adapted shader over a target (`Set("uSize", 4f)`,
   `SetTexture("uScene", view, sampler)`), from a vertex-less triangle or from the shared backdrop
-  quad. `VeldridPostProcessor` owns the passes, samplers and the ping-pong target and runs an
+  quad. `VeldridPostProcessor` owns the passes, samplers and the ping-pong targets and runs an
   ordered `IVeldridPostEffect` list. `EndFrameNative` returns a borrowed final view (including
-  ping-pong results and native mesh overlays) valid until the next `BeginFrame`. Scene
+  ping-pong results and native mesh overlays) valid until the next frame for that view. Scene
   and UI commands use the same device queue; wait for the scene fence before reusing its
   resources, not for a CPU copy. Staging is allocated only for explicit captures and the
   GL composition path (`EndFrame`). Keep the main viewport's flipped image UVs.
@@ -986,9 +994,17 @@ How the port works:
   use, drops the CPU snapshot, and owns the texture/view until replacement or deletion.
   Publish in-place changes (including leaf alpha and file reloads) too. `Delete` defers
   name recycling until queued UI draws finish; use it for the matching owner cleanup.
-  OpenGL-only runs create no native snapshots. Unregistered GL render targets, camera
-  feeds and plug-in textures are not immutable assets: bridge their current contents
+  OpenGL-only runs create no native snapshots. Unregistered GL render targets and
+  plug-in textures are not immutable assets: bridge their current contents
   for the frame. Never persist one of those copies by GL name alone.
+- Camera renders share scene geometry and programs, but Main, Preview and Feed have
+  independent depth, colour and post-process scratch targets. `FinishFrame` publishes
+  each feed to its stable RGBA8 material texture on the GPU, **after** it is no longer
+  sampling that texture. A self-reference sees the previous image; cross-references see
+  the last completed update in scene traversal order. Native previews, UI and materials
+  use device views. A GL consumer synchronizes native-written feeds on demand, and the
+  first native consumer uploads any newer GL-written history. Removing the last
+  reference retires both the native target and its GL alias after queued UI draws.
 - `VeldridImGuiRenderer` handles draw-list offsets, clipping, DPI, atlas create/update/
   destroy and the swapchains of detached editor panels. ImGui IDs above the GL `uint`
   range identify native views; no framebuffer readback is needed to show the scene.
@@ -1012,8 +1028,8 @@ pass's settings, skip rules and uniforms; add a case to `VeldridEffectParity`
 `Viewport.BuildVeldridEffects` (or remove its type from `GetVeldridFallbackReason`); and list new
 shaders in `VeldridFullscreenShaders` so the CPU compile check covers them.
 
-The next steps are moving camera feeds/previews and exports to
-native render destinations, then retiring compatibility texture aliases. Shader graphs,
+The next step is moving exports to native render destinations, then retiring
+compatibility texture aliases. Shader graphs,
 screen-space optics, fog volumes, NuxT and the GLFW platform backend remain.
 Native presentation is not a claim that the whole editor is GL-free or faster: GL-only
 images still incur transfers. Verify the active backend and transfer counts when testing.

@@ -114,7 +114,7 @@ internal static class VeldridCameraEffects
         }
     }
 
-    private sealed class GlowEffect(float strength, float size, bool transparent, bool capture) : IVeldridPostEffect
+    private sealed class GlowEffect(float strength, float size, bool transparent, bool capture, bool composite) : IVeldridPostEffect
     {
         public void Apply(VeldridPostContext context)
         {
@@ -150,6 +150,7 @@ internal static class VeldridCameraEffects
             }
 
             if (capture) context.Copy(glow, context.Scratch(2, HdrScratchFormat));
+            if (!composite) return;
             SetCommon(glow.SampleableTextureView, 2);
             pass.Set("uStrength", strength);
             if (transparent)
@@ -270,13 +271,13 @@ internal static class VeldridCameraEffects
         return effects;
     }
 
-    public static IVeldridPostEffect? Glow(PropertiesPanel? settings, bool capture)
+    public static IVeldridPostEffect? Glow(PropertiesPanel? settings, bool capture, bool composite = true)
     {
         if (settings is not { GlowEnabled: true }) return null;
         float strength = Math.Clamp(settings.GlowStrength, 0f, 2f);
         float size = Math.Clamp(settings.GlowSize, 0f, 20f);
         return strength > 0f && size > 0f
-            ? new GlowEffect(strength, size, settings.TransparentBackground, capture)
+            ? new GlowEffect(strength, size, settings.TransparentBackground, capture, composite)
             : null;
     }
 

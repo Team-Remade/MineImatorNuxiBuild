@@ -41,6 +41,7 @@ public sealed class VeldridPostContext
     public VeldridFramebuffer Scratch(int index, PixelFormat? colorFormat = null, uint divisor = 1)
     {
         ArgumentOutOfRangeException.ThrowIfZero(divisor);
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
         return Processor.GetScratchTarget(index, 1 + (Width - 1) / divisor, 1 + (Height - 1) / divisor,
             colorFormat ?? Scene.ColorFormat);
     }
@@ -79,8 +80,8 @@ public sealed class VeldridPostProcessor : IDisposable
 {
     private readonly Dictionary<(string Vertex, string Fragment, VertexLayoutDescription? Layout, bool RemapDepth), VeldridFullscreenPass> _passes = new();
     private readonly Dictionary<(SamplerFilter, SamplerAddressMode, SamplerAddressMode), Sampler> _samplers = new();
-    private readonly Dictionary<int, VeldridFramebuffer> _scratchTargets = new();
-    private VeldridFramebuffer? _spare;
+    internal VeldridSceneRenderer.View ActiveView { private get; set; }
+    private readonly Dictionary<(VeldridSceneRenderer.View, int), VeldridFramebuffer> _scratchTargets = new();
     private DeviceBuffer? _backdropQuad;
     private bool _disposed;
 
@@ -132,13 +133,13 @@ public sealed class VeldridPostProcessor : IDisposable
     internal VeldridFramebuffer GetScratchTarget(int index, uint width, uint height, PixelFormat colorFormat)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
-        if (_scratchTargets.TryGetValue(index, out var target) &&
+        var key = (ActiveView, index);
+        if (_scratchTargets.TryGetValue(key, out var target) &&
             target.Width == width && target.Height == height && target.ColorFormat == colorFormat)
             return target;
         var replacement = new VeldridFramebuffer(Device, width, height, hasDepth: false, colorFormat: colorFormat);
         target?.Dispose();
-        return _scratchTargets[index] = replacement;
+        return _scratchTargets[key] = replacement;
     }
 
     public VeldridPostProcessor(GraphicsDevice device)
@@ -181,13 +182,8 @@ public sealed class VeldridPostProcessor : IDisposable
         ArgumentNullException.ThrowIfNull(commands);
         ArgumentNullException.ThrowIfNull(scene);
         if (effects.Count == 0) return scene;
-        if (_spare == null || _spare.Width != scene.Width || _spare.Height != scene.Height ||
-            _spare.ColorFormat != scene.ColorFormat)
-        {
-            _spare?.Dispose();
-            _spare = new VeldridFramebuffer(Device, scene.Width, scene.Height, hasDepth: false, colorFormat: scene.ColorFormat);
-        }
-        var context = new VeldridPostContext(this, commands, scene, _spare);
+        var spare = GetScratchTarget(-1, scene.Width, scene.Height, scene.ColorFormat);
+        var context = new VeldridPostContext(this, commands, scene, spare);
         foreach (var effect in effects) effect.Apply(context);
         return context.Current;
     }
@@ -204,8 +200,6 @@ public sealed class VeldridPostProcessor : IDisposable
         _disposed = true;
         foreach (var pass in _passes.Values) pass.Dispose();
         _passes.Clear();
-        _spare?.Dispose();
-        _spare = null;
         foreach (var target in _scratchTargets.Values) target.Dispose();
         _scratchTargets.Clear();
         _backdropQuad?.Dispose();

@@ -13,7 +13,9 @@ internal sealed unsafe class VeldridImGuiRenderer : IDisposable
 {
     // The lower 32 bits of the ID space belong to compatibility OpenGL texture names.
     internal const ulong SceneImage = 1UL << 32;
+    internal const ulong PreviewImage = SceneImage + 1;
     internal TextureView? SceneView { get; set; }
+    internal TextureView? PreviewView { get; set; }
     internal int LegacyImageReads { get; private set; }
     internal int PresentedWindows { get; private set; }
 
@@ -36,7 +38,7 @@ internal sealed unsafe class VeldridImGuiRenderer : IDisposable
     private readonly Dictionary<uint, (VeldridTexture Texture, bool Linear)> _legacyImages = [];
     private readonly Dictionary<uint, Swapchain> _windows = [];
     private readonly Dictionary<ulong, ResourceSet> _sets = [];
-    private ulong _nextAtlas = SceneImage + 1;
+    private ulong _nextAtlas = PreviewImage + 1;
     private ImGuiContextPtr _ownerContext;
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void DestroyViewport(ImGuiViewport* viewport);
@@ -291,6 +293,7 @@ internal sealed unsafe class VeldridImGuiRenderer : IDisposable
         bool linear = true;
         if (id == 0) view = _unbound.TextureView;
         else if (id == SceneImage) view = SceneView ?? throw new InvalidOperationException("No native viewport image for this frame.");
+        else if (id == PreviewImage) view = PreviewView ?? throw new InvalidOperationException("No native camera preview for this frame.");
         else if (_atlas.TryGetValue(id, out var atlas)) view = atlas.TextureView;
         else if (id > uint.MaxValue) throw new InvalidOperationException($"Unknown native ImGui texture ID {id}.");
         else if (_assets.TryResolve((uint)id, out var asset, out linear)) view = asset.TextureView;

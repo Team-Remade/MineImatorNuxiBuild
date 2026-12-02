@@ -515,7 +515,7 @@ public class MainWindow : Window
                 _cameraViewport.GlfwApiPreview = Glfw;
                 _cameraViewport.GlfwWindowPreview = windowHandle;
             }
-            _cameraViewport.InitPreviewViewport(320, 200);
+            if (VeldridContext.SceneRenderer == null) _cameraViewport.InitPreviewViewport(320, 200);
             viewport.PreviewViewport = _cameraViewport;
         }
 
@@ -592,6 +592,7 @@ public class MainWindow : Window
 
         ImGui.End();
 
+        _cameraViewport?.BeginCameraViewsFrame();
         foreach (UiPanel panel in _panels)
         {
             using var panelTiming = FrameProfiler.Shared.Measure(panel switch
@@ -607,6 +608,7 @@ public class MainWindow : Window
             panel.Render();
         }
 
+        _cameraViewport?.RenderNativeDetachedPreview();
         HandleKeyboardShortcuts();
 
         using (FrameProfiler.Shared.Measure(ProfileStage.OtherPanels))
@@ -640,9 +642,11 @@ public class MainWindow : Window
         string transfers = VeldridContext.Presenter is { } ui
             ? $"Native UI window presents: {ui.PresentedWindows}; legacy UI image imports: {ui.LegacyImageReads}; " +
               $"scene readbacks: {VeldridContext.SceneRenderer?.SceneReadbacks}; pick texels: {VeldridContext.SceneRenderer?.PickTexelsRead}; " +
-              $"focus depth reads: {VeldridContext.SceneRenderer?.FocusDepthReads}; legacy material imports: {VeldridContext.SceneRenderer?.LegacyTextureImports}\n"
+              $"focus depth reads: {VeldridContext.SceneRenderer?.FocusDepthReads}; legacy material imports: {VeldridContext.SceneRenderer?.LegacyTextureImports}; " +
+              $"native camera previews/feeds: {VeldridContext.SceneRenderer?.CameraPreviewsRendered}/{VeldridContext.SceneRenderer?.CameraFeedsRendered}; " +
+              $"feed copies to/from GL: {VeldridContext.Assets?.FeedReadbacks}/{VeldridContext.Assets?.FeedUploads}\n"
             : "";
-        return $"Scene backend: {(_mainViewport?.UsesOpenGlScene == true ? "OpenGL" : sceneBackend)}\nUI: {(VeldridContext.Presenter == null ? "OpenGL" : sceneDevice!.BackendType.ToString())}; camera previews / exports: OpenGL\nGPU (OpenGL): {gpu}\nOpenGL: {glVersion}\nWindow framebuffer: {WindowWidth}x{WindowHeight}\n" +
+        return $"Scene backend: {(_mainViewport?.UsesOpenGlScene == true ? "OpenGL" : sceneBackend)}\nUI: {(VeldridContext.Presenter == null ? "OpenGL" : sceneDevice!.BackendType.ToString())}; camera preview: {(_cameraViewport?.UsesOpenGlScene == true ? "OpenGL" : sceneBackend)}; exports: OpenGL\nGPU (OpenGL): {gpu}\nOpenGL: {glVersion}\nWindow framebuffer: {WindowWidth}x{WindowHeight}\n" +
                transfers +
                $"FPS cap: {_preferencesPanel?.TargetFps ?? 60} (0 = unlimited)\n" +
                $"Main viewport: {_mainViewport?.GetProfilingDescription()}\n" +
@@ -789,7 +793,8 @@ public class MainWindow : Window
 
         if (Keybinds.Pressed("shadowDebug"))
         {
-            _mainViewport?.ToggleShadowDebugMode();
+            if (_cameraViewport?.DetachedPreviewFocused == true) _cameraViewport.ToggleShadowDebugMode();
+            else _mainViewport?.ToggleShadowDebugMode();
             return;
         }
 

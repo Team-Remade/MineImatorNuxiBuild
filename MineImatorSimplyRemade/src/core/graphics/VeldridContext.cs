@@ -18,6 +18,9 @@ public static class VeldridContext
     public static VeldridSceneRenderer? SceneRenderer { get; private set; }
     internal static VeldridImGuiRenderer? Presenter { get; private set; }
     private static VeldridTextureAssets? _assets;
+    internal static VeldridTextureAssets? Assets => _assets;
+    private static VeldridSceneRenderer? _retiredScene;
+    private static VeldridPostProcessor? _retiredPost;
     /// <summary>Runs the camera effects natively on <see cref="GraphicsDevice"/> (offscreen scene path only).</summary>
     public static VeldridPostProcessor? PostProcessor { get; private set; }
 
@@ -57,7 +60,7 @@ public static class VeldridContext
             if (_hasMainSwapchain) Presenter = new VeldridImGuiRenderer(GraphicsDevice, gl, _assets);
             SceneRenderer = new VeldridSceneRenderer(GraphicsDevice, gl, _assets);
             PostProcessor = new VeldridPostProcessor(GraphicsDevice);
-            Console.WriteLine($"[Veldrid] Scene: {GraphicsDevice.BackendType} ({GraphicsDevice.DeviceName}); presentation: {(Presenter == null ? "OpenGL bridge" : "native ImGui swapchain")}. Camera previews and exports use OpenGL.");
+            Console.WriteLine($"[Veldrid] Scene, camera previews and feeds: {GraphicsDevice.BackendType} ({GraphicsDevice.DeviceName}); presentation: {(Presenter == null ? "OpenGL bridge" : "native ImGui swapchain")}. Exports use OpenGL.");
         }
         catch
         {
@@ -147,6 +150,7 @@ public static class VeldridContext
     {
         CommandRecorder?.SubmitPending();
         if (Presenter == null) _assets?.EndUiFrame();
+        ReleaseRetiredScene();
     }
 
     public static unsafe SwapchainSource CreateSwapchainSource(Glfw glfw, WindowHandle* windowHandle)
@@ -183,17 +187,40 @@ public static class VeldridContext
 
     internal static void DisableSceneRenderer()
     {
-        GraphicsDevice?.WaitForIdle();
-        if (Presenter != null) Presenter.SceneView = null;
-        SceneRenderer?.Dispose();
+        if (SceneRenderer == null) return;
+        try { SyncCameraFeedsToGl(); }
+        catch (Exception ex)
+        {
+            // A lost device may no longer be readable. The next GL render regenerates the feeds.
+            Console.Error.WriteLine($"[Veldrid] Could not preserve camera feed history during OpenGL recovery: {ex}");
+        }
+        // A later preview can fail after ImGui has queued the main image. Keep both
+        // borrowed views alive through this presentation, even though new draws use GL.
+        _retiredScene = SceneRenderer;
+        _retiredPost = PostProcessor;
         SceneRenderer = null;
-        PostProcessor?.Dispose();
         PostProcessor = null;
+    }
+
+    internal static void SyncCameraFeedsToGl()
+    {
+        if (SceneRenderer != null) _assets?.SyncFeedsToGl(SceneRenderer);
+    }
+
+    private static void ReleaseRetiredScene()
+    {
+        if (_retiredScene == null) return;
+        if (Presenter != null) Presenter.SceneView = Presenter.PreviewView = null;
+        _retiredScene.Dispose();
+        _retiredPost?.Dispose();
+        _retiredScene = null;
+        _retiredPost = null;
     }
 
     public static void Dispose()
     {
         DisableSceneRenderer();
+        ReleaseRetiredScene();
         Presenter?.Dispose();
         Presenter = null;
         _assets?.Dispose();

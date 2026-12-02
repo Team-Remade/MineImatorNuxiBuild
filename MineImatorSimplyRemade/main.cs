@@ -25,7 +25,6 @@ public static class main
 
     private static Glfw Glfw { get; set; }
     private static MainWindow MainWindow { get; set; }
-    private static CameraWindow CameraWindow { get; set; }
     private static GL _gl;
     private static GL? _startupGl;
 
@@ -172,75 +171,33 @@ public static class main
             _startupGl = null;
             MainWindow.Show();
 
-            // ── Camera window ─────────────────────────────────────────────────────
-            // Created now (before the loop) with context sharing so it can access
-            // all textures/FBOs from the main window. Starts hidden; shown on demand.
-            Glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
-            Glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-            Glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
-
-            CameraWindow = new CameraWindow(Glfw, _gl, MainWindow);
-            CameraWindow.RenderingDebugRequested = MainWindow.ToggleRenderingDebug;
-            CameraWindow.MetricsOverlay = MainWindow.MetricsOverlay;
-            CameraWindow.SetClearColor(new vec4(0.1f, 0.1f, 0.1f, 1f));
-            // Each window owns its own ImGui context. Render() sets it current before
-            // every frame so the two contexts never interfere.
-            Glfw.MakeContextCurrent(CameraWindow.WindowHandle);
-            // No dockable panels in the camera preview window either - disable ini
-            // load/save for the same reason as the startup window above.
-            CameraWindow.SetupImgui(null);
-            // Restore main window context after camera window setup.
-            Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
-
-            // CameraWindow.SetupImgui() gave it its own independent ImGui context/style,
-            // which otherwise stays on ImGui's default blue theme forever. Apply the
-            // user's saved theme/accent to it now, and keep it in sync whenever the user
-            // changes theme/accent in Preferences (which only touches MainWindow's context).
             var preferencesPanel = MainWindow.GetPreferencesPanel();
-            if (preferencesPanel != null)
-            {
-                CameraWindow.UiScale = preferencesPanel.UiScale;
-                preferencesPanel.UiScaleChanged += scale => CameraWindow.UiScale = scale;
-                CameraWindow.WithContextCurrent(preferencesPanel.ApplyThemeAndAccentToCurrentContext);
-
-                preferencesPanel.ThemeChanged += _ =>
-                    CameraWindow.WithContextCurrent(preferencesPanel.ApplyThemeAndAccentToCurrentContext);
-                preferencesPanel.AccentColorChanged += _ =>
-                    CameraWindow.WithContextCurrent(preferencesPanel.ApplyThemeAndAccentToCurrentContext);
-            }
-
-            // Wire the camera viewport to this window.
-            // MainWindow.SetGL has already run, so GetCameraViewport() is valid.
             var camViewport = MainWindow.GetCameraViewport();
-            if (camViewport != null)
+            CameraWindow? legacyCamera = null;
+            CameraWindow CreateLegacyCamera()
             {
-                CameraWindow.Panel = camViewport;
-
-                void ShowUndockedCameraWindow()
+                Glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
+                Glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
+                Glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
+                var window = new CameraWindow(Glfw, _gl, MainWindow)
                 {
-                    // Update the camera viewport's GLFW references to point to the camera window
-                    // so that free-fly controls work correctly in the undocked window.
-                    camViewport.GlfwApiPreview = Glfw;
-                    camViewport.GlfwWindowPreview = CameraWindow.WindowHandle;
-
-                    Glfw.MakeContextCurrent(CameraWindow.WindowHandle);
-                    CameraWindow.Show();
-                    Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
-                }
-
-                // Pop button → show the window and mark undocked.
-                camViewport.PopRequested += ShowUndockedCameraWindow;
-
-                camViewport.HideRequested += () =>
-                {
-                    Glfw.MakeContextCurrent(CameraWindow.WindowHandle);
-                    CameraWindow.Hide();
-                    Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
+                    Panel = camViewport, RenderingDebugRequested = MainWindow.ToggleRenderingDebug,
+                    MetricsOverlay = MainWindow.MetricsOverlay
                 };
-
-                // Restore undocked preview window between launches.
-                if (camViewport.Undocked)
-                    ShowUndockedCameraWindow();
+                window.SetClearColor(new vec4(0.1f, 0.1f, 0.1f, 1f));
+                Glfw.MakeContextCurrent(window.WindowHandle);
+                window.SetupImgui(null);
+                Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
+                if (preferencesPanel != null)
+                {
+                    window.UiScale = preferencesPanel.UiScale;
+                    preferencesPanel.UiScaleChanged += scale => window.UiScale = scale;
+                    void ApplyTheme() => window.WithContextCurrent(preferencesPanel.ApplyThemeAndAccentToCurrentContext);
+                    ApplyTheme();
+                    preferencesPanel.ThemeChanged += _ => ApplyTheme();
+                    preferencesPanel.AccentColorChanged += _ => ApplyTheme();
+                }
+                return window;
             }
 
             byte* versionPtr = _gl.GetString(StringName.Version);
@@ -274,20 +231,26 @@ public static class main
                             MainWindow.Render();
                         }
 
-                        // CameraWindow.Render manages its own context switching.
-                        if (CameraWindow.ShouldClose)
+                        if (legacyCamera?.ShouldClose == true)
                         {
-                            if (camViewport != null) camViewport.DockToInlineVisible();
-                            CameraWindow.Hide();
-                            Glfw.SetWindowShouldClose(CameraWindow.WindowHandle, false);
+                            camViewport?.DockToInlineVisible();
+                            Glfw.SetWindowShouldClose(legacyCamera.WindowHandle, false);
                         }
-                        else if (IsWindowVisible())
+                        if (VeldridContext.Presenter == null && camViewport?.Undocked == true)
                         {
+                            legacyCamera ??= CreateLegacyCamera();
+                            camViewport.GlfwWindowPreview = legacyCamera.WindowHandle;
+                            if (!Glfw.GetWindowAttrib(legacyCamera.WindowHandle, WindowAttributeGetter.Visible)) legacyCamera.Show();
                             using (profiler.Measure(ProfileStage.PreviewWindow))
                             {
-                                CameraWindow.Render();
+                                legacyCamera.Render();
                                 Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
                             }
+                        }
+                        else if (legacyCamera != null && Glfw.GetWindowAttrib(legacyCamera.WindowHandle, WindowAttributeGetter.Visible))
+                        {
+                            legacyCamera.Hide();
+                            if (camViewport != null) camViewport.GlfwWindowPreview = MainWindow.WindowHandle;
                         }
                         using (profiler.Measure(ProfileStage.BackendEnd))
                             VeldridContext.EndFrame();
@@ -319,14 +282,17 @@ public static class main
             MainWindow.ShutdownWorldImporter();
             MainWindow.ShutdownViewportFramebuffers();
             MainWindow.ShutdownImgui();
-            Glfw.MakeContextCurrent(CameraWindow.WindowHandle);
-            CameraWindow.ShutdownImgui();
+            if (legacyCamera != null)
+            {
+                Glfw.MakeContextCurrent(legacyCamera.WindowHandle);
+                legacyCamera.ShutdownImgui();
+            }
 
             Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
             VeldridContext.Dispose();
 
             _gl.Dispose();
-            Glfw.DestroyWindow(CameraWindow.WindowHandle);
+            if (legacyCamera != null) Glfw.DestroyWindow(legacyCamera.WindowHandle);
             if (MainWindow.GlContextHandle != MainWindow.WindowHandle) Glfw.DestroyWindow(MainWindow.GlContextHandle);
             Glfw.DestroyWindow(MainWindow.WindowHandle);
             Glfw.Terminate();
@@ -380,12 +346,6 @@ public static class main
                 Thread.SpinWait(50);
             }
         }
-    }
-
-    private static unsafe bool IsWindowVisible()
-    {
-        // GLFW_VISIBLE attribute: 1 = visible, 0 = hidden.
-        return Glfw.GetWindowAttrib(CameraWindow.WindowHandle, WindowAttributeGetter.Visible);
     }
 
     private static StartupProgressState RemapStartupState(StartupProgressState progress)

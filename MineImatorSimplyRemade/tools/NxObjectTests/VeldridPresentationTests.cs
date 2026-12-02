@@ -8,6 +8,7 @@ using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.window;
+using MineImatorSimplyRemade.core.window.windows;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -28,7 +29,9 @@ internal static partial class Program
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static unsafe void KeepTestWindowHidden(ImGuiViewport* viewport) { }
 
-    private static unsafe void VeldridPresentationGraphics(Fixture fixture)
+    private static void VeldridPresentationGraphics(Fixture fixture) => VeldridPresentationGraphics(fixture, cameraOnly: false);
+
+    private static unsafe void VeldridPresentationGraphics(Fixture fixture, bool cameraOnly)
     {
         using var glfw = Glfw.GetApi();
         Check(glfw.Init(), "GLFW initialization");
@@ -162,6 +165,40 @@ internal static partial class Program
                 try
                 {
                     glfw.PollEvents();
+                    if (cameraOnly)
+                    {
+                        VeldridCameraOutputs(fixture, window, gl, ReadUi, Pixel);
+                        SelectionManager.Instance.Gizmo = viewport.Gizmo;
+                        injectInvalidId = true;
+                        window.Render();
+                        Check(VeldridContext.GraphicsDevice == null && window.WindowHandle == window.GlContextHandle,
+                            "Camera preview and feed resources survive presentation recovery");
+                        quad.Upload();
+                        viewport.Camera.Yaw = viewport.Camera.Pitch = 0f;
+                        viewport.Camera.Distance = 1f;
+                        viewport.Camera.FovY = MathF.PI / 2f;
+                        var fallback = new PanelViewport { MainViewport = viewport, Gl = gl, IsPreviewViewport = true, OverlaysEnabled = false };
+                        using (var cameraWindow = new CameraWindow(glfw, gl, window) { Panel = fallback })
+                        {
+                            glfw.MakeContextCurrent(cameraWindow.WindowHandle);
+                            cameraWindow.SetupImgui(null);
+                            try
+                            {
+                                cameraWindow.Render();
+                                Check(fallback.UsesOpenGlScene && glfw.GetCurrentContext() == window.GlContextHandle,
+                                    "The legacy camera window restores the shared scene context");
+                                var (rgba, width, height, _) = GlTextureBridge.Read(gl, fallback.ColorTexture);
+                                int lo = (int)((height / 4 * width + width * 3 / 8) * 4);
+                                int hi = (int)((height * 3 / 4 * width + width * 5 / 8) * 4);
+                                Check(rgba[lo] == 255 && rgba[lo+1] == 0 && rgba[hi] == 255 && rgba[hi+1] == 255,
+                                    "The fallback camera window displays the original texture orientation");
+                            }
+                            finally { fallback.DisposeFramebufferResources(); }
+                        }
+                        Console.WriteLine($"  {backend}: live camera feeds, preview swapchain, feedback, export and recovery matched.");
+                        ran++;
+                        continue;
+                    }
                     window.Render();
                     var first = ReadUi();
                     Equal(VeldridImGuiRenderer.SceneImage, lastSceneImage, "Viewport queued a native texture, not a GL name");
