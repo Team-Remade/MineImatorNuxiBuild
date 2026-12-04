@@ -60,7 +60,7 @@ public static class VeldridContext
             if (_hasMainSwapchain) Presenter = new VeldridImGuiRenderer(GraphicsDevice, gl, _assets);
             SceneRenderer = new VeldridSceneRenderer(GraphicsDevice, gl, _assets);
             PostProcessor = new VeldridPostProcessor(GraphicsDevice);
-            Console.WriteLine($"[Veldrid] Scene, camera previews and feeds: {GraphicsDevice.BackendType} ({GraphicsDevice.DeviceName}); presentation: {(Presenter == null ? "OpenGL bridge" : "native ImGui swapchain")}. Exports use OpenGL.");
+            Console.WriteLine($"[Veldrid] Scene, cameras and exports: {GraphicsDevice.BackendType} ({GraphicsDevice.DeviceName}); presentation: {(Presenter == null ? "OpenGL bridge" : "native ImGui swapchain")}. NuxT compute loads on first use.");
         }
         catch
         {
@@ -210,7 +210,7 @@ public static class VeldridContext
     private static void ReleaseRetiredScene()
     {
         if (_retiredScene == null) return;
-        if (Presenter != null) Presenter.SceneView = Presenter.PreviewView = null;
+        if (Presenter != null) Presenter.SceneView = Presenter.PreviewView = Presenter.ExportView = null;
         _retiredScene.Dispose();
         _retiredPost?.Dispose();
         _retiredScene = null;

@@ -153,6 +153,7 @@ public class MainWindow : Window
     private bool _closeRenderPopupRequested;
     private double _renderJobStartedAtSeconds;
     private uint _renderPreviewTexture;
+    private bool _nativeExportPreview;
     private int _renderPreviewWidth;
     private int _renderPreviewHeight;
     private RenderExporter? _renderExporter;
@@ -390,9 +391,11 @@ public class MainWindow : Window
         ReportStep(6, Localization.T("text.window.main.preparing_runtime"), Localization.T("text.window.main.model_import_systems_ready"), 1f);
 
         ReportStep(7, Localization.T("text.window.main.preparing_runtime"), Localization.T("text.window.main.compiling_shaders"), 0f);
-        BuiltInShaderCatalog.PrepareRasterPrograms(gl, (current, total, shader) =>
-            ReportStep(7, Localization.T("text.window.main.preparing_runtime"),
-                Localization.T("text.window.main.compiling_shaders"), (float)current / total, shader));
+        if (VeldridContext.SceneRenderer == null)
+            BuiltInShaderCatalog.PrepareRasterPrograms(gl, (current, total, shader) =>
+                ReportStep(7, Localization.T("text.window.main.preparing_runtime"),
+                    Localization.T("text.window.main.compiling_shaders"), (float)current / total, shader));
+        else Console.WriteLine("[Veldrid] OpenGL compatibility programs will load on first use.");
 
         Console.WriteLine("NuxT compute preparation deferred until GPU path tracing is first requested.");
         ReportStep(8, Localization.T("text.window.main.preparing_runtime"), Localization.T("text.window.main.compiling_shaders"), 1f);
@@ -646,7 +649,7 @@ public class MainWindow : Window
               $"native camera previews/feeds: {VeldridContext.SceneRenderer?.CameraPreviewsRendered}/{VeldridContext.SceneRenderer?.CameraFeedsRendered}; " +
               $"feed copies to/from GL: {VeldridContext.Assets?.FeedReadbacks}/{VeldridContext.Assets?.FeedUploads}\n"
             : "";
-        return $"Scene backend: {(_mainViewport?.UsesOpenGlScene == true ? "OpenGL" : sceneBackend)}\nUI: {(VeldridContext.Presenter == null ? "OpenGL" : sceneDevice!.BackendType.ToString())}; camera preview: {(_cameraViewport?.UsesOpenGlScene == true ? "OpenGL" : sceneBackend)}; exports: OpenGL\nGPU (OpenGL): {gpu}\nOpenGL: {glVersion}\nWindow framebuffer: {WindowWidth}x{WindowHeight}\n" +
+        return $"Scene backend: {(_mainViewport?.UsesOpenGlScene == true ? "OpenGL" : sceneBackend)}\nUI: {(VeldridContext.Presenter == null ? "OpenGL" : sceneDevice!.BackendType.ToString())}; camera preview: {(_cameraViewport?.UsesOpenGlScene == true ? "OpenGL" : sceneBackend)}; native export readbacks: {VeldridContext.SceneRenderer?.ExportReadbacks ?? 0}; native NuxT samples: {VeldridContext.SceneRenderer?.NuxTSamplesDispatched ?? 0}\nGPU (OpenGL): {gpu}\nOpenGL: {glVersion}\nWindow framebuffer: {WindowWidth}x{WindowHeight}\n" +
                transfers +
                $"FPS cap: {_preferencesPanel?.TargetFps ?? 60} (0 = unlimited)\n" +
                $"Main viewport: {_mainViewport?.GetProfilingDescription()}\n" +
@@ -1927,7 +1930,8 @@ public class MainWindow : Window
             ImGui.TextUnformatted($"Path-tracing samples: {_renderJobSampleCurrent}/{_renderJobSampleTotal} spp");
         ImGui.TextUnformatted(Localization.Format("text.window.main.elapsed_s", elapsed));
 
-        if (_renderPreviewTexture != 0 && _renderPreviewWidth > 0 && _renderPreviewHeight > 0)
+        bool nativePreview = _nativeExportPreview && VeldridContext.Presenter?.ExportView != null;
+        if ((nativePreview || !_nativeExportPreview && _renderPreviewTexture != 0) && _renderPreviewWidth > 0 && _renderPreviewHeight > 0)
         {
             ImGui.TextUnformatted(Localization.T("text.window.main.preview"));
             float maxWidth = 360f;
@@ -1941,10 +1945,10 @@ public class MainWindow : Window
 
             _cameraViewport?.RenderTransparencyBackground(ImGui.GetCursorScreenPos(), new Vector2(previewWidth, previewHeight));
             ImGui.Image(
-                new ImTextureRef(texId: (ulong)_renderPreviewTexture),
+                new ImTextureRef(texId: nativePreview ? VeldridImGuiRenderer.ExportImage : _renderPreviewTexture),
                 new Vector2(previewWidth, previewHeight),
-                new Vector2(0, 0),
-                new Vector2(1, 1));
+                new Vector2(0, nativePreview ? 1 : 0),
+                new Vector2(1, nativePreview ? 0 : 1));
         }
 
         ImGui.Separator();
@@ -2266,6 +2270,16 @@ public class MainWindow : Window
 
     private unsafe void UpdateRenderPreviewTexture(byte[] rgbPixels, int width, int height, bool rgba = false)
     {
+        if (_cameraViewport?.LastExportNative == true && VeldridContext.Presenter is { } presenter)
+        {
+            presenter.ExportView = VeldridContext.SceneRenderer!.ExportView;
+            _nativeExportPreview = true;
+            _renderPreviewWidth = width;
+            _renderPreviewHeight = height;
+            return;
+        }
+        bool reallocate = _nativeExportPreview || _renderPreviewTexture == 0;
+        _nativeExportPreview = false;
         if (GL == null)
             return;
 
@@ -2286,7 +2300,7 @@ public class MainWindow : Window
         GL.PixelStore(GLEnum.UnpackAlignment, 1);
         fixed (byte* p = rgbPixels)
         {
-            if (_renderPreviewWidth != width || _renderPreviewHeight != height)
+            if (reallocate || _renderPreviewWidth != width || _renderPreviewHeight != height)
             {
                 GL.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, (uint)width, (uint)height, 0, rgba ? PixelFormat.Rgba : PixelFormat.Rgb, GLEnum.UnsignedByte, p);
                 _renderPreviewWidth = width;

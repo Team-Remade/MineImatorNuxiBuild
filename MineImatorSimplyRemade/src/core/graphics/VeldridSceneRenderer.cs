@@ -31,9 +31,14 @@ namespace MineImatorSimplyRemade.core.graphics;
 /// </summary>
 public sealed partial class VeldridSceneRenderer : IDisposable
 {
-    internal enum View { Main, Preview, Feed }
+    internal enum View { Main, Preview, Feed, Export }
     private View _view;
-    private readonly VeldridFramebuffer?[] _targets = new VeldridFramebuffer?[3];
+    private readonly VeldridFramebuffer?[] _targets = new VeldridFramebuffer?[4];
+    private VeldridNuxTPrograms? _nuxt;
+    internal VeldridNuxTPrograms NuxT => _nuxt ??= new(_device);
+    internal int ExportReadbacks { get; private set; }
+    internal int NuxTSamplesDispatched => _nuxt?.SamplesDispatched ?? 0;
+    internal TextureView? ExportView { get; private set; }
     private const int MaxPointLights = 16;
 
     private readonly GraphicsDevice _device;
@@ -59,7 +64,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     private readonly Dictionary<string, (uint GlTexture, int Revision, VeldridTexture Texture)> _persistentTextures = new();
     private readonly Dictionary<Mesh, (int Version, VeldridMesh Mesh)> _staticGeometry = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Mesh>[] _geometryByView = [new(ReferenceEqualityComparer.Instance),
-        new(ReferenceEqualityComparer.Instance), new(ReferenceEqualityComparer.Instance)];
+        new(ReferenceEqualityComparer.Instance), new(ReferenceEqualityComparer.Instance), new(ReferenceEqualityComparer.Instance)];
     private HashSet<Mesh> _seenStaticGeometry => _geometryByView[(int)_view];
     private readonly List<IDisposable> _frameResources = new();
     // Targets of a given view can be resized; other views may already be queued for presentation.
@@ -803,7 +808,20 @@ public sealed partial class VeldridSceneRenderer : IDisposable
                     copy.Draw(_commands, feed.Framebuffer);
                 }
             }
-            if (destinationGlTexture.HasValue) Stage(_commands, final.ColorTexture);
+            if (_view == View.Export)
+            {
+                if (final.ColorFormat != Veldrid.PixelFormat.R8_G8_B8_A8_UNorm)
+                {
+                    var bytes = postProcessor!.GetScratchTarget(9, final.Width, final.Height, Veldrid.PixelFormat.R8_G8_B8_A8_UNorm);
+                    var copy = postProcessor.GetPass("nuxt_composite.frag");
+                    copy.SetTexture("uNuxT", final.ColorTextureView, postProcessor.PointClamp);
+                    copy.Set("uOutputSize", new vec2(final.Width, final.Height));
+                    copy.Draw(_commands, bytes.Framebuffer);
+                    final = bytes;
+                }
+                Stage(_commands, final.ColorTexture);
+            }
+            else if (destinationGlTexture.HasValue) Stage(_commands, final.ColorTexture);
             _commands.End();
             _recording = false;
             _device.SubmitCommands(_commands, _frameFence);
@@ -811,6 +829,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
             _submitted = true;
             if (_view == View.Main) _completedMain = final;
             else if (_view == View.Preview) CameraPreviewsRendered++;
+            else if (_view == View.Export) ExportView = final.ColorTextureView;
             if (feed != null)
             {
                 feed.Latest = VeldridTextureAssets.CameraFeed.Writer.Veldrid;
@@ -854,6 +873,29 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         SceneReadbacks++;
     }
 
+    internal unsafe byte[] ReadExport(bool rgba)
+    {
+        if (_view != View.Export || !_submitted || _staging == null)
+            throw new InvalidOperationException("No completed Veldrid export frame.");
+        CompleteSubmission();
+        int width = checked((int)_staging.Width), height = checked((int)_staging.Height), channels = rgba ? 4 : 3;
+        var result = new byte[checked(width * height * channels)];
+        var mapped = _device.Map(_staging, MapMode.Read);
+        try
+        {
+            for (int y = 0; y < height; y++)
+            {
+                var src = new ReadOnlySpan<byte>((byte*)mapped.Data + (height - 1 - y) * mapped.RowPitch, width * 4);
+                var dst = result.AsSpan(y * width * channels, width * channels);
+                if (rgba) src.CopyTo(dst);
+                else for (int x = 0; x < width; x++) src.Slice(x * 4, 3).CopyTo(dst.Slice(x * 3, 3));
+            }
+        }
+        finally { _device.Unmap(_staging); }
+        ExportReadbacks++;
+        return result;
+    }
+
     internal void CopyTextureToGl(Veldrid.Texture source, uint texture)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -874,8 +916,6 @@ public sealed partial class VeldridSceneRenderer : IDisposable
             _staging?.Dispose();
             _staging = _device.ResourceFactory.CreateTexture(TextureDescription.Texture2D(source.Width, source.Height,
                 1, 1, source.Format, TextureUsage.Staging));
-            _pixels = new byte[checked((int)(source.Width * source.Height) *
-                (source.Format == Veldrid.PixelFormat.R16_G16_B16_A16_Float ? 8 : 4))];
         }
         commands.CopyTexture(source, _staging);
     }
@@ -883,6 +923,9 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     private void UploadStaged(uint destination)
     {
         var staging = _staging!;
+        int size = checked((int)(staging.Width * staging.Height) *
+            (staging.Format == Veldrid.PixelFormat.R16_G16_B16_A16_Float ? 8 : 4));
+        if (_pixels.Length != size) _pixels = new byte[size];
         var mapped = _device.Map(staging, MapMode.Read);
         try
         {
@@ -907,7 +950,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     {
         ReleaseTransientResources();
         foreach (var mesh in _staticGeometry.Keys.Where(mesh =>
-            !_geometryByView[0].Contains(mesh) && !_geometryByView[1].Contains(mesh) && !_geometryByView[2].Contains(mesh)).ToArray())
+            !_geometryByView[0].Contains(mesh) && !_geometryByView[1].Contains(mesh) &&
+            !_geometryByView[2].Contains(mesh) && !_geometryByView[3].Contains(mesh)).ToArray())
         {
             _staticGeometry[mesh].Mesh.Dispose();
             _staticGeometry.Remove(mesh);
@@ -921,6 +965,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         if (_recording) { _commands.End(); _recording = false; }
         _device.WaitForIdle();
         CompleteSubmission();
+        _nuxt?.Dispose();
         DisposeNativeScenePass();
         DisposeEditorOverlays();
         _pickPass?.Dispose();

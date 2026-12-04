@@ -95,7 +95,7 @@ public partial class Mesh
     /// meshes keep per-mesh draws because their GPU inputs are per mesh.
     /// </summary>
     internal bool IsInstanceable =>
-        InstancingEnabled && _vao != 0 && _shader != null && _baseVertexData != null && Vertices.Count > 0 &&
+        InstancingEnabled && _vao != 0 && _baseVertexData != null && Vertices.Count > 0 &&
         ShapeKeys.Count == 0 && !HasClothGeometry && !IsSkinned && (GpuBend == null || GpuBend.Angle == vec3.Zero) &&
         !WindActive && !UsesDefaultWaterMaterial &&
         string.IsNullOrEmpty(AnimationKey) && CustomShader is not { Enabled: true } &&
@@ -111,7 +111,8 @@ public partial class Mesh
         if (ReferenceEquals(this, other)) return IsInstanceable;
         if (Vertices.Count != other.Vertices.Count || Indices?.Length != other.Indices?.Length) return false;
         if (!IsInstanceable || !other.IsInstanceable) return false;
-        if (_shader!.ShaderProgram != other._shader!.ShaderProgram) return false;
+        // All scene meshes use the same context-local built-in program, even before their first GL draw.
+        if (_gl != other._gl) return false;
         if (!InstanceStateEquals(other)) return false;
         var share = GetGeometryShare();
         return share != null && ReferenceEquals(share, other.GetGeometryShare());

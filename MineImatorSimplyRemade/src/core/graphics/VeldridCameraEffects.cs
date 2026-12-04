@@ -15,6 +15,16 @@ namespace MineImatorSimplyRemade.core.graphics;
 internal static class VeldridCameraEffects
 {
     private const PixelFormat HdrScratchFormat = PixelFormat.R16_G16_B16_A16_Float;
+    internal sealed class NuxTComposite(TextureView trace) : IVeldridPostEffect
+    {
+        public void Apply(VeldridPostContext context)
+        {
+            var pass = context.Processor.GetPass("nuxt_composite.frag");
+            pass.SetTexture("uNuxT", trace, context.Processor.LinearClamp);
+            pass.Set("uOutputSize", new vec2(context.Width, context.Height));
+            context.DrawOverCurrent(pass, VeldridFullscreenPass.BlendMode.Alpha);
+        }
+    }
     /// <summary>Samples <c>uScene</c> from the current image, lets the caller set uniforms, then writes the spare image.</summary>
     private sealed class PassEffect(string shader, Action<VeldridFullscreenPass, VeldridPostContext> configure) : IVeldridPostEffect
     {

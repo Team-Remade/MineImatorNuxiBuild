@@ -561,8 +561,8 @@ internal static partial class Program
             "Toggling fill shadows refreshes NuxT directional visibility without rebuilding geometry.");
 
         var previewViewport = new Viewport { IsPreviewViewport = true, MainViewport = viewport };
-        object mainOutput = InvokeNuxTViewportMethod(viewport, "GetNuxTViewOutput", viewport)!;
-        object previewOutput = InvokeNuxTViewportMethod(viewport, "GetNuxTViewOutput", previewViewport)!;
+        object mainOutput = InvokeNuxTViewportMethod(viewport, "GetNuxTViewOutput", viewport, false)!;
+        object previewOutput = InvokeNuxTViewportMethod(viewport, "GetNuxTViewOutput", previewViewport, false)!;
         NuxTAssert(!ReferenceEquals(mainOutput, previewOutput),
             "The main viewport and camera preview must accumulate NuxT samples in independent output states.");
 

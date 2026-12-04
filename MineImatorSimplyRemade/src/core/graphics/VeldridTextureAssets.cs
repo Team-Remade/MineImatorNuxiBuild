@@ -103,13 +103,15 @@ internal sealed class VeldridTextureAssets : IDisposable
 
     internal void SyncFeedsToGl(VeldridSceneRenderer renderer)
     {
-        foreach (var (id, feed) in _feeds)
-        {
-            if (feed.Latest != CameraFeed.Writer.Veldrid || _pendingGlDeletes.Contains(id)) continue;
-            renderer.CopyTextureToGl(feed.Image.DeviceTexture, id);
-            feed.Latest = CameraFeed.Writer.Synchronized;
-            FeedReadbacks++;
-        }
+        foreach (var id in _feeds.Keys) SyncFeedToGl(renderer, id);
+    }
+
+    internal void SyncFeedToGl(VeldridSceneRenderer renderer, uint id)
+    {
+        if (!_feeds.TryGetValue(id, out var feed) || feed.Latest != CameraFeed.Writer.Veldrid || _pendingGlDeletes.Contains(id)) return;
+        renderer.CopyTextureToGl(feed.Image.DeviceTexture, id);
+        feed.Latest = CameraFeed.Writer.Synchronized;
+        FeedReadbacks++;
     }
 
     internal bool TryResolve(uint id, out VeldridTexture texture, out bool linear)

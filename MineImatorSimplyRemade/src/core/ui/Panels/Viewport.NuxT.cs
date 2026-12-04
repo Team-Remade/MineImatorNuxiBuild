@@ -18,7 +18,7 @@ public partial class Viewport
     public static bool StartWithNuxT;
 
     private bool _useNuxT = StartWithNuxT;
-    private readonly Dictionary<Viewport, NuxTViewOutput> _nuxtViewOutputs = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<(Viewport View, bool Export), NuxTViewOutput> _nuxtViewOutputs = new();
     private long _nuxtTextureCacheFrame = long.MinValue;
     private int _nuxtTextureCacheBytes;
     private NuxTScene? _nuxtCachedScene;
@@ -32,6 +32,7 @@ public partial class Viewport
     private int _nuxtLightingStamp = int.MinValue;
     private long _nuxtEditQuietUntil;
     private bool _nuxtEditingPaused;
+    private bool _nuxtExportInProgress;
     private readonly Dictionary<uint, NuxTTexture> _nuxtTextureCache = new();
     private const int NuxTTextureCacheLimit = 96 * 1024 * 1024;
     private const int NuxTScanObjectBudget = 256;
@@ -44,6 +45,7 @@ public partial class Viewport
         public NuxTProgressiveRenderer? Renderer;
         public NuxTComputeRenderer? ComputeRenderer;
         public bool ComputeUnavailable;
+        public bool Native;
         public string ComputeStatus = "GPU tracing unavailable";
         public uint Texture;
         public int Width;
@@ -51,6 +53,12 @@ public partial class Viewport
         public bool IsCurrent;
         public int RequestKey = int.MinValue;
     }
+
+    private readonly record struct NuxTImage(uint GlTexture, Veldrid.TextureView? NativeTexture = null);
+
+    private static NuxTImage CurrentNuxTImage(NuxTViewOutput output) =>
+        !output.IsCurrent ? default : output.Renderer == null && output.ComputeRenderer is { } compute
+            ? new(compute.OutputTexture, compute.NativeOutput) : new(output.Texture);
 
     private sealed class NuxTCaptureJob(bool verificationOnly)
     {
@@ -110,12 +118,12 @@ public partial class Viewport
             return "Raster viewport (select Rendered mode)";
 
         int samples = PropertiesPanel?.NuxTSamples ?? 32;
-        if (_nuxtViewOutputs.TryGetValue(renderView, out NuxTViewOutput? output))
+        if (_nuxtViewOutputs.TryGetValue((renderView, false), out NuxTViewOutput? output))
         {
-            if (output.ComputeRenderer is not null)
-                return $"{output.ComputeRenderer.CompletedSamples}/{samples} spp  ·  {output.ComputeRenderer.Status}";
             if (output.Renderer is not null && _nuxtCachedScene is not null)
                 return $"{output.Renderer.CompletedSamples}/{samples} spp  ·  {output.Renderer.Status}  ·  {output.ComputeStatus}";
+            if (output.ComputeRenderer is not null)
+                return $"{output.ComputeRenderer.CompletedSamples}/{samples} spp  ·  {output.ComputeRenderer.Status}";
         }
 
         return _nuxtPreparationStatus == "Idle" ? "Waiting to start" : _nuxtPreparationStatus;
@@ -166,9 +174,10 @@ public partial class Viewport
         ImGui.SameLine();
         ImGui.SetCursorPosY(itemY);
         ImGui.SetNextItemWidth(108f * UiTheme.Scale);
-        if (ImGui.BeginCombo("##vpRenderer", _useNuxT ? "NuxT" : "OpenGL"))
+        string raster = VeldridContext.GraphicsDevice?.BackendType.ToString() ?? "OpenGL";
+        if (ImGui.BeginCombo("##vpRenderer", _useNuxT ? "NuxT" : raster))
         {
-            if (ImGui.Selectable("OpenGL", !_useNuxT))
+            if (ImGui.Selectable(raster, !_useNuxT))
                 SetNuxTRenderer(false);
             if (ImGui.Selectable("NuxT", _useNuxT))
                 SetNuxTRenderer(true);
@@ -184,7 +193,7 @@ public partial class Viewport
             output.Renderer?.Dispose();
             output.ComputeRenderer?.Dispose();
             if (output.Texture != 0)
-                Gl?.DeleteTexture(output.Texture);
+                VeldridTextureAssets.Delete(Gl, output.Texture);
         }
         _nuxtViewOutputs.Clear();
         _nuxtSceneBuilder?.Dispose();
@@ -193,18 +202,32 @@ public partial class Viewport
         _nuxtCaptureInputKey = int.MinValue;
         _nuxtEditQuietUntil = 0;
         _nuxtEditingPaused = false;
+        _nuxtExportInProgress = false;
         _nuxtCompositeShader?.Dispose();
         _nuxtCompositeShader = null;
         _nuxtPreparationStatus = "Idle";
     }
 
-    private unsafe uint RenderNuxTImage(Camera activeCamera, CameraSceneObject? activeCameraObject, uint width,
-        uint height, bool finalOutput = false, Viewport? renderView = null, bool progressiveExport = false)
+    private NuxTImage RenderNuxTImage(Camera activeCamera, CameraSceneObject? activeCameraObject, uint width,
+        uint height, bool finalOutput = false, Viewport? renderView = null, bool progressiveExport = false,
+        VeldridSceneRenderer? native = null)
     {
         if (!_useNuxT || Gl == null || width == 0 || height == 0)
-            return 0;
+            return default;
 
-        NuxTViewOutput output = GetNuxTViewOutput(renderView ?? this);
+        NuxTViewOutput output = GetNuxTViewOutput(renderView ?? this, finalOutput);
+        // A preview of the same camera must not invalidate a partially exported frame
+        // (particularly when export includes hidden geometry that the editor excludes).
+        if (!finalOutput && _nuxtExportInProgress) return output.Native == (native != null) ? CurrentNuxTImage(output) : default;
+        if (finalOutput) _nuxtExportInProgress = progressiveExport;
+        if (output.Native != (native != null))
+        {
+            output.ComputeRenderer?.Dispose();
+            output.ComputeRenderer = null;
+            output.ComputeUnavailable = false;
+            output.IsCurrent = false;
+            output.Native = native != null;
+        }
         Camera camera = BuildPreparedCamera(activeCamera, activeCameraObject);
         Vector3 position = ToNumerics(camera.Position);
         mat4 cameraWorld = camera.GetViewMatrix().Inverse;
@@ -229,7 +252,7 @@ public partial class Viewport
         int renderHeight = Math.Max(1, (int)MathF.Round(height * settings.ResolutionScale));
 
         Viewport owner = MainViewport ?? this;
-        int inputKey = HashCode.Combine(Timeline.Instance?.CurrentFrame ?? 0);
+        int inputKey = HashCode.Combine(Timeline.Instance?.CurrentFrame ?? 0, owner._showHiddenObjects);
         if (inputKey != _nuxtCaptureInputKey)
         {
             _nuxtCaptureInputKey = inputKey;
@@ -242,7 +265,7 @@ public partial class Viewport
         }
 
         if (!finalOutput && ShouldPauseNuxTForInteraction(IsNuxTInteractionActive(), Stopwatch.GetTimestamp()))
-            return 0;
+            return default;
 
         PollNuxTSceneBuild();
         EnsureNuxTSceneScan(owner, camera.Position);
@@ -252,7 +275,7 @@ public partial class Viewport
         if (finalOutput)
             EnsureNuxTSceneReady(owner, camera.Position);
         if (_nuxtCapture is not null)
-            return 0;
+            return default;
 
         if (_nuxtCachedScene is { } scene)
         {
@@ -264,11 +287,11 @@ public partial class Viewport
                 output.IsCurrent = false;
             }
 
-            if (!output.ComputeUnavailable && NuxTComputeRenderer.IsSupported(Gl))
+            if (!output.ComputeUnavailable && (native != null || NuxTComputeRenderer.IsSupported(Gl)))
             {
                 try
                 {
-                    output.ComputeRenderer ??= new NuxTComputeRenderer(Gl);
+                    output.ComputeRenderer ??= native != null ? new NuxTComputeRenderer(native.NuxT) : new NuxTComputeRenderer(Gl);
                     if (output.ComputeRenderer.Render(scene, tracerCamera, renderWidth, renderHeight, settings,
                             transparentBackground: true, completeImmediately: finalOutput && !progressiveExport))
                     {
@@ -276,14 +299,16 @@ public partial class Viewport
                         output.Renderer = null;
                         output.IsCurrent = true;
                         _nuxtPreparationStatus = output.ComputeRenderer.Status;
-                        return output.ComputeRenderer.OutputTexture;
+                        return CurrentNuxTImage(output);
                     }
                     output.ComputeStatus = output.ComputeRenderer.Status;
+                    Console.Error.WriteLine($"[NuxT] {output.ComputeStatus}");
                 }
                 catch (Exception exception)
                 {
                     output.ComputeUnavailable = true;
                     output.ComputeStatus = $"GPU fallback: {exception.Message}";
+                    Console.Error.WriteLine($"[NuxT] {output.ComputeStatus}");
                     output.ComputeRenderer?.Dispose();
                     output.ComputeRenderer = null;
                 }
@@ -316,7 +341,7 @@ public partial class Viewport
                 _nuxtCapture == null && output.IsCurrent ? output.Renderer.Status : _nuxtPreparationStatus;
         }
 
-        return _nuxtCachedScene is not null && output.IsCurrent ? output.Texture : 0;
+        return _nuxtCachedScene is not null && output.IsCurrent ? new NuxTImage(output.Texture) : default;
     }
 
     public bool TryGetNuxTExportProgress(Viewport renderView, out int completedSamples, out int totalSamples,
@@ -325,7 +350,7 @@ public partial class Viewport
         completedSamples = 0;
         totalSamples = 0;
         complete = true;
-        if (!_useNuxT || !_nuxtViewOutputs.TryGetValue(renderView, out NuxTViewOutput? output))
+        if (!_useNuxT || !_nuxtViewOutputs.TryGetValue((renderView, true), out NuxTViewOutput? output))
             return false;
 
         string status;
@@ -347,13 +372,15 @@ public partial class Viewport
             throw new InvalidOperationException($"NuxT path tracing failed: {status}");
 
         complete = completedSamples >= totalSamples && status.StartsWith("Complete", StringComparison.Ordinal);
+        if (complete) _nuxtExportInProgress = false;
         return true;
     }
 
     public void CancelNuxTExportCapture()
     {
         Viewport owner = MainViewport ?? this;
-        if (!owner._nuxtViewOutputs.TryGetValue(this, out NuxTViewOutput? output))
+        owner._nuxtExportInProgress = false;
+        if (!owner._nuxtViewOutputs.Remove((this, true), out NuxTViewOutput? output))
             return;
 
         output.Renderer?.Dispose();
@@ -361,7 +388,7 @@ public partial class Viewport
         output.ComputeRenderer?.Dispose();
         output.ComputeRenderer = null;
         if (output.Texture != 0)
-            owner.Gl?.DeleteTexture(output.Texture);
+            VeldridTextureAssets.Delete(owner.Gl, output.Texture);
         output.Texture = 0;
         output.Width = 0;
         output.Height = 0;
@@ -369,12 +396,12 @@ public partial class Viewport
         output.RequestKey = int.MinValue;
     }
 
-    private NuxTViewOutput GetNuxTViewOutput(Viewport view)
+    private NuxTViewOutput GetNuxTViewOutput(Viewport view, bool export)
     {
-        if (_nuxtViewOutputs.TryGetValue(view, out NuxTViewOutput? output))
+        if (_nuxtViewOutputs.TryGetValue((view, export), out NuxTViewOutput? output))
             return output;
         output = new NuxTViewOutput();
-        _nuxtViewOutputs.Add(view, output);
+        _nuxtViewOutputs.Add((view, export), output);
         return output;
     }
 
@@ -425,7 +452,7 @@ public partial class Viewport
     private void EnsureNuxTSceneReady(Viewport owner, vec3 cameraPosition)
     {
         DateTime deadline = DateTime.UtcNow.AddMinutes(15);
-        while (_nuxtCachedScene is null)
+        while (_nuxtCachedScene is null || _nuxtCapture != null)
         {
             PollNuxTSceneBuild();
             if (_nuxtPreparationStatus.StartsWith("Error:", StringComparison.Ordinal))
@@ -1111,8 +1138,13 @@ public partial class Viewport
             _nuxtTextureCacheBytes = 0;
             _nuxtTextureCacheFrame = timelineFrame;
         }
-        if (_nuxtTextureCache.TryGetValue(textureId, out NuxTTexture? cached))
+        // A camera screen has a stable name, not stable pixels. A recapture after a paused
+        // camera edit must use its last completed feed, not the previous scene snapshot.
+        bool liveFeed = (MainViewport ?? this).PreviewViewport?._cameraFeedTextures.ContainsValue(textureId) == true;
+        if (!liveFeed && _nuxtTextureCache.TryGetValue(textureId, out NuxTTexture? cached))
             return cached;
+        if (VeldridContext.SceneRenderer is { } renderer)
+            VeldridContext.Assets?.SyncFeedToGl(renderer, textureId);
         if (!Gl.IsTexture(textureId))
             return null;
 
@@ -1137,7 +1169,7 @@ public partial class Viewport
             byte[] pixels = new byte[checked(textureWidth * textureHeight * 4)];
             fixed (byte* data = pixels)
                 Gl.GetTexImage(GLEnum.Texture2D, 0, GLEnum.Rgba, GLEnum.UnsignedByte, data);
-            if (_nuxtTextureCacheBytes + pixels.Length <= NuxTTextureCacheLimit)
+            if (!liveFeed && _nuxtTextureCacheBytes + pixels.Length <= NuxTTextureCacheLimit)
             {
                 var texture = new NuxTTexture(pixels, textureWidth, textureHeight);
                 _nuxtTextureCache.Add(textureId, texture);
@@ -1175,7 +1207,7 @@ public partial class Viewport
             if (output.Texture == 0 || output.Width != frame.Width || output.Height != frame.Height)
             {
                 if (output.Texture != 0)
-                    Gl.DeleteTexture(output.Texture);
+                    VeldridTextureAssets.Delete(Gl, output.Texture);
                 Gl.GenTextures(1, out output.Texture);
                 output.Width = frame.Width;
                 output.Height = frame.Height;
@@ -1190,9 +1222,8 @@ public partial class Viewport
             else
                 Gl.BindTexture(GLEnum.Texture2D, output.Texture);
 
-            fixed (byte* pixels = frame.Rgba)
-                Gl.TexSubImage2D(GLEnum.Texture2D, 0, 0, 0, (uint)frame.Width, (uint)frame.Height,
-                    GLEnum.Rgba, GLEnum.UnsignedByte, pixels);
+            VeldridTextureAssets.Upload(Gl, output.Texture, frame.Rgba, (uint)frame.Width, (uint)frame.Height,
+                linear: true, replacePixels: true);
         }
         finally
         {

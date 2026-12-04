@@ -135,7 +135,7 @@
         <ItemGroup>
             <DataFiles Include="data\**\*" />
         </ItemGroup>
-        <Copy SourceFiles="@(DataFiles)" DestinationFolder="$(OutputPath)data\%(RecursiveDir)" />
+        <Copy SourceFiles="@(DataFiles)" DestinationFolder="$(OutputPath)data\%(RecursiveDir)" SkipUnchangedFiles="true" />
     </Target>
     <Target Name="CopyDataFolderPublish" AfterTargets="_CopyResolvedFilesToPublishAlways;_CopyResolvedFilesToPublishPreserveNewest;Publish;FileSystemPublish">
         <ItemGroup>

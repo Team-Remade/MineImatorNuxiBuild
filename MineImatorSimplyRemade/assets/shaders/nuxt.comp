@@ -124,7 +124,7 @@ uint RandomState;
 
 ivec2 TexelCoordinate(int index, int width)
 {
-    return ivec2(index % width, index / width);
+    return ivec2(uint(index) % uint(width), uint(index) / uint(width));
 }
 
 Triangle LoadTriangle(int index, int instanceIndex)
@@ -213,17 +213,20 @@ bool IntersectBounds(vec3 minimum, vec3 maximum, vec3 origin, vec3 direction, fl
     return true;
 }
 
-bool IntersectTriangle(Triangle triangle, vec3 origin, vec3 direction, float maximumDistance,
+bool IntersectTriangle(int index, vec3 origin, vec3 direction, float maximumDistance,
     out float distance, out vec3 barycentric)
 {
-    vec3 edge1 = triangle.B.xyz - triangle.A.xyz;
-    vec3 edge2 = triangle.C.xyz - triangle.A.xyz;
+    // BVH candidates need positions only. Fetch normals, UVs and material texels for the winning hit.
+    int at = index * 8;
+    vec3 a = texelFetch(uGeometry, TexelCoordinate(at, uGeometryWidth), 0).xyz;
+    vec3 edge1 = texelFetch(uGeometry, TexelCoordinate(at + 1, uGeometryWidth), 0).xyz - a;
+    vec3 edge2 = texelFetch(uGeometry, TexelCoordinate(at + 2, uGeometryWidth), 0).xyz - a;
     vec3 p = cross(direction, edge2);
     float determinant = dot(edge1, p);
     if (abs(determinant) < 1e-8)
         return false;
     float inverse = 1.0 / determinant;
-    vec3 fromA = origin - triangle.A.xyz;
+    vec3 fromA = origin - a;
     float u = dot(fromA, p) * inverse;
     if (u < 0.0 || u > 1.0)
         return false;
@@ -274,7 +277,7 @@ vec3 TransformInstanceNormal(int instanceIndex, vec3 normal)
         dot(normal, vec3(inverseX.z, inverseY.z, inverseZ.z))), vec3(0.0, 1.0, 0.0));
 }
 
-bool IntersectBlas(int rootNode, int instanceIndex, vec3 origin, vec3 direction, float maximumDistance,
+bool IntersectBlas(int rootNode, vec3 origin, vec3 direction, float maximumDistance,
     out int hitIndex, out float hitDistance, out vec3 barycentric)
 {
     hitIndex = -1;
@@ -282,19 +285,17 @@ bool IntersectBlas(int rootNode, int instanceIndex, vec3 origin, vec3 direction,
     if (rootNode < 0 || uNodeCount == 0)
         return false;
 
-    int stack[128];
-    int stackCount = 1;
-    stack[0] = rootNode;
-    while (stackCount > 0)
+    int nodeIndex = rootNode;
+    while (nodeIndex >= 0)
     {
-        int nodeIndex = stack[--stackCount];
         vec3 minimum = texelFetch(uNodeBounds,
             TexelCoordinate(nodeIndex * 2, uNodeBoundsWidth), 0).xyz;
         vec3 maximum = texelFetch(uNodeBounds,
             TexelCoordinate(nodeIndex * 2 + 1, uNodeBoundsWidth), 0).xyz;
+        ivec4 nodeData = texelFetch(uNodeData, TexelCoordinate(nodeIndex, uNodeDataWidth), 0);
+        nodeIndex = nodeData.z; // Next node after this subtree, or -1 at the end of the BLAS.
         if (!IntersectBounds(minimum, maximum, origin, direction, hitDistance))
             continue;
-        ivec4 nodeData = texelFetch(uNodeData, TexelCoordinate(nodeIndex, uNodeDataWidth), 0);
         int count = nodeData.y;
         if (count > 0)
         {
@@ -305,7 +306,7 @@ bool IntersectBlas(int rootNode, int instanceIndex, vec3 origin, vec3 direction,
                     TexelCoordinate(i, uTriangleIndicesWidth), 0).r;
                 float distance;
                 vec3 candidateBarycentric;
-                if (IntersectTriangle(LoadTriangle(triangleIndex, instanceIndex), origin, direction, hitDistance,
+                if (IntersectTriangle(triangleIndex, origin, direction, hitDistance,
                     distance, candidateBarycentric))
                 {
                     hitIndex = triangleIndex;
@@ -314,11 +315,7 @@ bool IntersectBlas(int rootNode, int instanceIndex, vec3 origin, vec3 direction,
                 }
             }
         }
-        else if (stackCount + 2 <= 128)
-        {
-            stack[stackCount++] = nodeData.z;
-            stack[stackCount++] = nodeData.w;
-        }
+        else nodeIndex = nodeData.w;
     }
     return hitIndex >= 0;
 }
@@ -332,19 +329,17 @@ bool IntersectScene(vec3 origin, vec3 direction, float maximumDistance, out int 
     if (uTlasNodeCount == 0 || uInstanceCount == 0)
         return false;
 
-    int stack[128];
-    int stackCount = 1;
-    stack[0] = 0;
-    while (stackCount > 0)
+    int nodeIndex = 0;
+    while (nodeIndex >= 0)
     {
-        int nodeIndex = stack[--stackCount];
         vec3 minimum = texelFetch(uTlasBounds,
             TexelCoordinate(nodeIndex * 2, uTlasBoundsWidth), 0).xyz;
         vec3 maximum = texelFetch(uTlasBounds,
             TexelCoordinate(nodeIndex * 2 + 1, uTlasBoundsWidth), 0).xyz;
+        ivec4 nodeData = texelFetch(uTlasData, TexelCoordinate(nodeIndex, uTlasDataWidth), 0);
+        nodeIndex = nodeData.z;
         if (!IntersectBounds(minimum, maximum, origin, direction, hitDistance))
             continue;
-        ivec4 nodeData = texelFetch(uTlasData, TexelCoordinate(nodeIndex, uTlasDataWidth), 0);
         if (nodeData.y > 0)
         {
             for (int i = nodeData.x; i < nodeData.x + nodeData.y; i++)
@@ -357,7 +352,7 @@ bool IntersectScene(vec3 origin, vec3 direction, float maximumDistance, out int 
                 int candidateIndex;
                 float candidateDistance;
                 vec3 candidateBarycentric;
-                if (IntersectBlas(instanceInfo.x, instanceIndex, localOrigin, localDirection, hitDistance,
+                if (IntersectBlas(instanceInfo.x, localOrigin, localDirection, hitDistance,
                         candidateIndex, candidateDistance, candidateBarycentric))
                 {
                     hitIndex = candidateIndex;
@@ -367,11 +362,7 @@ bool IntersectScene(vec3 origin, vec3 direction, float maximumDistance, out int 
                 }
             }
         }
-        else if (stackCount + 2 <= 128)
-        {
-            stack[stackCount++] = nodeData.z;
-            stack[stackCount++] = nodeData.w;
-        }
+        else nodeIndex = nodeData.w;
     }
     return hitIndex >= 0;
 }

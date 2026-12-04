@@ -1090,6 +1090,10 @@ internal static partial class Program
             tests = [("Veldrid texture ownership and native editor presentation", VeldridPresentationGraphics)];
         if (args.Contains("--veldrid-camera-graphics", StringComparer.Ordinal))
             tests = [("Veldrid live camera feeds, preview windows and GL compatibility", f => VeldridPresentationGraphics(f, cameraOnly: true))];
+        if (args.Contains("--veldrid-nuxt-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid packaged NuxT compute dispatch and timing", _ => VeldridNuxTGraphics(args))];
+        if (args.Contains("--veldrid-export-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid image, video and progressive NuxT export", f => VeldridPresentationGraphics(f, cameraOnly: false, exportOnly: true))];
         int miBenchmark = Array.IndexOf(args, "--mi-benchmark-project");
         if (miBenchmark >= 0)
         {

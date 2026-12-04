@@ -226,7 +226,7 @@ internal static partial class Program
         return [..triangles];
     }
 
-    private static unsafe void NuxTShaderGraphGraphics(GL gl, bool imagesOnly = false)
+    private static unsafe void NuxTShaderGraphGraphics(GL? gl, bool imagesOnly = false, VeldridNuxTPrograms? native = null)
     {
         const int width = 16, height = 16;
         int renderedScenes = 0;
@@ -250,16 +250,21 @@ internal static partial class Program
             int sceneNumber = ++renderedScenes;
             Console.WriteLine($"INFO NuxT graph render {sceneNumber}: {scene.ComputeVariant}, {scene.TriangleCount} triangles.");
             var timer = System.Diagnostics.Stopwatch.StartNew();
-            using var renderer = new NuxTComputeRenderer(gl);
+            using var renderer = native != null ? new NuxTComputeRenderer(native) : new NuxTComputeRenderer(gl!);
             NuxTAssert(renderer.Render(scene, camera, width, height, overrideSettings ?? settings, completeImmediately: true),
                 $"GPU tracing must render the shader graph scene: {renderer.Status}.");
             NuxTAssert(renderer.Status.Contains("GPU", StringComparison.Ordinal), $"Shader graph scenes must trace on the GPU: {renderer.Status}.");
-            byte[] pixels = new byte[width * height * 4];
-            gl.BindTexture(GLEnum.Texture2D, renderer.OutputTexture);
-            fixed (byte* pointer = pixels)
-                gl.GetTexImage(GLEnum.Texture2D, 0, GLEnum.Rgba, GLEnum.UnsignedByte, pointer);
-            gl.BindTexture(GLEnum.Texture2D, 0);
-            NuxTAssert(gl.GetError() == GLEnum.NoError, "Shader graph tracing must leave OpenGL error-free.");
+            byte[] pixels;
+            if (native != null) pixels = ReadNativeRgba(native.Device, renderer.NativeOutput!.Target);
+            else
+            {
+                pixels = new byte[width * height * 4];
+                gl!.BindTexture(GLEnum.Texture2D, renderer.OutputTexture);
+                fixed (byte* pointer = pixels)
+                    gl.GetTexImage(GLEnum.Texture2D, 0, GLEnum.Rgba, GLEnum.UnsignedByte, pointer);
+                gl.BindTexture(GLEnum.Texture2D, 0);
+                NuxTAssert(gl.GetError() == GLEnum.NoError, "Shader graph tracing must leave OpenGL error-free.");
+            }
             Console.WriteLine($"INFO NuxT graph render {sceneNumber} completed in {timer.Elapsed.TotalMilliseconds:F1} ms.");
             return pixels;
         }
@@ -492,6 +497,6 @@ internal static partial class Program
             $"Ignore Object Scale must make Generated coordinates grow outward as the cube scales (difference {MeanDifference(generatedReference, generatedIgnoring)}).");
         NuxTAssert(MeanDifference(generatedReference, generatedStretched) > 0.1f,
             $"Without it Generated coordinates must stretch with the object (difference {MeanDifference(generatedReference, generatedStretched)}).");
-        NuxTAssert(gl.GetError() == GLEnum.NoError, "Fog volume tracing must leave OpenGL error-free.");
+        if (gl != null) NuxTAssert(gl.GetError() == GLEnum.NoError, "Fog volume tracing must leave OpenGL error-free.");
     }
 }

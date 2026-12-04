@@ -31,7 +31,7 @@ internal static partial class Program
 
     private static void VeldridPresentationGraphics(Fixture fixture) => VeldridPresentationGraphics(fixture, cameraOnly: false);
 
-    private static unsafe void VeldridPresentationGraphics(Fixture fixture, bool cameraOnly)
+    private static unsafe void VeldridPresentationGraphics(Fixture fixture, bool cameraOnly, bool exportOnly = false)
     {
         using var glfw = Glfw.GetApi();
         Check(glfw.Init(), "GLFW initialization");
@@ -165,6 +165,15 @@ internal static partial class Program
                 try
                 {
                     glfw.PollEvents();
+                    if (exportOnly)
+                    {
+                        VeldridExportOutputs(fixture, viewport, obj);
+                        injectInvalidId = true;
+                        window.Render();
+                        Check(VeldridContext.GraphicsDevice == null, "Export views are released during device recovery");
+                        ran++;
+                        continue;
+                    }
                     if (cameraOnly)
                     {
                         VeldridCameraOutputs(fixture, window, gl, ReadUi, Pixel);

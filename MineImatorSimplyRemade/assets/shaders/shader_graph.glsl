@@ -525,8 +525,8 @@ float graphMath(int op, float a, float b, float c) {
         case 37: return cosh(clamp(a, -80.0, 80.0));
         case 38: return tanh(a);
         case 39: return radians(a);
-        default: return degrees(a);
     }
+    return degrees(a);
 }
 
 vec3 graphSafeDivide(vec3 a, vec3 b) {
@@ -571,8 +571,8 @@ vec3 graphVectorMath(int op, vec3 a, vec3 b, vec3 c, float scale, out float valu
         case 23: return vec3(graphMath(27, a.x, b.x, 0.0), graphMath(27, a.y, b.y, 0.0), graphMath(27, a.z, b.z, 0.0));
         case 24: return sin(a);
         case 25: return cos(a);
-        default: return tan(a);
     }
+    return tan(a);
 }
 
 mat3 graphEuler(vec3 degreesXyz) {

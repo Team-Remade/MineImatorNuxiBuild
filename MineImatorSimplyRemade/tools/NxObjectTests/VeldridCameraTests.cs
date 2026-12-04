@@ -138,13 +138,15 @@ internal static partial class Program
 
             a.Position = new vec3(8, 0, 1);
             red.Visuals[0].Albedo = vec3.UnitY;
-            Check(preview.CaptureCurrentViewRgb(32, 32, false, out var capture), "Legacy export samples current native camera feeds");
+            Check(preview.CaptureCurrentViewRgb(32, 32, false, out var capture), "Native export samples current native camera feeds");
             int center = (16 * 32 + 16) * 3;
             Check(capture[center] == 0 && capture[center + 1] == 255 && capture[center + 2] == 0,
                 "Export contains the newly green screen, not the earlier red frame");
-            Equal(2, assets.FeedReadbacks, "GL synchronized each changed feed once");
+            Equal(0, assets.FeedReadbacks, "Native export does not synchronize feeds to GL");
+            Equal(1, renderer.ExportReadbacks, "Only the final export texture was staged");
+            preview.ResizeFboPublic(32, 32);
             preview.RenderScenePublic(display.ViewCamera, display, 32, 32);
-            Equal(2, assets.FeedReadbacks, "A second GL consumer reuses synchronized aliases");
+            Equal(2, assets.FeedReadbacks, "An actual GL consumer synchronizes the camera feeds");
 
             // Unsupported materials keep the legacy camera path and its live images.
             var offscreen = Plane(80, 0, 0, 1, 1, vec3.Ones);
@@ -153,6 +155,13 @@ internal static partial class Program
             Equal((ulong)preview.ColorTexture, preview.RenderCameraPreview(b.ViewCamera, b, 32, 32), "Unsupported preview uses the GL target");
             Check(preview.UsesOpenGlScene, "A compatibility preview is reported as OpenGL");
             mainView.SceneObjects.Remove(offscreen);
+            screen.MaterialSettings = new MaterialSettings
+                { CustomShader = OwnedImageGraph(MakeGraphImage("red.png", [255, 0, 0, 255])), DoubleSided = true };
+            int beforeFallback = renderer.ExportReadbacks;
+            Check(preview.CaptureCurrentViewRgb(32, 32, true, out var glGraph) && !preview.LastExportNative &&
+                renderer.ExportReadbacks == beforeFallback && glGraph[center] > 100 && glGraph[center + 1] < 3 && glGraph[center + 2] < 3,
+                "OpenGL raster export shows red graph emission rather than the underlying green camera feed");
+            screen.RestoreInheritedMaterialSettings();
             a.Position = new vec3(0, 0, 1);
             window.Render();
             pixel(readUi(), 16, 16, 0, 255, 0);

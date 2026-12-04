@@ -1185,13 +1185,6 @@ public partial class Mesh : IDisposable
     {
         _clothVertices = _clothNormals = null;
         _shadowGeometryVersion++;
-        // Compile shader on first upload.
-        if (_shader == null)
-        {
-            _shader = new Shader(_gl);
-            _shader.CompileShader("simple.vert", "simple.frag");
-        }
-
         // Clean up previous GPU resources.
         if (_vao != 0)
         {
@@ -1688,10 +1681,17 @@ public partial class Mesh : IDisposable
         var instances = _pendingInstances;
         _pendingInstances = null;
         if (Vertices.Count == 0) return;
-        if (_vao == 0 || _shader == null)
+        if (_vao == 0)
         {
-            Console.Error.WriteLine($"Render skipped: vao={_vao} shader null={_shader == null}");
+            Console.Error.WriteLine("Render skipped: mesh has no uploaded VAO.");
             return;
+        }
+        // Veldrid also uploads compatibility geometry; only a GL scene draw needs this driver program.
+        if (_shader == null)
+        {
+            var shader = new Shader(_gl);
+            shader.CompileShader("simple.vert", "simple.frag");
+            _shader = shader;
         }
 
         // Apply any pending shape-key weight changes to the GPU VBO before drawing.

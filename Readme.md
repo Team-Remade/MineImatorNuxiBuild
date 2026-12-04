@@ -20,9 +20,10 @@ and camera effect stacks still edit the first selected object.
 ## Viewport renderers
 
 Open the renderer dropdown in the main viewport toolbar to switch between the
-default **OpenGL** renderer and **NuxT**, an experimental progressive path tracer.
-NuxT uses GPU compute when the main window has an OpenGL 4.3+ context and falls
-back to CPU tracing on older or unsupported hardware. The same **Renderer** choice is
+default raster renderer and **NuxT**, an experimental progressive path tracer.
+NuxT uses the selected Vulkan or Direct3D 11 compute device, or OpenGL 4.3+
+when running the OpenGL renderer. If GPU tracing is unavailable, the status
+reports the fallback to CPU tracing. The same **Renderer** choice is
 at the top of **Properties > Render Settings**. It is saved with your app
 preferences rather than the project, so the renderer you pick is used for every
 project and every later session. Start directly in NuxT for one session with
@@ -34,7 +35,7 @@ To try the experimental **Veldrid raster viewport**, launch with `--renderer=vul
 or, on Windows, `--renderer=d3d11`. The backend label above the viewport shows which
 renderer drew the scene. The **Rendered** view supports shadow maps (including tinted
 shadows), ambient occlusion, indirect lighting, and camera effects including Outline.
-Custom shader graphs and screen-space reflection/refraction still switch the scene to
+In raster mode, custom shader graphs and screen-space reflection/refraction still switch the scene to
 OpenGL. With either Veldrid option, the main editor and detached ImGui panels present
 through native swapchains. Ordinary scene frames stay on the GPU; decoded material
 textures are reused until they change. Turning on **Overlays** keeps the main
@@ -46,8 +47,14 @@ Live camera textures and the camera preview now use Veldrid too. Popping the
 preview out opens a native swapchain; resizing it doesn't disturb the main view.
 A camera can film a screen showing its own last completed image. Camera feeds
 keep camera effects but omit editor overlays and the project watermark.
-OpenGL is still needed for exports, unsupported materials, NuxT GPU tracing and
-the startup splash. The editor still uses GLFW for windowing and input.
+Image and video exports use the selected backend too. They render the output
+camera at the requested size, without editor overlays, and preserve transparency
+for formats that support it. Choose **NuxT** and **Rendered → Combined** to path
+trace on that device. Vulkan loads precompiled SPIR-V; Direct3D 11 loads Shader
+Model 5 bytecode. Vulkan prepares only the shader nodes needed by the scene.
+Drivers can still take time to prepare a new graph or fog pipeline on its first
+use. OpenGL is still needed for unsupported raster materials and
+the startup splash; the editor still uses GLFW for windowing and input.
 
 Open **Properties > Render Settings > NuxT Path Tracer** to adjust samples per
 pixel, maximum bounces, render scale, exposure, and the deterministic sampling

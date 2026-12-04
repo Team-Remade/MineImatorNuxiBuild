@@ -32,7 +32,7 @@ Publishing runs the hidden-context `ShaderPrecompiler` and writes
 `shader-program-cache.bin` into the publish output. The publishing machine needs a
 desktop session and OpenGL 3.3+; OpenGL 4.3+ also validates the NuxT compute shader.
 The precompiler performs a safe 1x1 NuxT dispatch before extracting its compute
-binary. At runtime, raster shaders are prepared during startup, while NuxT compute
+binary. With OpenGL selected, raster shaders are prepared during startup, while NuxT compute
 preparation is deferred until GPU path tracing is first requested. A compatible
 compute binary is reused without a synthetic warmup or recapture; GLSL fallback
 still performs the safe dispatch before capturing a replacement. Startup logs
@@ -64,6 +64,48 @@ For focused cache generation, `ShaderPrecompiler` accepts `--compute-only` and
 `--compute-variant Basic|SurfaceGraphs|Volumes` alongside `--output`. Normal
 publishing omits those filters so the cache contains all raster programs and all
 three compute variants.
+
+Veldrid does **not** load that driver-specific compute cache. The portable NuxT
+programs are embedded from `assets/shaders/compiled`. Ordinary builds, tests and
+publishes need no shader toolchain. After changing `nuxt.comp` or its expanded
+includes, regenerate from the repository root:
+
+```powershell
+python .\MineImatorSimplyRemade\tools\BuildNuxTShaders.py
+python .\MineImatorSimplyRemade\tools\BuildNuxTShaders.py --check
+```
+
+Regeneration needs the Vulkan SDK (`glslc`, `spirv-opt`, `spirv-val`, `spirv-cross`)
+and the Windows SDK's **FXC** for D3D11 `cs_5_0` DXBC, not D3D12 DXIL. `--variant`
+limits the build to one feature level; `--vulkan-only` requires no FXC. Prefer
+`--check` for an existing checkout: the complete SM5 fog bytecode is 4,052,492
+bytes and FXC `/O3` can take hours to regenerate it. This bake never runs during
+an ordinary build or test. `--check` verifies that the two Vulkan specialization
+IDs are actually present in the graph modules, not just that their hashes match. Runtime
+checks the expanded source and binary fingerprints before constructing a pipeline.
+The shaders use samplerless data textures, a std140 parameter block, a read/write
+accumulation buffer and a write-only RGBA8 output. Keep the D3D shader alive as
+long as its pipeline. Each viewport/export owns its accumulation. Vulkan specializes
+two 32-bit masks (constant IDs 0/1) to the instruction kinds present in the compiled
+graphs; this removes unused nodes before driver code generation. D3D11 loads optimized
+`cs_5_0` DXBC directly instead. Up to 16 recently used pipelines share the device's
+shader modules. Changing just a graph's values doesn't create a new pipeline.
+Unlinked fog outputs have no VM instructions. `ConstantVolumes` removes the
+interpreter only when **every** graph uploaded with the scene has zero compiled
+instructions; a linked graph uses the general interpreter. BLAS/TLAS data texels
+store `(start, count, nextAfterSubtree, rightChild)`: the right subtree threads
+to the left, the left to its parent's successor, and each BLAS root terminates
+at -1. This preserves the reference hit order without two per-ray traversal stacks.
+On the RX 7800 XT, the same linked-density fog scene took 498 s for its first Vulkan
+sample with the unspecialized SPIR-V, versus 8.7 s with opcode specialization;
+its next sample took 1.2 ms. The full graph test also exercises high mask bits
+with Separate XYZ and Path. These are driver- and scene-specific measurements, not
+a deadline or a guarantee for graphs that need many instruction types.
+The first combined native graph regression with fresh Direct3D fog bytecode took
+533 s on this machine. A subsequent fresh process with warm driver caches took
+14.3 s for both APIs (37 graph/fog cases per API, plus the compute checks).
+Measure through pixel readback: command submission and pipeline creation alone
+did not include all the Direct3D driver's first-use work.
 
 At runtime, the app keeps its own aggregate cache at
 `%LOCALAPPDATA%\SimplyRemadeNuxi\shader-cache\<driver fingerprint>\shader-program-cache.bin`.
@@ -163,6 +205,8 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-picking-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-presentation-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-camera-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-export-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-nuxt-graphics --variant Basic
 ```
 
 Coverage and prerequisites:
@@ -297,8 +341,22 @@ Coverage and prerequisites:
   native image ID logs a presentation failure before the OpenGL recovery assertion.
 - `--veldrid-camera-graphics`: D3D11/Vulkan camera screens and preview pixels, stable
   512x512 feeds, feedback, actual dock/pop presentation, preview resize, picking/focus,
-  HDR-to-RGBA8 conversion, main thumbnail isolation, OpenGL export and fallback history.
+  HDR-to-RGBA8 conversion, main thumbnail isolation, native export, GL fallback
+  history, and a raster graph export on OpenGL.
   The ordinary native path must not read back a scene or transfer a feed through GL.
+- `--veldrid-export-graphics`: native RGB/RGBA row order at odd dimensions, HDR
+  conversion, hidden geometry, decoded PNG and two-frame MOV, progressive NuxT
+  capture while an independent preview is visible, and native export of graph
+  emission. The selector does not need to draw the compatibility GL scene.
+- `--veldrid-nuxt-graphics`: no GL oracle or desktop window. Dispatches the packaged
+  binaries on each supported device, measures pipeline creation separately from a
+  real sample **through GPU readback**, compares Basic with the CPU (including tile boundaries), and checks
+  graph image emission and fog radiance. Use `--variant Basic|SurfaceGraphs|Volumes|ConstantVolumes`
+  and/or `--backend Direct3D11|Vulkan` to limit the run; use `--no-build` after
+  building to exclude asset copying and C# compilation from wall time. The existing
+  `--nuxt-graphics` checks the **OpenGL** implementation and still exercises its driver.
+  Add `--graph-suite` to run the same detailed graph and fog pixel assertions
+  directly on the selected native device without loading OpenGL.
 - `--block-rotation-graphics`: OpenGL 3.3; button mounting/facing (including legacy
   stone and wooden buttons), trapdoors, both door halves, multipart rotations,
   legacy and modern wood/nether fences, gate alignment, pane connections and
@@ -1028,9 +1086,13 @@ pass's settings, skip rules and uniforms; add a case to `VeldridEffectParity`
 `Viewport.BuildVeldridEffects` (or remove its type from `GetVeldridFallbackReason`); and list new
 shaders in `VeldridFullscreenShaders` so the CPU compile check covers them.
 
-The next step is moving exports to native render destinations, then retiring
-compatibility texture aliases. Shader graphs,
-screen-space optics, fog volumes, NuxT and the GLFW platform backend remain.
+Exports have a fourth render destination, not the editor preview. Convert HDR to
+RGBA8 before staging, honor mapped row pitch, and reverse rows once when producing
+FFmpeg's top-down RGB24/RGBA bytes. The progress panel uses the native export view.
+Native NuxT composites straight-alpha coverage over the shaded scene after alpha
+resolve and before camera effects. Camera feeds stay raster. Compatibility texture
+aliases, raster shader graphs, screen-space optics, raster fog volumes, and the GLFW
+platform backend remain.
 Native presentation is not a claim that the whole editor is GL-free or faster: GL-only
 images still incur transfers. Verify the active backend and transfer counts when testing.
 `VeldridPostProcessPipeline`, `VeldridShadowPass` and the other unused scaffolding in
