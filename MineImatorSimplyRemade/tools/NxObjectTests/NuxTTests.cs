@@ -8,6 +8,7 @@ using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 using GlmSharp;
@@ -662,21 +663,14 @@ internal static partial class Program
                 : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(projectPath)!, entry.SourceAssetPath));
         }
 
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        NuxTAssert(glfw.Init(), "GLFW initialization failed.");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 4);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "NuxT supplied project regression", null, null);
-        NuxTAssert(window != null, "OpenGL 4.3 compute context creation failed.");
+        var glContext = SdlGlContext.TryCreate("NuxT supplied project regression", 64, 64, 4, 3);
+        NuxTAssert(glContext != null, "OpenGL 4.3 compute context creation failed.");
 
         var meshes = new HashSet<Mesh>();
         Viewport? viewport = null;
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             NuxTAssert(NuxTComputeRenderer.IsSupported(gl), "The project regression requires OpenGL 4.3 compute support.");
             var loader = MineImatorLoader.Instance;
             loader.Initialize(gl);
@@ -742,25 +736,17 @@ internal static partial class Program
                 foreach (Mesh mesh in meshes)
                     mesh.Dispose();
             }
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 
     private static unsafe void RunNuxTGraphicsTests(bool imagesOnly = false)
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        NuxTAssert(glfw.Init(), "GLFW initialization failed.");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 4);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "NuxT compute regression", null, null);
+        var glContext = SdlGlContext.TryCreate("NuxT compute regression", 64, 64, 4, 3);
         try
         {
-            NuxTAssert(window != null, "OpenGL 4.3 compute context creation failed.");
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            NuxTAssert(glContext != null, "OpenGL 4.3 compute context creation failed.");
+            using var gl = glContext!.CreateGL();
             NuxTAssert(NuxTComputeRenderer.IsSupported(gl), "The graphics regression requires OpenGL 4.3 compute support.");
             if (imagesOnly)
             {
@@ -1103,26 +1089,17 @@ internal static partial class Program
         }
         finally
         {
-            if (window != null)
-                glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext?.Dispose();
         }
     }
 
     private static unsafe void RunNuxTOpticsGraphicsTests()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        NuxTAssert(glfw.Init(), "GLFW initialization failed.");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 4);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(8, 8, "NuxT optics regression", null, null);
+        var glContext = SdlGlContext.TryCreate("NuxT optics regression", 8, 8, 4, 3);
         try
         {
-            NuxTAssert(window != null, "OpenGL 4.3 compute context creation failed.");
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            NuxTAssert(glContext != null, "OpenGL 4.3 compute context creation failed.");
+            using var gl = glContext!.CreateGL();
             NuxTAssert(NuxTComputeRenderer.IsSupported(gl), "The optics regression requires OpenGL 4.3 compute support.");
 
             var camera = new NuxTCamera(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, Vector3.UnitY, 0.1f);
@@ -1211,9 +1188,7 @@ internal static partial class Program
         }
         finally
         {
-            if (window != null)
-                glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext?.Dispose();
         }
     }
 

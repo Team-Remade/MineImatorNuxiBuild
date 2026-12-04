@@ -11,6 +11,7 @@ using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using Silk.NET.OpenGL;
 using ZstdSharp;
@@ -342,18 +343,11 @@ internal static partial class Program
 
     private static unsafe void MeshCacheGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Meshcache regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Meshcache regression", 64, 64);
+        Check(glContext != null, "OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             MineImatorLoader.Instance.Initialize(gl);
             using var f = new Fixture();
             uint texture = gl.GenTexture();
@@ -523,24 +517,17 @@ internal static partial class Program
                 gl.DeleteTexture(texture);
             }
         }
-        finally { glfw.DestroyWindow(window); glfw.Terminate(); }
+        finally { glContext!.Dispose(); }
     }
 
     private static unsafe void MeshCacheModelGraphics(string miObjectPath, string? imagePath)
     {
         Check(File.Exists(miObjectPath), $"MIObject exists: {miObjectPath}");
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(640, 480, "Meshcache model placement regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Meshcache model placement regression", 640, 480);
+        Check(glContext != null, "OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             var loader = MineImatorLoader.Instance;
             loader.Initialize(gl);
             var viewport = new Viewport { Gl = gl };
@@ -663,7 +650,7 @@ internal static partial class Program
                 return (minX, minY, maxX, maxY, count);
             }
         }
-        finally { glfw.DestroyWindow(window); glfw.Terminate(); }
+        finally { glContext!.Dispose(); }
     }
 
     private static List<vec3> ReferenceCustomCacheVertices(string path)

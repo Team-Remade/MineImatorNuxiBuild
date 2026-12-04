@@ -6,6 +6,7 @@ using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using Silk.NET.OpenGL;
 
@@ -13,14 +14,8 @@ internal static partial class Program
 {
     private static unsafe void SpawnPreviewGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Spawn preview test", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Spawn preview test", 64, 64);
+        Check(glContext != null, "OpenGL context");
         var previousLighting = Mesh.SceneUBO;
         var previousCamera = Mesh.GlobalCameraPosition;
         bool previousFog = Mesh.FogEnabled, previousHeightFog = Mesh.HeightFogEnabled;
@@ -28,8 +23,7 @@ internal static partial class Program
         var previousPoints = Mesh.PointLights.ToArray();
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var sceneLighting = new SceneUniformBuffer(gl);
             Mesh.SceneUBO = sceneLighting;
             MineImatorLoader.Instance.Initialize(gl);
@@ -205,8 +199,7 @@ internal static partial class Program
             Mesh.SssEnabled = previousSss;
             Mesh.PointLights.Clear();
             Mesh.PointLights.AddRange(previousPoints);
-            if (window != null) glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext?.Dispose();
         }
     }
 }

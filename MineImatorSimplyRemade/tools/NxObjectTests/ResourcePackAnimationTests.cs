@@ -10,6 +10,7 @@ using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.render;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using Silk.NET.OpenGL;
 using StbImageSharp;
@@ -18,18 +19,11 @@ internal static partial class Program
 {
     private static unsafe void ResourcePackAnimationGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "Resource-pack animation GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Resource-pack animation regression", null, null);
-        Check(window != null, "Resource-pack animation OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Resource-pack animation regression", 64, 64);
+        Check(glContext != null, "Resource-pack animation OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             MineImatorLoader.Instance.Initialize(gl);
             TerrainAtlas.Initialize(gl);
             ItemsAtlas.Initialize(gl);
@@ -194,8 +188,7 @@ internal static partial class Program
         }
         finally
         {
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
 
         static byte[] CreateSpriteSheet()

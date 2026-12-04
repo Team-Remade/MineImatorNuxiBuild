@@ -45,7 +45,8 @@ uniform bool uUseTexture;
 uniform vec3 uAlbedo;
 uniform float uAlpha;
 
-#ifndef NX_VELDRID_NO_SHADER_GRAPH
+// Veldrid leaves the interpreter out of the vertex stage for graphs without linked displacement.
+#if !defined(NX_VELDRID_NO_SHADER_GRAPH) && !defined(NX_VELDRID_NO_GRAPH_DISPLACEMENT)
 #define GRAPH_VERTEX
 #include "shader_graph.glsl"
 #endif
@@ -167,7 +168,7 @@ void main() {
     applyBend(bentPosition, bentNormal);
     vec2 baseUv = vec2(aTexCoord.x, aTexCoord.y * uTexScaleV + uTexOffset.y);
     vec2 transformedUv = applyUvTransform(baseUv);
-#ifndef NX_VELDRID_NO_SHADER_GRAPH
+#if !defined(NX_VELDRID_NO_SHADER_GRAPH) && !defined(NX_VELDRID_NO_GRAPH_DISPLACEMENT)
     if (uShaderGraphEnabled != 0 && (uShaderGraphFlags & GRAPH_DISPLACEMENT_LINKED) != 0) {
         vec3 world = (modelMat * vec4(bentPosition, 1.0)).xyz;
         vec3 displacement = evaluateShaderGraphDisplacement(aPos, transformedUv, world,

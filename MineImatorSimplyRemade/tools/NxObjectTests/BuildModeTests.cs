@@ -7,8 +7,8 @@ using MineImatorSimplyRemade.core.history;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemade.core.world;
-using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
 
 internal static partial class Program
@@ -187,18 +187,11 @@ internal static partial class Program
 
     private static unsafe void BuildModeGraphics()
     {
-        using var glfw = Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization failed");
-        glfw.WindowHint(WindowHintBool.Visible, false);
-        glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Build Mode regression", null, null);
+        var glContext = SdlGlContext.TryCreate("Build Mode regression", 64, 64);
         try
         {
-            Check(window != null, "OpenGL context creation failed");
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            Check(glContext != null, "OpenGL context creation failed");
+            using var gl = glContext!.CreateGL();
             var version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3");
             typeof(BlockRegistry).GetProperty(nameof(BlockRegistry.VersionRoot))!.SetValue(null, version);
             var blocks = (List<string>)typeof(BlockRegistry).GetField("_blocks", BindingFlags.Static | BindingFlags.NonPublic)!
@@ -286,8 +279,7 @@ internal static partial class Program
         }
         finally
         {
-            if (window != null) glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext?.Dispose();
         }
     }
 }

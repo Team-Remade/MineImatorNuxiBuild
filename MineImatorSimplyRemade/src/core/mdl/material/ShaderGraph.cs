@@ -481,6 +481,56 @@ internal sealed class ShaderGraphProgram
     public bool Displaced { get; private init; }
     public int Texels => Data.Length / 4;
 
+    /// <summary>
+    /// RGBA32F texels of the data texture both raster renderers sample as <c>uShaderGraphData</c>. Row zero holds the
+    /// program and image references; images follow in later rows, two RGBA8 pixels packed per texel.
+    /// </summary>
+    internal float[] CreateDataTexels(out int width, out int height)
+    {
+        width = Texels;
+        height = 1;
+        if (Images.Length == 0) return Data;
+        width = 2048;
+        int pixels = Images.Sum(image => image.Texture.Width * image.Texture.Height);
+        height += (pixels + 2 * width - 1) / (2 * width);
+        var texels = new float[width * height * 4];
+        Data.CopyTo(texels, 0);
+        int pixelOffset = 0;
+        for (int slot = 0; slot < Images.Length; slot++)
+        {
+            var texture = Images[slot].Texture;
+            int reference = (ShaderGraph.MaxDataTexels - 1 - slot) * 4;
+            texels[reference] = pixelOffset;
+            texels[reference + 1] = texture.Width;
+            texels[reference + 2] = texture.Height;
+            ReadOnlySpan<byte> rgba = texture.Pixels;
+            for (int i = 0; i < rgba.Length; i += 4, pixelOffset++)
+            {
+                int target = width * 4 + pixelOffset * 2;
+                texels[target] = rgba[i] + 256 * rgba[i + 1];
+                texels[target + 1] = rgba[i + 2] + 256 * rgba[i + 3];
+            }
+        }
+        return texels;
+    }
+
+    /// <summary>Bit set of the instruction kinds the program executes, as both GPU interpreters specialize on.</summary>
+    internal ulong Opcodes => _opcodes ??= CollectOpcodes();
+    private ulong? _opcodes;
+
+    private ulong CollectOpcodes()
+    {
+        ulong opcodes = 0;
+        for (int i = 0, pc = 1; i < Count; i++)
+        {
+            int kind = (int)Data[pc * 4];
+            if ((uint)kind >= 64) throw new InvalidOperationException($"No specialization bit for graph opcode {kind}.");
+            opcodes |= 1UL << kind;
+            pc += 4 + ((int)Data[pc * 4 + 3] & 255);
+        }
+        return opcodes;
+    }
+
     public static ShaderGraphProgram Compile(ShaderGraph graph)
     {
         static ShaderGraphProgram Invalid(string error) => new() { Error = error };

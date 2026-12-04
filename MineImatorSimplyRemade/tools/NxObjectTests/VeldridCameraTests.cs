@@ -148,15 +148,24 @@ internal static partial class Program
             preview.RenderScenePublic(display.ViewCamera, display, 32, 32);
             Equal(2, assets.FeedReadbacks, "An actual GL consumer synchronizes the camera feeds");
 
-            // Unsupported materials keep the legacy camera path and its live images.
+            // Reflections render natively once their shader variant has compiled.
             var offscreen = Plane(80, 0, 0, 1, 1, vec3.Ones);
             offscreen.Visuals[0].Reflection = 0.5f;
             preview.UpdateCameraTextureFeeds();
-            Equal((ulong)preview.ColorTexture, preview.RenderCameraPreview(b.ViewCamera, b, 32, 32), "Unsupported preview uses the GL target");
-            Check(preview.UsesOpenGlScene, "A compatibility preview is reported as OpenGL");
+            Check(mainView.NativeMaterialsReady(renderer, wait: true), "The reflective material variant compiles");
+            Check(preview.RenderCameraPreview(b.ViewCamera, b, 32, 32) != preview.ColorTexture && !preview.UsesOpenGlScene,
+                "A reflective preview renders natively");
             mainView.SceneObjects.Remove(offscreen);
-            screen.MaterialSettings = new MaterialSettings
-                { CustomShader = OwnedImageGraph(MakeGraphImage("red.png", [255, 0, 0, 255])), DoubleSided = true };
+
+            // A material whose native variant is unavailable keeps the legacy camera path and its live images.
+            var redGraph = OwnedImageGraph(MakeGraphImage("red.png", [255, 0, 0, 255]));
+            var materialFailures = (System.Collections.IDictionary)typeof(VeldridSceneRenderer)
+                .GetField("_materialFailures", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .GetValue(renderer)!;
+            materialFailures[VeldridMaterialShaders.Key.For(redGraph.Program)] = "Unavailable in this test";
+            screen.MaterialSettings = new MaterialSettings { CustomShader = redGraph, DoubleSided = true };
+            Equal((ulong)preview.ColorTexture, preview.RenderCameraPreview(b.ViewCamera, b, 32, 32), "Unavailable preview uses the GL target");
+            Check(preview.UsesOpenGlScene, "A compatibility preview is reported as OpenGL");
             int beforeFallback = renderer.ExportReadbacks;
             Check(preview.CaptureCurrentViewRgb(32, 32, true, out var glGraph) && !preview.LastExportNative &&
                 renderer.ExportReadbacks == beforeFallback && glGraph[center] > 100 && glGraph[center + 1] < 3 && glGraph[center + 2] < 3,
@@ -166,6 +175,14 @@ internal static partial class Program
             window.Render();
             pixel(readUi(), 16, 16, 0, 255, 0);
             Check(assets.FeedUploads > 0, "A recursive feed imports its last GL-written history before resuming native rendering");
+
+            materialFailures.Clear();
+            screen.MaterialSettings = new MaterialSettings { CustomShader = redGraph, DoubleSided = true };
+            int beforeNative = renderer.ExportReadbacks;
+            Check(preview.CaptureCurrentViewRgb(32, 32, true, out var nativeGraph) && preview.LastExportNative &&
+                renderer.ExportReadbacks == beforeNative + 1 && nativeGraph[center] > 100 && nativeGraph[center + 1] < 3 &&
+                nativeGraph[center + 2] < 3, "Native export draws the graph emission once its variant is available");
+            screen.RestoreInheritedMaterialSettings();
 
             screen.CameraTextureObjectId = second.CameraTextureObjectId = "";
             preview.UpdateCameraTextureFeeds();

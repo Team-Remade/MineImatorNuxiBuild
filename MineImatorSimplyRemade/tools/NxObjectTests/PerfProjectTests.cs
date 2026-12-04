@@ -9,6 +9,7 @@ using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -131,15 +132,8 @@ internal static partial class Program
         Console.WriteLine($"Project opened in {sw.Elapsed.TotalSeconds:F2}s");
 
 
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        if (!glfw.Init()) throw new InvalidOperationException("GLFW initialization failed.");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Perf project", null, null);
-        if (window == null) throw new InvalidOperationException("OpenGL context creation failed.");
-        glfw.SwapInterval(0);
+        var glContext = SdlGlContext.TryCreate("Perf project", 64, 64);
+        if (glContext == null) throw new InvalidOperationException("OpenGL context creation failed.");
         var meshes = new HashSet<Mesh>();
         var previous = ImGui.GetCurrentContext();
         var context = ImGui.CreateContext();
@@ -151,8 +145,7 @@ internal static partial class Program
             io.IniFilename = null;
             io.LogFilename = null;
             io.DeltaTime = 1f / 60f;
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext.CreateGL();
             MineImatorLoader.Instance.Initialize(gl);
             BlockRegistry.Initialize();
             CharacterRegistry.Initialize();
@@ -265,8 +258,7 @@ internal static partial class Program
             timelineProperty.SetValue(null, previousTimeline);
             ImGui.DestroyContext(context);
             ImGui.SetCurrentContext(previous);
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext.Dispose();
         }
     }
 }

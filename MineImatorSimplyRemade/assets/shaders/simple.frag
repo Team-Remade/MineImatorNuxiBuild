@@ -778,7 +778,8 @@ vec3 mappedNormal(vec3 normal, vec2 uv, vec2 uvDx, vec2 uvDy)
 // or the scene depth, whichever is nearer, running the fog graph per step like the NuxT path tracer does.
 // Light is ambient plus every directional and (up to FOG_MAX_POINT_LIGHTS) point light with their shadows;
 // the result is premultiplied light plus the opacity of the medium for One / OneMinusSrcAlpha blending.
-#ifndef NX_VELDRID_NO_SHADER_GRAPH
+// Veldrid compiles surface-only variants with NX_VELDRID_NO_FOG_VOLUME, leaving the march out of their shaders.
+#if !defined(NX_VELDRID_NO_SHADER_GRAPH) && !defined(NX_VELDRID_NO_FOG_VOLUME)
 #define FOG_STEP_SIZE 0.25
 #define FOG_MAX_STEPS 64
 #define FOG_MAX_POINT_LIGHTS 8
@@ -1029,7 +1030,7 @@ void fogVolumeMarch()
 #endif
 
 void main() {
-#ifndef NX_VELDRID_NO_SHADER_GRAPH
+#if !defined(NX_VELDRID_NO_SHADER_GRAPH) && !defined(NX_VELDRID_NO_FOG_VOLUME)
     if (uShaderGraphEnabled != 0 && uFogVolumeRangePass) {
         float surfaceDistance = length(vFragPos - uCameraPosition);
         bool outward = gl_FrontFacing != uFogInvertFaces;
@@ -1064,10 +1065,12 @@ void main() {
         return;
     }
 #ifndef NX_VELDRID_NO_SHADER_GRAPH
+#ifndef NX_VELDRID_NO_FOG_VOLUME
     if (uShaderGraphEnabled != 0 && uFogVolumeMarch && (uShaderGraphFlags & GRAPH_VOLUME) != 0) {
         fogVolumeMarch();
         return;
     }
+#endif
 
     bool custom = uShaderGraphEnabled != 0 && !uIsTextAlphaMask && !uEndPortalSurface;
 #else

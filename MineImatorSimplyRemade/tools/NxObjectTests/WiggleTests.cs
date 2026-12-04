@@ -9,6 +9,7 @@ using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -459,18 +460,11 @@ internal static partial class Program
 
     private static unsafe void WiggleGraphics(Fixture fixture)
         {
-            using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-            Check(glfw.Init(), "GLFW initialization");
-            glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-            glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-            glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-            glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-            var window = glfw.CreateWindow(64, 64, "Wiggle GPU regression", null, null);
-            Check(window != null, "OpenGL context");
+            var glContext = SdlGlContext.TryCreate("Wiggle GPU regression", 64, 64);
+            Check(glContext != null, "OpenGL context");
             try
             {
-                glfw.MakeContextCurrent(window);
-                using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+                using var gl = glContext!.CreateGL();
                 using var preview = new PreviewRenderer(gl, 160) { Distance = 3, AutoRotateSpeed = 0 };
                 var bone = WiggleBone();
                 using var mesh = new Mesh(gl, [new(-0.15f, 0, 0), new(0.15f, 0, 0), new(0.15f, 1, 0), new(-0.15f, 1, 0)],
@@ -525,6 +519,6 @@ internal static partial class Program
                 Check(rigid.SequenceEqual(Render()), "Resetting wiggle restores exact authored bend pixels");
                 Equal(Silk.NET.OpenGL.GLEnum.NoError, gl.GetError(), "Wiggle rendering has no OpenGL errors");
             }
-            finally { glfw.DestroyWindow(window); glfw.Terminate(); }
+            finally { glContext!.Dispose(); }
         }
 }

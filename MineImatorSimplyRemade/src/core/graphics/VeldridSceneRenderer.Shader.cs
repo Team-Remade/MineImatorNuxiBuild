@@ -109,6 +109,20 @@ public sealed partial class VeldridSceneRenderer
     private void DrawNativeScene(Mesh mesh, mat4 model, bool forceUnshaded, Framebuffer? target = null)
     {
         var gpuMesh = GetDrawGeometry(mesh);
+        var pass = _nativeScenePass!;
+        BindSceneMaterial(pass, mesh, model, forceUnshaded);
+        pass.Draw(_commands, target ?? _target!.Framebuffer, MaterialBlend(mesh), gpuMesh.VertexBuffer, gpuMesh.VertexCount,
+            depthTest: !mesh.DepthTestDisabled,
+            depthWrite: !mesh.DepthTestDisabled && !mesh.DepthWriteDisabled && !mesh.RequiresTranslucentPass,
+            cull: FaceCulling(mesh), fill: _wireframe ? PolygonFillMode.Wireframe : PolygonFillMode.Solid,
+            writeAuxiliaryAttachments: !mesh.RequiresTranslucentPass, issueDraw: false);
+        gpuMesh.Draw(_commands);
+        _hasDraws = true;
+    }
+
+    /// <summary>Uniforms and textures every <c>simple.*</c> variant reads; graph and optics inputs keep their defaults.</summary>
+    private void BindSceneMaterial(VeldridFullscreenPass pass, Mesh mesh, mat4 model, bool forceUnshaded)
+    {
         bool hasUvs = mesh.TexCoords.Count == mesh.Vertices.Count;
         var texture = hasUvs ? ImportTexture(mesh.TextureId) : _white;
         var alphaMask = hasUvs ? ImportTexture(mesh.AlphaMaskTextureId) : _white;
@@ -118,7 +132,6 @@ public sealed partial class VeldridSceneRenderer
             ? ImportTexture(mesh.SurfaceTexture) : _white;
         var emissionTexture = hasUvs && mesh.EmissionTexture != 0 ? ImportTexture(mesh.EmissionTexture) : _white;
         var glintTexture = hasUvs && mesh.GlintTexture != 0 ? ImportTexture(mesh.GlintTexture) : _white;
-        var pass = _nativeScenePass!;
         pass.ClearUniforms();
         SetGeometryUniforms(pass, mesh, model);
         pass.SetUniformBlock("SceneData", _nativeSceneDataBuffer!);
@@ -141,23 +154,16 @@ public sealed partial class VeldridSceneRenderer
         pass.SetTexture("uFogSceneDepth", _white.TextureView, _pointSampler);
         for (int i = 0; i < _pointShadows.Length; i++)
             pass.SetTexture("uPointShadowMaps", i, _pointShadows[i]?.View ?? _nativeEmptyCubeView!, _pointSampler);
-
-        var blend = mesh.BlendMode switch
-        {
-            MaterialBlendMode.Add => VeldridFullscreenPass.BlendMode.AdditiveAlpha,
-            MaterialBlendMode.Subtract => VeldridFullscreenPass.BlendMode.Subtract,
-            MaterialBlendMode.Multiply => VeldridFullscreenPass.BlendMode.Multiply,
-            MaterialBlendMode.Screen => VeldridFullscreenPass.BlendMode.Screen,
-            _ => VeldridFullscreenPass.BlendMode.Alpha
-        };
-        pass.Draw(_commands, target ?? _target!.Framebuffer, blend, gpuMesh.VertexBuffer, gpuMesh.VertexCount,
-            depthTest: !mesh.DepthTestDisabled,
-            depthWrite: !mesh.DepthTestDisabled && !mesh.DepthWriteDisabled && !mesh.RequiresTranslucentPass,
-            cull: FaceCulling(mesh), fill: _wireframe ? PolygonFillMode.Wireframe : PolygonFillMode.Solid,
-            writeAuxiliaryAttachments: !mesh.RequiresTranslucentPass, issueDraw: false);
-        gpuMesh.Draw(_commands);
-        _hasDraws = true;
     }
+
+    private static VeldridFullscreenPass.BlendMode MaterialBlend(Mesh mesh) => mesh.BlendMode switch
+    {
+        MaterialBlendMode.Add => VeldridFullscreenPass.BlendMode.AdditiveAlpha,
+        MaterialBlendMode.Subtract => VeldridFullscreenPass.BlendMode.Subtract,
+        MaterialBlendMode.Multiply => VeldridFullscreenPass.BlendMode.Multiply,
+        MaterialBlendMode.Screen => VeldridFullscreenPass.BlendMode.Screen,
+        _ => VeldridFullscreenPass.BlendMode.Alpha
+    };
 
     private static FaceCullMode FaceCulling(Mesh mesh) =>
         mesh.DoubleSided ? FaceCullMode.None : mesh.CullFrontFaces ? FaceCullMode.Front : FaceCullMode.Back;
@@ -227,7 +233,8 @@ public sealed partial class VeldridSceneRenderer
         pass.Set("uMetallic", mesh.Metallic);
         pass.Set("uRoughness", mesh.UsesDefaultWaterMaterial ? Mesh.WaterSurface.Roughness : mesh.Roughness);
         pass.Set("uReflection", Math.Clamp(mesh.Reflection, 0f, 1f));
-        pass.Set("uIor", Math.Clamp(mesh.Ior, 1f, 4f));
+        pass.Set("uIor", mesh.UsesDefaultWaterMaterial && Mesh.WaterSurface.MimicRtx
+            ? WaterSurfaceSettings.WaterIor : Math.Clamp(mesh.Ior, 1f, 4f));
         pass.Set("uSpecular", Math.Clamp(mesh.Specular, 0f, 1f));
         pass.Set("uRefractionDepth", Math.Clamp(mesh.RefractionDepth, 0f, 16f));
         pass.Set("uDefaultWaterMaterial", mesh.UsesDefaultWaterMaterial);

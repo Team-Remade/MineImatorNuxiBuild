@@ -7,12 +7,14 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Silk.NET.GLFW" Version="2.23.0" />
+    <PackageReference Include="Veldrid.StartupUtilities" Version="4.9.0" />
     <PackageReference Include="Silk.NET.OpenGL" Version="2.23.0" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\src\core\graphics\BuiltInShaderCatalog.cs" Link="BuiltInShaderCatalog.cs" />
     <Compile Include="..\..\src\core\graphics\ShaderProgramBinaryCache.cs" Link="ShaderProgramBinaryCache.cs" />
+    <Compile Include="..\..\src\core\window\SdlPlatform.cs" Link="SdlPlatform.cs" />
+    <Compile Include="..\..\src\core\window\SdlGlContext.cs" Link="SdlGlContext.cs" />
     <EmbeddedResource Include="..\..\assets\shaders\**\*">
       <LogicalName>MineImatorSimplyRemade.assets.shaders.%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>

@@ -1581,33 +1581,7 @@ public partial class Mesh : IDisposable
         _gl.BindTexture(GLEnum.Texture2D, _graphTexture);
         if (!ReferenceEquals(_graphTextureProgram, graph))
         {
-            int width = graph.Texels, height = 1;
-            float[] texels = graph.Data;
-            if (graph.Images.Length != 0)
-            {
-                // Row zero holds the program and image references; subsequent rows pack two RGBA8 pixels per texel.
-                width = 2048;
-                int pixels = graph.Images.Sum(image => image.Texture.Width * image.Texture.Height);
-                height += (pixels + 2 * width - 1) / (2 * width);
-                texels = new float[width * height * 4];
-                graph.Data.CopyTo(texels, 0);
-                int pixelOffset = 0;
-                for (int slot = 0; slot < graph.Images.Length; slot++)
-                {
-                    var texture = graph.Images[slot].Texture;
-                    int reference = (ShaderGraph.MaxDataTexels - 1 - slot) * 4;
-                    texels[reference] = pixelOffset;
-                    texels[reference + 1] = texture.Width;
-                    texels[reference + 2] = texture.Height;
-                    ReadOnlySpan<byte> rgba = texture.Pixels;
-                    for (int i = 0; i < rgba.Length; i += 4, pixelOffset++)
-                    {
-                        int target = width * 4 + pixelOffset * 2;
-                        texels[target] = rgba[i] + 256 * rgba[i + 1];
-                        texels[target + 1] = rgba[i + 2] + 256 * rgba[i + 3];
-                    }
-                }
-            }
+            float[] texels = graph.CreateDataTexels(out int width, out int height);
             fixed (float* data = texels)
                 _gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba32f, (uint)width, (uint)height, 0,
                     PixelFormat.Rgba, PixelType.Float, data);

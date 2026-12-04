@@ -43,7 +43,9 @@ public sealed class VeldridFullscreenPass : IDisposable
         Screen,
         AlphaPreserveDestinationAlpha,
         /// <summary>GL overlay blending uses SrcAlpha/InvSrcAlpha on all four channels.</summary>
-        OverlayAlpha
+        OverlayAlpha,
+        /// <summary>Fog volume range pass: the maximum of each colour channel and the minimum of alpha.</summary>
+        FogRange
     }
 
     private readonly GraphicsDevice _device;
@@ -71,17 +73,31 @@ public sealed class VeldridFullscreenPass : IDisposable
     public static bool FlipClipY(GraphicsDevice device) => device.IsClipSpaceYInverted != device.IsUvOriginTopLeft;
 
     public VeldridFullscreenPass(GraphicsDevice device, string fragmentShader, string vertexShader = "edge.vert",
-        VertexLayoutDescription? vertexLayout = null, bool disableShaderGraphs = false, bool remapClipZ = false)
+        VertexLayoutDescription? vertexLayout = null, bool disableShaderGraphs = false, bool remapClipZ = false,
+        IEnumerable<string>? defines = null, Func<string, string>? transform = null)
+        : this(device, fragmentShader, VeldridGlslAdapter.Adapt(
+                MineImatorSimplyRemade.core.mdl.Shader.LoadShaderSource(vertexShader),
+                MineImatorSimplyRemade.core.mdl.Shader.LoadShaderSource(fragmentShader),
+                FlipClipY(device ?? throw new ArgumentNullException(nameof(device))), remapClipZ, disableShaderGraphs, defines, transform),
+            null, null, vertexLayout, remapClipZ)
+    {
+    }
+
+    /// <summary>
+    /// Wraps an adapted program. With bytecode (SPIR-V for Vulkan, DXBC for Direct3D 11) the stages are created from it;
+    /// otherwise the adapted GLSL is compiled here.
+    /// </summary>
+    internal VeldridFullscreenPass(GraphicsDevice device, string name, VeldridGlslAdapter.Program program,
+        byte[]? vertexBytecode, byte[]? fragmentBytecode, VertexLayoutDescription? vertexLayout, bool remapClipZ)
     {
         _device = device ?? throw new ArgumentNullException(nameof(device));
         _vertexLayout = vertexLayout;
         _remapClipZ = remapClipZ;
-        Name = fragmentShader;
-        string vertexSource = MineImatorSimplyRemade.core.mdl.Shader.LoadShaderSource(vertexShader);
-        string fragmentSource = MineImatorSimplyRemade.core.mdl.Shader.LoadShaderSource(fragmentShader);
-        _program = VeldridGlslAdapter.Adapt(vertexSource, fragmentSource, FlipClipY(device), remapClipZ,
-            disableShaderGraphs);
-        _shaders = CompileShaders(device, _program, fragmentShader);
+        Name = name;
+        _program = program;
+        _shaders = vertexBytecode == null || fragmentBytecode == null
+            ? CompileShaders(device, _program, name)
+            : CreateShaders(device, vertexBytecode, fragmentBytecode);
         try
         {
             _layout = device.ResourceFactory.CreateResourceLayout(_program.CreateLayoutDescription());
@@ -115,6 +131,20 @@ public sealed class VeldridFullscreenPass : IDisposable
         {
             throw new InvalidOperationException(
                 $"Veldrid could not compile '{name}': {ex.Message}\n--- vertex ---\n{Numbered(program.VertexSource)}\n--- fragment ---\n{Numbered(program.FragmentSource)}", ex);
+        }
+    }
+
+    private static Shader[] CreateShaders(GraphicsDevice device, byte[] vertexBytecode, byte[] fragmentBytecode)
+    {
+        var vertex = device.ResourceFactory.CreateShader(new ShaderDescription(ShaderStages.Vertex, vertexBytecode, "main"));
+        try
+        {
+            return [vertex, device.ResourceFactory.CreateShader(new ShaderDescription(ShaderStages.Fragment, fragmentBytecode, "main"))];
+        }
+        catch
+        {
+            vertex.Dispose();
+            throw;
         }
     }
 
@@ -360,6 +390,8 @@ public sealed class VeldridFullscreenPass : IDisposable
                 BlendFactor.InverseSourceAlpha, BlendFunction.Add, BlendFactor.One, BlendFactor.InverseSourceAlpha, BlendFunction.Add),
             BlendMode.Screen => new BlendAttachmentDescription(true, BlendFactor.InverseDestinationColor,
                 BlendFactor.One, BlendFunction.Add, BlendFactor.One, BlendFactor.InverseSourceAlpha, BlendFunction.Add),
+            BlendMode.FogRange => new BlendAttachmentDescription(true, BlendFactor.One, BlendFactor.One,
+                BlendFunction.Maximum, BlendFactor.One, BlendFactor.One, BlendFunction.Minimum),
             _ => BlendAttachmentDescription.OverrideBlend
         };
         var attachments = new BlendAttachmentDescription[output.ColorAttachments.Length];

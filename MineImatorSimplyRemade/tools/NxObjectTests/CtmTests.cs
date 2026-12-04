@@ -4,6 +4,7 @@ using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemade.core.world;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using Silk.NET.OpenGL;
@@ -14,14 +15,8 @@ internal static partial class Program
 {
     private static unsafe void CtmGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "CTM GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(16, 16, "CTM regression", null, null);
-        Check(window != null, "CTM OpenGL context");
+        var glContext = SdlGlContext.TryCreate("CTM regression", 16, 16);
+        Check(glContext != null, "CTM OpenGL context");
         using var fixture = new Fixture();
         const string pack = "ctm-edge-regression";
         string packRoot = Path.Combine(fixture.Root, "mods", "resourcepacks", pack, "assets", "minecraft", "optifine", "ctm");
@@ -54,8 +49,7 @@ internal static partial class Program
             Directory.CreateDirectory(Path.Combine(packRoot, "pattern", "extra"));
             using (var named = new MagickImage(MagickColors.Red, 2, 2))
                 named.Write(Path.Combine(packRoot, "pattern", "extra", "named-tile.png"));
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             MinecraftDataLoader.SetProjectRoot(fixture.Root);
             CtmAtlas.Initialize(gl);
 
@@ -180,8 +174,7 @@ internal static partial class Program
         finally
         {
             MinecraftDataLoader.SetProjectRoot(null);
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
 
         static (int Tile, vec2 Min, vec2 Max, vec2 MinUv, vec2 MaxUv) ExpectTile(

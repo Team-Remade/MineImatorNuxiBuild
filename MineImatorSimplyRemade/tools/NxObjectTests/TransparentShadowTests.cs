@@ -7,6 +7,7 @@ using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using Silk.NET.OpenGL;
 using Shader = MineImatorSimplyRemade.core.mdl.Shader;
 
@@ -96,21 +97,14 @@ internal static partial class Program
 
     private static unsafe void TransparentShadowGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Transparent shadows regression", null, null);
-        Check(window != null, "OpenGL 3.3 context");
+        var glContext = SdlGlContext.TryCreate("Transparent shadows regression", 64, 64);
+        Check(glContext != null, "OpenGL 3.3 context");
 
         bool previousTransparentShadows = Mesh.TransparentShadowsEnabled;
         int previousShadowChannel = Mesh.TransparentShadowChannel;
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var shadowShader = new Shader(gl);
             shadowShader.CompileShader("shadow_depth.vert", "shadow_depth.frag");
             using var pointShadowShader = new Shader(gl);
@@ -385,8 +379,7 @@ internal static partial class Program
         {
             Mesh.TransparentShadowsEnabled = previousTransparentShadows;
             Mesh.TransparentShadowChannel = previousShadowChannel;
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
 
         static Mesh MakeShadowQuad(GL gl, float z)

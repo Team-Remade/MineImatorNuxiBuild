@@ -142,12 +142,20 @@ internal static class VeldridGlslAdapter
     /// <param name="vertexSource">GL 3.3 vertex shader, with includes already expanded.</param>
     /// <param name="fragmentSource">GL 3.3 fragment shader, with includes already expanded.</param>
     /// <param name="flipClipY">Negate clip-space Y so targets are stored bottom row first, like OpenGL.</param>
+    /// <param name="defines">Extra preprocessor macros, defined for both stages before conditionals are resolved.</param>
+    /// <param name="transform">Rewrites each stage after comments and conditionals are resolved.</param>
     public static Program Adapt(string vertexSource, string fragmentSource, bool flipClipY, bool remapClipZ = false,
-        bool disableShaderGraphs = false)
+        bool disableShaderGraphs = false, IEnumerable<string>? defines = null, Func<string, string>? transform = null)
     {
-        string[] extraDefines = disableShaderGraphs ? ["NX_VELDRID", "NX_VELDRID_NO_SHADER_GRAPH"] : ["NX_VELDRID"];
+        string[] extraDefines = [.. (disableShaderGraphs ? ["NX_VELDRID", "NX_VELDRID_NO_SHADER_GRAPH"] : new[] { "NX_VELDRID" }),
+            .. defines ?? []];
         var vertex = new StageInfo { Source = Prepare(vertexSource, extraDefines) };
         var fragment = new StageInfo { Source = Prepare(fragmentSource, extraDefines) };
+        if (transform != null)
+        {
+            vertex.Source = transform(vertex.Source);
+            fragment.Source = transform(fragment.Source);
+        }
         Collect(vertex);
         Collect(fragment);
 
@@ -367,20 +375,62 @@ internal static class VeldridGlslAdapter
 
     private static bool EvaluateCondition(string expression, HashSet<string> defines)
     {
-        expression = Regex.Replace(expression, @"defined\s*(?:\(\s*(?<paren>[A-Za-z_]\w*)\s*\)|(?<bare>[A-Za-z_]\w*))",
-            match => defines.Contains(match.Groups["paren"].Success ? match.Groups["paren"].Value : match.Groups["bare"].Value) ? "1" : "0");
-        expression = expression.Trim();
-        if (expression.StartsWith("!", StringComparison.Ordinal)) return !EvaluateCondition(expression[1..], defines);
-        int or = expression.IndexOf("||", StringComparison.Ordinal);
-        if (or >= 0) return EvaluateCondition(expression[..or], defines) || EvaluateCondition(expression[(or + 2)..], defines);
-        int and = expression.IndexOf("&&", StringComparison.Ordinal);
-        if (and >= 0) return EvaluateCondition(expression[..and], defines) && EvaluateCondition(expression[(and + 2)..], defines);
-        if (expression.StartsWith('(') && expression.EndsWith(')')) return EvaluateCondition(expression[1..^1], defines);
-        if (expression is "1" or "true") return true;
-        if (expression is "0" or "false" or "") return false;
-        string macro = ReadMacroName(expression);
-        if (defines.Contains(macro)) return true;
-        throw new NotSupportedException($"Cannot evaluate preprocessor condition '{expression}'.");
+        var tokens = Regex.Matches(expression, @"\|\||&&|!|\(|\)|[A-Za-z_]\w*|\d+|\S")
+            .Select(match => match.Value).ToList();
+        int position = 0;
+        string? Peek() => position < tokens.Count ? tokens[position] : null;
+        string Next() => position < tokens.Count ? tokens[position++]
+            : throw new NotSupportedException($"Cannot evaluate preprocessor condition '{expression}'.");
+        // Precedence from lowest to highest: ||, &&, unary !, then primaries.
+        bool Or()
+        {
+            bool value = And();
+            while (Peek() == "||") { Next(); value = And() | value; }
+            return value;
+        }
+        bool And()
+        {
+            bool value = Unary();
+            while (Peek() == "&&") { Next(); value = Unary() & value; }
+            return value;
+        }
+        bool Unary()
+        {
+            if (Peek() != "!") return Primary();
+            Next();
+            return !Unary();
+        }
+        bool Primary()
+        {
+            string token = Next();
+            if (token == "(")
+            {
+                bool value = Or();
+                if (Next() != ")") throw new NotSupportedException($"Unbalanced parentheses in '{expression}'.");
+                return value;
+            }
+            if (token == "defined")
+            {
+                bool parenthesized = Peek() == "(";
+                if (parenthesized) Next();
+                string name = Next();
+                if (parenthesized && Next() != ")") throw new NotSupportedException($"Unbalanced parentheses in '{expression}'.");
+                return defines.Contains(name);
+            }
+            if (int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out int number)) return number != 0;
+            if (token == "true") return true;
+            if (token == "false") return false;
+            if (Regex.IsMatch(token, @"^[A-Za-z_]\w*$"))
+            {
+                if (defines.Contains(token)) return true;
+                throw new NotSupportedException($"Cannot evaluate preprocessor condition '{expression}'.");
+            }
+            throw new NotSupportedException($"Cannot evaluate preprocessor condition '{expression}'.");
+        }
+        if (tokens.Count == 0) return false;
+        bool result = Or();
+        if (position != tokens.Count) throw new NotSupportedException($"Cannot evaluate preprocessor condition '{expression}'.");
+        return result;
     }
 
     /// <summary>Splits a declarator list on commas that are not nested inside parentheses or brackets.</summary>

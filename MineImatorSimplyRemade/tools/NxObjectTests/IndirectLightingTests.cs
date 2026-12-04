@@ -4,7 +4,7 @@ using GlmSharp;
 using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui.Panels;
-using Silk.NET.GLFW;
+using MineImatorSimplyRemade.core.window;
 using Silk.NET.OpenGL;
 
 internal static partial class Program
@@ -36,18 +36,11 @@ internal static partial class Program
 
     private static unsafe void IndirectLightingGraphics()
     {
-        using var glfw = Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(WindowHintBool.Visible, false);
-        glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
-        var window = glfw.CreateWindow(65, 49, "Indirect lighting regression", null, null);
-        Check(window != null, "OpenGL 3.3 context");
+        var glContext = SdlGlContext.TryCreate("Indirect lighting regression", 65, 49);
+        Check(glContext != null, "OpenGL 3.3 context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             const uint width = 65, height = 49;
             var viewport = new Viewport { Gl = gl };
             viewport.InitFramebuffer(width, height);
@@ -140,8 +133,7 @@ internal static partial class Program
         }
         finally
         {
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 }

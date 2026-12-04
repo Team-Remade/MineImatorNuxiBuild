@@ -2769,12 +2769,15 @@ public partial class Viewport : UiPanel
 
         var (activeCamera, activeCamObj) = GetActiveRenderCamera();
         Mesh.WaterSurface = PropertiesPanel?.GetWaterSurface() ?? WaterSurfaceSettings.Default;
-        bool renderNuxT = _useNuxT && _viewportRenderMode == ViewportRenderMode.Rendered &&
-                          _renderedPassMode == RenderedPassMode.Combined;
-        string? openGlSceneReason = VeldridContext.SceneRenderer == null || renderNuxT ? null : GetVeldridFallbackReason();
-        bool graphFallback = openGlSceneReason != null;
-        if (graphFallback)
+        string? openGlSceneReason = VeldridContext.SceneRenderer is { } preparing && !NativeMaterialsReady(preparing, wait: false)
+            ? preparing.MaterialFailure ?? "Preparing native material shaders"
+            : null;
+        if (openGlSceneReason != null)
+        {
             UiText.Disabled($"OpenGL scene | {openGlSceneReason}");
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Graph, reflection, refraction and fog materials compile once per machine; OpenGL draws the scene meanwhile.");
+        }
         else if (VeldridContext.SceneRenderer != null)
         {
             UiText.Disabled($"Experimental {VeldridContext.GraphicsDevice!.BackendType} scene | {(VeldridContext.Presenter == null ? "OpenGL bridge" : "native presentation")}");
@@ -2808,7 +2811,7 @@ public partial class Viewport : UiPanel
         if (!_buildMode)
             HandleGizmoModeShortcuts(_input, ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows));
         bool transformToolbarHovered = !_buildMode && RenderTransformToolbar(imageMin, imageSize);
-        var nativeScene = graphFallback ? null : VeldridContext.SceneRenderer;
+        var nativeScene = openGlSceneReason == null ? VeldridContext.SceneRenderer : null;
         HandleCameraInput(imageMin, imageSize, activeCamera, activeCamObj, transformToolbarHovered, nativeScene);
 
         Mesh.DeltaTime = ImGui.GetIO().DeltaTime;
@@ -3528,13 +3531,6 @@ public partial class Viewport : UiPanel
         }
     }
 
-    private static bool UsesShaderGraph(SceneObject obj) =>
-        obj.Visuals.Any(mesh => mesh.CustomShader is { Enabled: true, ValidationError: null }) ||
-        obj.GetChildrenObjects().Any(UsesShaderGraph);
-
-    private static bool UsesScreenSpaceOptics(SceneObject obj) =>
-        obj.Visuals.Any(mesh => mesh.UsesScreenSpaceOptics) || obj.GetChildrenObjects().Any(UsesScreenSpaceOptics);
-
     private static bool NeedsReflectionNormals(PropertiesPanel? settings, List<SceneObject> objects) =>
         settings?.ReflectionBounces > 1 && objects.Any(HasReflectiveMesh);
 
@@ -3542,15 +3538,23 @@ public partial class Viewport : UiPanel
         obj.Visuals.Any(mesh => mesh.UsesScreenSpaceReflections) || obj.GetChildrenObjects().Any(HasReflectiveMesh);
 
     /// <summary>
-    /// Why the main viewport must draw this frame with OpenGL instead of Veldrid, or null when Veldrid can render it.
-    /// Anything listed here has no Veldrid implementation yet; falling back keeps the picture correct instead of
-    /// silently dropping the feature.
+    /// Whether the native renderer has the shader variant of every graph, reflection, refraction and fog material in the
+    /// scene. Missing variants start compiling in the background; <paramref name="wait"/> finishes them first.
     /// </summary>
-    private string? GetVeldridFallbackReason()
+    internal bool NativeMaterialsReady(VeldridSceneRenderer renderer, bool wait)
     {
-        if (SceneObjects.Any(UsesShaderGraph)) return "Custom shader materials";
-        if (SceneObjects.Any(UsesScreenSpaceOptics)) return "Screen-space reflection/refraction";
-        return null;
+        bool ready = true;
+        void Visit(IEnumerable<SceneObject> objects)
+        {
+            foreach (var obj in objects)
+            {
+                foreach (var mesh in obj.Visuals)
+                    ready &= renderer.PrepareMaterial(mesh, wait);
+                Visit(obj.GetChildrenObjects());
+            }
+        }
+        Visit(SceneObjects);
+        return ready;
     }
 
     /// <summary>
@@ -3819,6 +3823,10 @@ public partial class Viewport : UiPanel
             CollectPointLights(SceneObjects, renderMode, shadowIndices, screenSpaceGi, _cachedAllPointLights);
         CollectRenderPairs(SceneObjects, camera.Position, renderMode, frustum,
             _cachedRenderItems, _cachedRenderItemsNoAo, _cachedOverlays);
+        // Extra reflection bounces read the normal attachment, which the native scene target always has.
+        var (reflectionTrace, reflectionDivisor) = ResolveReflectionTrace(MainViewport?.PropertiesPanel ?? PropertiesPanel,
+            reflectionNormals: true);
+        renderer.SetReflectionTrace(reflectionTrace, reflectionDivisor);
         DrawVeldridBackdrop(renderer, processor, camera, environment, width, height);
         if (_groundPlane != null && GroundPlaneVisible)
         {
@@ -6085,6 +6093,17 @@ public partial class Viewport : UiPanel
         Gl.CullFace(GLEnum.Back);
     }
 
+    /// <summary>
+    /// GI material data and the normal/reflectivity attachment follow the winning depth fragment, not display alpha
+    /// blending; reflectivity is stored as alpha above one, which blending would also apply to the stored normal.
+    /// </summary>
+    private void DisableAuxiliaryBlending()
+    {
+        Gl.Disable(GLEnum.Blend, 1);
+        Gl.Disable(GLEnum.Blend, 2);
+        Gl.Disable(GLEnum.Blend, 3);
+    }
+
     private void SortRenderItems(
         List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> items,
         vec3 cameraPosition, bool? translucentOnly)
@@ -6129,9 +6148,7 @@ public partial class Viewport : UiPanel
         using var uniformBatch = Mesh.BeginRenderBatch(Gl);
         Gl.Enable(GLEnum.Blend);
         Gl.BlendFunc(GLEnum.SrcAlpha, GLEnum.OneMinusSrcAlpha);
-        // Material/source data follows the winning depth fragment, not display alpha blending.
-        Gl.Disable(GLEnum.Blend, 1);
-        Gl.Disable(GLEnum.Blend, 2);
+        DisableAuxiliaryBlending();
         Gl.DepthMask(true);
         // Skip redundant GL state calls between consecutive meshes; Mesh.Render only changes the
         // depth mask for meshes that disable depth writes or tests, which invalidate the cache.
@@ -6162,6 +6179,8 @@ public partial class Viewport : UiPanel
             {
                 CaptureShaderGraphBackdrop();
                 fogVolume = CaptureFogVolumeInputs(mesh, model, view, proj);
+                // The range pass enables blending on every draw buffer.
+                DisableAuxiliaryBlending();
                 cachedBlendMode = null;
             }
             bool translucent = mesh.RequiresTranslucentPass;
@@ -6327,14 +6346,9 @@ public partial class Viewport : UiPanel
     private unsafe void CaptureReflectionInputs(mat4 view, mat4 proj, PropertiesPanel? settings, bool reflectionNormals,
         bool needsPixelDepth)
     {
-        int divisor = PropertiesPanel.NormalizeRenderResolutionDivisor(settings?.ReflectionResolutionDivisor ?? 1);
-        float precision = Math.Clamp(settings?.ReflectionPrecision ?? 0.5f, 0f, 1f);
-        int steps = (int)MathF.Round((16f + 80f * precision) / divisor);
-        int bounces = Math.Clamp(settings?.ReflectionBounces ?? 1, 1, PropertiesPanel.MaxReflectionBounces);
-        if (!reflectionNormals) bounces = 1;
-        var traceSettings = new vec4(steps, Math.Clamp(settings?.ReflectionEdgeFade ?? 0f, 0f, 1f),
-            Math.Clamp(settings?.ReflectionThickness ?? 0.2f, 0.01f, 4f), 0);
-        Mesh.ReflectionTraceSettings = traceSettings;
+        var (traceSettings, divisor) = ResolveReflectionTrace(settings, reflectionNormals);
+        int bounces = (int)traceSettings.w;
+        Mesh.ReflectionTraceSettings = traceSettings with { w = 0 };
         Mesh.ReflectionDepthTexture = Mesh.ReflectionNormalTexture = 0;
         if (_reflectionUnsupported) return;
         if (_reflectionTextureUnits == 0) Gl.GetInteger(GLEnum.MaxTextureImageUnits, out _reflectionTextureUnits);
@@ -6399,7 +6413,21 @@ public partial class Viewport : UiPanel
         Mesh.ReflectionDepthTexture = _reflectionDepthTex;
         Mesh.ReflectionNormalTexture = bounces > 1 ? _reflectionNormalTex : 0;
         Mesh.ReflectionInverseViewProj = (proj * view).Inverse;
-        Mesh.ReflectionTraceSettings = new vec4(traceSettings.x, traceSettings.y, traceSettings.z, bounces);
+        Mesh.ReflectionTraceSettings = traceSettings;
+    }
+
+    /// <summary>
+    /// Screen-space reflection quality shared by both raster backends: (steps, edge fade, thickness in blocks, bounces) and
+    /// the depth/normal snapshot's resolution divisor. Extra bounces need the scene's normal and reflectivity attachment.
+    /// </summary>
+    internal static (vec4 Trace, int Divisor) ResolveReflectionTrace(PropertiesPanel? settings, bool reflectionNormals)
+    {
+        int divisor = PropertiesPanel.NormalizeRenderResolutionDivisor(settings?.ReflectionResolutionDivisor ?? 1);
+        float precision = Math.Clamp(settings?.ReflectionPrecision ?? 0.5f, 0f, 1f);
+        int steps = (int)MathF.Round((16f + 80f * precision) / divisor);
+        int bounces = reflectionNormals ? Math.Clamp(settings?.ReflectionBounces ?? 1, 1, PropertiesPanel.MaxReflectionBounces) : 1;
+        return (new vec4(steps, Math.Clamp(settings?.ReflectionEdgeFade ?? 0f, 0f, 1f),
+            Math.Clamp(settings?.ReflectionThickness ?? 0.2f, 0.01f, 4f), bounces), divisor);
     }
 
     private unsafe void AllocateSnapshotTexture(uint texture, int width, int height, InternalFormat format,
@@ -8425,9 +8453,8 @@ public partial class Viewport : UiPanel
         image = 0;
         if (VeldridContext.SceneRenderer is not { } renderer || MainViewport is not { } main)
             return false;
-        bool trace = main._useNuxT && feedId == 0 && (highQuality ||
-            _viewportRenderMode == ViewportRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined);
-        if (!trace && main.GetVeldridFallbackReason() != null) return false;
+        // Interactive views draw with OpenGL while material variants compile; an export waits for them.
+        if (!main.NativeMaterialsReady(renderer, wait: export)) return false;
         bool wasHidden = main._showHiddenObjects;
         main._showHiddenObjects = _showHiddenObjects;
         using var preparation = SceneObject.SuspendRenderEvaluation();

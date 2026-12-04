@@ -8,6 +8,7 @@ using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using Silk.NET.OpenGL;
 using Shader = MineImatorSimplyRemade.core.mdl.Shader;
@@ -157,19 +158,12 @@ internal static partial class Program
 
     private static unsafe void WindGraphics(bool testVeldrid = false)
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(128, 128, "Wind regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Wind regression", 128, 128);
+        Check(glContext != null, "OpenGL context");
         var previousWind = Mesh.Wind;
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var mesh = new Mesh(gl) { TerrainAffectedByWind = true };
             mesh.Vertices.AddRange([new(.1f, 0, 0), new(.6f, 0, 0), new(.1f, 1, 0)]);
             mesh.Normals.AddRange([vec3.UnitZ, vec3.UnitZ, vec3.UnitZ]);
@@ -364,8 +358,7 @@ internal static partial class Program
         finally
         {
             Mesh.Wind = previousWind;
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 }

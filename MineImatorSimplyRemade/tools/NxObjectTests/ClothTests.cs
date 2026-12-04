@@ -7,6 +7,7 @@ using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -293,19 +294,12 @@ internal static partial class Program
         var roots = manifest.SceneObjects.Where(root => Entries(root).Any(entry =>
             entry.Modifiers?.Any(m => m.Type == SceneModifierType.Cloth && m.Enabled) == true)).ToArray();
         Check(roots.Length != 0, "Project contains enabled cloth");
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Cloth project regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Cloth project regression", 64, 64);
+        Check(glContext != null, "OpenGL context");
         var meshes = new HashSet<Mesh>();
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             var loader = MineImatorLoader.Instance;
             loader.Initialize(gl);
             MineImatorSimplyRemade.BlockRegistry.Initialize();
@@ -370,8 +364,7 @@ internal static partial class Program
         finally
         {
             foreach (var mesh in meshes) mesh.Dispose();
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 
@@ -1049,18 +1042,11 @@ internal static partial class Program
 
     private static unsafe void ClothGraphics(Fixture f)
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Cloth GPU regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Cloth GPU regression", 64, 64);
+        Check(glContext != null, "OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var ubo = new SceneUniformBuffer(gl);
             Mesh.SceneUBO = ubo;
             Mesh.ShadowsEnabled = false;
@@ -1119,7 +1105,7 @@ internal static partial class Program
         finally
         {
             Mesh.SceneUBO = null;
-            glfw.DestroyWindow(window); glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 

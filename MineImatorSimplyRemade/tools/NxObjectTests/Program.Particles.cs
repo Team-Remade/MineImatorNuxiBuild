@@ -11,6 +11,7 @@ using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -802,20 +803,13 @@ internal static partial class Program
 
     private static unsafe void ParticleGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization failed");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Particle graphics test", null, null);
+        var glContext = SdlGlContext.TryCreate("Particle graphics test", 64, 64);
         PropertyInfo versionRoot = typeof(BlockRegistry).GetProperty("VersionRoot")!;
         string originalRoot = (string)versionRoot.GetValue(null)!;
         try
         {
-            Check(window != null, "OpenGL context creation failed");
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            Check(glContext != null, "OpenGL context creation failed");
+            using var gl = glContext!.CreateGL();
             MineImatorLoader.Instance.Initialize(gl);
             versionRoot.SetValue(null, Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3"));
             var registeredBlocks = (List<string>)typeof(BlockRegistry)
@@ -1038,8 +1032,7 @@ internal static partial class Program
         {
             versionRoot.SetValue(null, originalRoot);
             Mesh.SceneUBO = null;
-            if (window != null) glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext?.Dispose();
         }
     }
 }

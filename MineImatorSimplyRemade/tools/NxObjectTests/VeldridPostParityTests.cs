@@ -6,6 +6,7 @@ using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.ui;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 using GL = Silk.NET.OpenGL.GL;
@@ -26,8 +27,7 @@ internal static partial class Program
     private sealed unsafe class GlPostOracle : IDisposable
     {
         private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
-        private readonly Silk.NET.GLFW.Glfw _glfw;
-        private readonly Silk.NET.GLFW.WindowHandle* _window;
+        private readonly SdlGlContext _glContext;
         private readonly ImGuiContextPtr _previousContext;
         private readonly ImGuiContextPtr _context;
 
@@ -35,22 +35,15 @@ internal static partial class Program
         {
             Width = width;
             Height = height;
-            _glfw = Silk.NET.GLFW.Glfw.GetApi();
-            Check(_glfw.Init(), "GLFW initialization");
-            _glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-            _glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-            _glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-            _glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-            _window = _glfw.CreateWindow(64, 64, "Veldrid parity oracle", null, null);
-            Check(_window != null, "OpenGL context");
+            _glContext = SdlGlContext.TryCreate("Veldrid parity oracle", 64, 64) ??
+                         throw new InvalidOperationException("OpenGL context");
             _previousContext = ImGui.GetCurrentContext();
             _context = ImGui.CreateContext();
             var io = ImGui.GetIO();
             io.IniFilename = null;
             io.LogFilename = null;
             io.DeltaTime = 1f / 60f;
-            _glfw.MakeContextCurrent(_window);
-            Gl = GL.GetApi(_glfw.GetProcAddress);
+            Gl = _glContext.CreateGL();
             MineImatorSimplyRemade.core.mdl.mineImator.MineImatorLoader.Instance.Initialize(Gl);
             Panel = new PropertiesPanel
             {
@@ -158,9 +151,7 @@ internal static partial class Program
             Gl.Dispose();
             ImGui.DestroyContext(_context);
             ImGui.SetCurrentContext(_previousContext);
-            _glfw.DestroyWindow(_window);
-            _glfw.Terminate();
-            _glfw.Dispose();
+            _glContext.Dispose();
         }
     }
 

@@ -7,6 +7,7 @@ using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.render;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 using Silk.NET.OpenGL;
@@ -164,14 +165,8 @@ internal static partial class Program
 
     private static unsafe void CinematicBarsGraphics(Fixture fixture)
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Cinematic bars regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Cinematic bars regression", 64, 64);
+        Check(glContext != null, "OpenGL context");
         var previous = ImGui.GetCurrentContext();
         var context = ImGui.CreateContext();
         try
@@ -180,8 +175,7 @@ internal static partial class Program
             io.IniFilename = null;
             io.LogFilename = null;
             io.DeltaTime = 1f / 60f;
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             const uint width = 128, height = 96;
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var viewport = new Viewport { Gl = gl, OverlaysEnabled = false };
@@ -339,8 +333,7 @@ internal static partial class Program
         {
             ImGui.DestroyContext(context);
             ImGui.SetCurrentContext(previous);
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 }

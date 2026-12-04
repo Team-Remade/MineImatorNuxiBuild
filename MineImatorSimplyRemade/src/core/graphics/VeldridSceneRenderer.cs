@@ -352,6 +352,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_recording) throw new InvalidOperationException("EndFrame must complete before BeginFrame.");
         CompleteSubmission();
+        TrimMaterialResources();
         _view = output;
         _seenStaticGeometry.Clear();
         if (output == View.Main) _completedMain = null;
@@ -369,6 +370,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
                     Veldrid.PixelFormat.R16_G16_B16_A16_Float]);
         }
         _viewProjection = projection * view;
+        _viewMatrix = view;
         _cameraPosition = (view.Inverse * new vec4(0, 0, 0, 1)).xyz;
         _wireframe = wireframe;
         _hasDraws = false;
@@ -399,7 +401,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         if (mesh.PickOnly || mesh.Vertices.Count == 0 || mesh.Alpha <= 0) return;
         if (_nativeScenePass != null)
         {
-            DrawNativeScene(mesh, model, forceUnshaded);
+            if (UsesMaterialPass(mesh)) DrawMaterialScene(mesh, model, forceUnshaded);
+            else DrawNativeScene(mesh, model, forceUnshaded);
             return;
         }
         bool cacheGeometry = CanCacheGeometry(mesh);
@@ -859,6 +862,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _submittedProcessor?.ReleaseFrame();
         _submittedProcessor = null;
         _nativeScenePass?.ReleaseFrame();
+        ReleaseMaterialFrame();
         _directionalCasters?.ReleaseFrame();
         _pointCasters?.ReleaseFrame();
         ReleaseEditorOverlayFrame();
@@ -967,6 +971,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         CompleteSubmission();
         _nuxt?.Dispose();
         DisposeNativeScenePass();
+        DisposeMaterialResources();
         DisposeEditorOverlays();
         _pickPass?.Dispose();
         _focusPass?.Dispose();

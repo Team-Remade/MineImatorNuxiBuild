@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Numerics;
 using System.Reflection;
 using MineImatorSimplyRemade.core.graphics;
-using Silk.NET.GLFW;
+using MineImatorSimplyRemade.core.window;
 using Silk.NET.OpenGL;
 
 internal static partial class Program
@@ -127,25 +127,13 @@ internal static partial class Program
                 throw new IOException($"Refusing to overwrite the shader-cache output '{outputCachePath}'.");
         }
 
-        using Glfw glfw = Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(WindowHintBool.Visible, false);
-        glfw.WindowHint(WindowHintInt.ContextVersionMajor, 4);
-        glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
-        WindowHandle* window = glfw.CreateWindow(64, 64, "Shader cache regression", null, null);
-        if (window == null)
-        {
-            glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
-            glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-            window = glfw.CreateWindow(64, 64, "Shader cache regression", null, null);
-        }
-        Check(window != null, "Hidden OpenGL context");
+        SdlGlContext? glContext = SdlGlContext.TryCreate("Shader cache regression", 64, 64, 4, 3) ??
+                                  SdlGlContext.TryCreate("Shader cache regression", 64, 64, 3, 3);
+        Check(glContext != null, "Hidden OpenGL context");
 
         try
         {
-            glfw.MakeContextCurrent(window);
-            using GL gl = GL.GetApi(glfw.GetProcAddress);
+            using GL gl = glContext!.CreateGL();
             var pair = new BuiltInRasterShader("edge.vert", "pixelate.frag");
             IReadOnlyList<ShaderStageSource> sources = BuiltInShaderCatalog.GetRasterSources(pair);
             string driver = ShaderProgramCompiler.GetDriverFingerprint(gl);
@@ -476,8 +464,7 @@ internal static partial class Program
         }
         finally
         {
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 

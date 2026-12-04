@@ -13,6 +13,7 @@ using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -26,6 +27,9 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         SelectionManager.Initialize();
+        // Keep compiled Veldrid material variants out of the developer's cache; reruns reuse this one.
+        MineImatorSimplyRemade.core.graphics.VeldridMaterialShaders.CacheDirectory =
+            Path.Combine(Path.GetTempPath(), "NxObjectTests", "veldrid-material-cache");
         if (args.Contains("--shader-cache-graphics", StringComparer.Ordinal))
         {
             try
@@ -1086,6 +1090,8 @@ internal static partial class Program
             tests = [("Veldrid editor overlays match the OpenGL reference", _ => RunVeldridGraphics(VeldridChecks.Overlays))];
         if (args.Contains("--veldrid-picking-graphics", StringComparer.Ordinal))
             tests = [("Veldrid selection, surface placement and camera focus match OpenGL", _ => RunVeldridGraphics(VeldridChecks.Picking))];
+        if (args.Contains("--veldrid-materials-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid shader graphs, screen-space optics and fog volumes match OpenGL", _ => RunVeldridGraphics(VeldridChecks.Materials))];
         if (args.Contains("--veldrid-presentation-graphics", StringComparer.Ordinal))
             tests = [("Veldrid texture ownership and native editor presentation", VeldridPresentationGraphics)];
         if (args.Contains("--veldrid-camera-graphics", StringComparer.Ordinal))
@@ -1132,18 +1138,11 @@ internal static partial class Program
 
     private static unsafe void EffectGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization failed");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Procedural effect smoke test", null, null);
+        var glContext = SdlGlContext.TryCreate("Procedural effect smoke test", 64, 64);
         try
         {
-            Check(window != null, "OpenGL context creation failed");
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            Check(glContext != null, "OpenGL context creation failed");
+            using var gl = glContext!.CreateGL();
             using var ubo = new SceneUniformBuffer(gl);
             Mesh.SceneUBO = ubo;
             ubo.Upload(mat4.Identity, new vec3(0.1f), vec3.UnitY, vec3.Zero, vec3.UnitY, vec3.Zero,
@@ -1215,8 +1214,7 @@ internal static partial class Program
         finally
         {
             Mesh.SceneUBO = null;
-            if (window != null) glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext?.Dispose();
         }
     }
 
@@ -1782,18 +1780,11 @@ internal static partial class Program
 
     private static unsafe void LookAtGraphics(Fixture f)
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Look At regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Look At regression", 64, 64);
+        Check(glContext != null, "OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             MineImatorLoader.Instance.Initialize(gl);
             using var renderer = new PreviewRenderer(gl, 128);
             string data = Directory.Exists("data") ? "data" : Path.Combine("MineImatorSimplyRemade", "data");
@@ -1847,8 +1838,7 @@ internal static partial class Program
         }
         finally
         {
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 

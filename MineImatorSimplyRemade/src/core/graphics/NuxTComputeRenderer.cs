@@ -463,13 +463,7 @@ public sealed class NuxTComputeRenderer : IDisposable
         _graphOpcodes = 0;
         if (_native != null)
             foreach (var program in graphPrograms)
-                for (int i = 0, pc = 1; i < program.Count; i++)
-                {
-                    int kind = (int)program.Data[pc * 4];
-                    if ((uint)kind >= 64) throw new InvalidOperationException($"NuxT has no specialization bit for graph opcode {kind}.");
-                    _graphOpcodes |= 1UL << kind;
-                    pc += 4 + ((int)program.Data[pc * 4 + 3] & 255);
-                }
+                _graphOpcodes |= program.Opcodes;
 
         int[] materialTextureReferences = new int[materials.Count * 12];
         Array.Fill(materialTextureReferences, -1);

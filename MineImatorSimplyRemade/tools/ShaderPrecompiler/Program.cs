@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using MineImatorSimplyRemade.core.graphics;
-using Silk.NET.GLFW;
+using MineImatorSimplyRemade.core.window;
 using Silk.NET.OpenGL;
 
 internal static class Program
@@ -42,29 +42,24 @@ internal static class Program
 
     private static unsafe void Compile(string outputPath, NuxTShaderVariant? selectedVariant, bool computeOnly)
     {
-        using Glfw glfw = Glfw.GetApi();
-        if (!glfw.Init())
-            throw new InvalidOperationException("GLFW could not initialize; publishing shader binaries requires an interactive desktop OpenGL driver. Use -p:SkipShaderPrecompile=true to publish without this optional cache.");
-
-        WindowHandle* window = null;
         try
         {
-            glfw.WindowHint(WindowHintBool.Visible, false);
-            glfw.WindowHint(WindowHintInt.ContextVersionMajor, 4);
-            glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-            glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
-            window = glfw.CreateWindow(32, 32, "Simply Remade shader precompiler", null, null);
-            if (window == null)
-            {
-                glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
-                glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-                window = glfw.CreateWindow(32, 32, "Simply Remade shader precompiler", null, null);
-            }
-            if (window == null)
-                throw new InvalidOperationException("GLFW could not create a hidden OpenGL 4.3 or 3.3 context; install a graphics driver or use -p:SkipShaderPrecompile=true.");
+            SdlPlatform.Initialize();
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new InvalidOperationException($"{exception.Message}; publishing shader binaries requires an interactive desktop OpenGL driver. Use -p:SkipShaderPrecompile=true to publish without this optional cache.", exception);
+        }
 
-            glfw.MakeContextCurrent(window);
-            using GL gl = GL.GetApi(glfw.GetProcAddress);
+        SdlGlContext? glContext = null;
+        try
+        {
+            glContext = SdlGlContext.TryCreate("Simply Remade shader precompiler", 32, 32, 4, 3) ??
+                        SdlGlContext.TryCreate("Simply Remade shader precompiler", 32, 32, 3, 3);
+            if (glContext == null)
+                throw new InvalidOperationException("SDL could not create a hidden OpenGL 4.3 or 3.3 context; install a graphics driver or use -p:SkipShaderPrecompile=true.");
+
+            using GL gl = glContext.CreateGL();
             string driver = ShaderProgramCompiler.GetDriverFingerprint(gl);
             bool supportsProgramBinaries = ShaderProgramCompiler.SupportsProgramBinaries(gl);
             var binaries = new List<ShaderProgramBinary>();
@@ -129,9 +124,8 @@ internal static class Program
         }
         finally
         {
-            if (window != null)
-                glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext?.Dispose();
+            SdlPlatform.Shutdown();
         }
     }
 }

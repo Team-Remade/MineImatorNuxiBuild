@@ -10,8 +10,8 @@ using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.render;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
-using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
 
 internal static partial class Program
@@ -491,7 +491,7 @@ internal static partial class Program
             {
                 float fade;
                 vec3 rgb = sampleReflection(mat4(1.0), vec3(-0.75, 0.0, -0.61), vec3(0, 0, 1),
-                    normalize(vec3(1, 0, 1)), vec2(0.99, 0.5), fade);
+                    normalize(vec3(1, 0, 1)), vec2(0.99, 0.5), 0.0, false, fade);
                 FragColor = vec4(rgb, fade);
             }
             """;
@@ -588,15 +588,9 @@ internal static partial class Program
         using (var reader = new StreamReader(stream))
             Check(reader.ReadToEnd().Contains("evaluateShaderGraphDisplacement(aPos", StringComparison.Ordinal),
                 "The application embeds the graph-displacement vertex shader source");
-        using var glfw = Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(WindowHintBool.Visible, false);
-        glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
         const int size = 240;
-        var window = glfw.CreateWindow(size, size, "Shader graph sphere regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Shader graph sphere regression", size, size);
+        Check(glContext != null, "OpenGL context");
         var previous = ImGui.GetCurrentContext();
         var context = ImGui.CreateContext();
         try
@@ -605,8 +599,7 @@ internal static partial class Program
             io.IniFilename = null;
             io.LogFilename = null;
             io.DeltaTime = 1f / 60f;
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             CheckReflectionTracing(gl);
             var viewport = new Viewport { Gl = gl, OverlaysEnabled = false };
             viewport.InitFramebuffer(size, size);
@@ -1070,8 +1063,7 @@ internal static partial class Program
         {
             ImGui.DestroyContext(context);
             ImGui.SetCurrentContext(previous);
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 }
