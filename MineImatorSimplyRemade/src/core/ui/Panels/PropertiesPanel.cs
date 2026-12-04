@@ -3202,19 +3202,27 @@ public partial class PropertiesPanel : UiPanel
 
         // The renderer is an app preference, not a project setting, so it stays the same in every project.
         bool pathTracer = Viewport?.UseNuxTRenderer ?? false;
+        bool nuxTAvailable = global::MineImatorSimplyRemade.core.ui.Panels.Viewport.IsNuxTAvailable;
         const string pathTracerKey = "text.panel.properties.nuxt.path_tracer";
         if (ImGui.BeginCombo(Localization.Label("text.panel.properties.nuxt.renderer", "Renderer##appRenderer"),
-                pathTracer ? Localization.T(pathTracerKey) : "OpenGL"))
+                pathTracer ? Localization.T(pathTracerKey) : "Lantern"))
         {
-            if (ImGui.Selectable("OpenGL", !pathTracer))
+            if (ImGui.Selectable("Lantern", !pathTracer))
                 Viewport?.SetNuxTRenderer(false);
+            ImGui.BeginDisabled(!nuxTAvailable);
             if (ImGui.Selectable(Localization.Label(pathTracerKey, "NuxT Path Tracer"), pathTracer))
                 Viewport?.SetNuxTRenderer(true);
+            ImGui.EndDisabled();
+            if (!nuxTAvailable && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip(Localization.T("text.panel.properties.nuxt.unavailable"));
             ImGui.EndCombo();
         }
         if (ImGui.IsItemHovered())
             UiText.Tooltip(Localization.T("text.panel.properties.nuxt.renderer_tooltip"));
 
+        if (!nuxTAvailable)
+            UiText.Wrapped(Localization.T("text.panel.properties.nuxt.unavailable"));
+        ImGui.BeginDisabled(!nuxTAvailable);
         if (ImGui.TreeNode(Localization.Label(pathTracerKey, "NuxT Path Tracer")))
         {
             UiText.Wrapped(Localization.T("text.panel.properties.nuxt.description"));
@@ -3252,6 +3260,7 @@ public partial class PropertiesPanel : UiPanel
                 UiText.Tooltip(Localization.T("text.panel.properties.nuxt.fog_shadows_tooltip"));
             ImGui.TreePop();
         }
+        ImGui.EndDisabled();
 
         changed |= DrawWatermarkSettings();
         changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.transparent_background", "Transparent Background"), ref TransparentBackground);

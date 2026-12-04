@@ -28,6 +28,16 @@ public static class main
     private static GL _gl;
     private static GL? _startupGl;
 
+    internal static Veldrid.GraphicsBackend[] GetStartupBackends(string? renderer, bool windows) => renderer switch
+    {
+        "opengl" => [],
+        "d3d11" => [Veldrid.GraphicsBackend.Direct3D11],
+        "vulkan" => [Veldrid.GraphicsBackend.Vulkan],
+        // Metal needs material and compute shader support before it can be a macOS default.
+        _ => windows ? [Veldrid.GraphicsBackend.Direct3D11, Veldrid.GraphicsBackend.Vulkan]
+            : [Veldrid.GraphicsBackend.Vulkan]
+    };
+
     private static unsafe int Main(string[] args)
     {
         // Set up file logging (logs\latest.log + up to 5 rotated logs\previous-N.log)
@@ -61,8 +71,7 @@ public static class main
         {
             string? rendererArgument = args.FirstOrDefault(arg => arg.StartsWith("--renderer=", StringComparison.OrdinalIgnoreCase))?
                 .Split('=', 2)[1].ToLowerInvariant();
-            string renderer = rendererArgument ?? "opengl";
-            if (renderer is not ("opengl" or "vulkan" or "d3d11" or "nuxt"))
+            if (rendererArgument is not (null or "opengl" or "vulkan" or "d3d11" or "nuxt"))
             {
                 Console.Error.WriteLine("Supported renderers: --renderer=opengl, --renderer=vulkan, --renderer=d3d11, --renderer=nuxt");
                 return 1;
@@ -71,7 +80,7 @@ public static class main
             // Without a --renderer flag the renderer chosen in the Render settings is restored.
             Viewport.StartWithNuxT = rendererArgument is null
                 ? PreferencesPanel.LoadRendererPreference()
-                : renderer == "nuxt";
+                : rendererArgument == "nuxt";
 
             PreferencesPanel.LoadLanguagePreference();
             NativeLibraryBootstrap.Initialize();
@@ -83,6 +92,7 @@ public static class main
                 return 1;
             }
 
+            Glfw.WindowHint(WindowHintBool.OpenGLForwardCompat, OperatingSystem.IsMacOS());
             var startupWindow = CreateStartupWindow();
             UpdateStartupWindow(startupWindow, new StartupProgressState
             {
@@ -131,19 +141,20 @@ public static class main
             _gl = GL.GetApi(Glfw.GetProcAddress);
             MainWindow.SetGL(_gl);
             
-            if (renderer is "vulkan" or "d3d11")
+            foreach (var backend in GetStartupBackends(rendererArgument, OperatingSystem.IsWindows()))
             {
                 try
                 {
-                    MainWindow.EnableVeldridPresentation(renderer == "vulkan"
-                        ? Veldrid.GraphicsBackend.Vulkan
-                        : Veldrid.GraphicsBackend.Direct3D11);
+                    MainWindow.EnableVeldridPresentation(backend);
+                    break;
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"[Veldrid] Failed to initialize requested {renderer} scene renderer: {ex.Message}. Using OpenGL.");
+                    Console.Error.WriteLine($"[Veldrid] Failed to initialize {backend}: {ex.Message}. Trying the next backend.");
                 }
             }
+            if (!VeldridContext.IsInitialized)
+                Console.WriteLine("[Lantern] Using OpenGL compatibility rendering. NuxT is unavailable.");
 
             Directory.CreateDirectory(ApplicationLocalDirectoryPath);
             string mainWindowIniPath = Path.Combine(ApplicationLocalDirectoryPath, "imgui.ini");

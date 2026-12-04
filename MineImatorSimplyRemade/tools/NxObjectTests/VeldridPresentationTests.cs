@@ -51,6 +51,9 @@ internal static partial class Program
                 if (!GraphicsDevice.IsBackendSupported(backend)) continue;
                 glfw.SetWindowSize(window.WindowHandle, 240, 140);
                 window.EnableVeldridPresentation(backend);
+                var rendererChoice = new PanelViewport { UseNuxTRenderer = true };
+                Check(PanelViewport.IsNuxTAvailable && rendererChoice.UseNuxTRenderer,
+                    "A live Direct3D/Vulkan scene renderer enables NuxT selection");
                 Check(window.WindowHandle != window.GlContextHandle && glfw.GetCurrentContext() == window.GlContextHandle,
                     "The visible window is separate from the retained GL context");
                 window.SetupImgui(null);
@@ -321,6 +324,8 @@ internal static partial class Program
                     window.Render();
                     Check(VeldridContext.GraphicsDevice == null && window.WindowHandle == window.GlContextHandle,
                         "A presentation failure restores the original window and GL backend");
+                    Check(!PanelViewport.IsNuxTAvailable && !rendererChoice.UseNuxTRenderer,
+                        "OpenGL recovery disables NuxT even for an existing path-tracer selection");
                     window.DrawFrame = () => ImGui.TextUnformatted("OpenGL after native fallback");
                     window.Render();
                     Console.WriteLine($"  {backend}: native main/detached swaps, resize, assets and font pixels, no scene readbacks before capture; restored OpenGL");

@@ -164,12 +164,16 @@ internal static partial class Program
                 .GetValue(renderer)!;
             materialFailures[VeldridMaterialShaders.Key.For(redGraph.Program)] = "Unavailable in this test";
             screen.MaterialSettings = new MaterialSettings { CustomShader = redGraph, DoubleSided = true };
+            mainView.UseNuxTRenderer = true;
             Equal((ulong)preview.ColorTexture, preview.RenderCameraPreview(b.ViewCamera, b, 32, 32), "Unavailable preview uses the GL target");
             Check(preview.UsesOpenGlScene, "A compatibility preview is reported as OpenGL");
             int beforeFallback = renderer.ExportReadbacks;
             Check(preview.CaptureCurrentViewRgb(32, 32, true, out var glGraph) && !preview.LastExportNative &&
                 renderer.ExportReadbacks == beforeFallback && glGraph[center] > 100 && glGraph[center + 1] < 3 && glGraph[center + 2] < 3,
                 "OpenGL raster export shows red graph emission rather than the underlying green camera feed");
+            Check(!mainView.TryGetNuxTExportProgress(preview, out _, out _, out _),
+                "A GL fallback camera must not start NuxT even while the native renderer has it selected");
+            mainView.UseNuxTRenderer = false;
             screen.RestoreInheritedMaterialSettings();
             a.Position = new vec3(0, 0, 1);
             window.Render();

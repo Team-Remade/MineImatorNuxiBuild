@@ -583,8 +583,8 @@ internal static partial class Program
         FieldInfo previewPassField = typeof(Viewport).GetField("_renderedPassMode", flags)!;
         previewPassField.SetValue(previewViewport, Enum.Parse(previewPassField.FieldType, "Combined"));
         string? previewStatus = viewport.GetNuxTStatus(previewViewport);
-        NuxTAssert(previewStatus == "Capturing geometry (1 triangle)",
-            "The preview must display NuxT scene preparation status before tracing samples begin.");
+        NuxTAssert(previewStatus == null && !viewport.UseNuxTRenderer,
+            "A stale NuxT request must not display tracing progress on OpenGL.");
 
         object interruptedCapture = InvokeNuxTViewportMethod(viewport, "CreateNuxTScan", viewport, new vec3(3f, 2f, 1f), false)!;
         captureField.SetValue(viewport, interruptedCapture);

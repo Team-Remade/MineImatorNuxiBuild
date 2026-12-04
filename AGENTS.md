@@ -120,7 +120,7 @@ OpenGL context; that publish will not contain precompiled program binaries.
 
 ## Debugging workflow
 
-1. Reproduce with the default OpenGL renderer first. Record the scene, timeline
+1. Reproduce with the compatibility OpenGL renderer (`--renderer=opengl`) first. Record the scene, timeline
    position, reproduction steps, and whether the problem affects the viewport,
    camera previews, picking, shadows, or export.
 2. Inspect `logs\latest.log` next to the running executable. Startup logging
@@ -941,7 +941,11 @@ The implementation does not embed either source's code or assets.
 
 ## Experimental Veldrid scene renderer
 
-OpenGL remains the default renderer. From the repository root:
+Lantern is the default raster renderer. Startup tries Direct3D 11 then Vulkan on
+Windows, or Vulkan elsewhere (including macOS; Metal is not implemented), before
+falling back to OpenGL. NuxT is available in the app only with a live Direct3D 11
+or Vulkan scene renderer, not on OpenGL. The low-level OpenGL NuxT regression
+harness remains available for shader checks. Explicit API overrides from the repository root:
 
 ```powershell
 dotnet run --project .\MineImatorSimplyRemade\MineImatorSimplyRemade.csproj -- --renderer=opengl

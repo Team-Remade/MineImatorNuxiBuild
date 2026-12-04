@@ -45,7 +45,6 @@ public partial class Viewport
         public NuxTProgressiveRenderer? Renderer;
         public NuxTComputeRenderer? ComputeRenderer;
         public bool ComputeUnavailable;
-        public bool Native;
         public string ComputeStatus = "GPU tracing unavailable";
         public uint Texture;
         public int Width;
@@ -109,9 +108,12 @@ public partial class Viewport
     private static bool ShouldUseNuxTRasterFallback(bool enabled, bool rendered, bool combined) =>
         enabled && rendered && combined;
 
+    public static bool IsNuxTAvailable => VeldridContext.SceneRenderer != null &&
+        VeldridContext.GraphicsDevice?.BackendType is Veldrid.GraphicsBackend.Direct3D11 or Veldrid.GraphicsBackend.Vulkan;
+
     public string? GetNuxTStatus(Viewport renderView)
     {
-        if (!_useNuxT)
+        if (!UseNuxTRenderer)
             return null;
         if (renderView._viewportRenderMode != ViewportRenderMode.Rendered ||
             renderView._renderedPassMode != RenderedPassMode.Combined)
@@ -145,9 +147,10 @@ public partial class Viewport
     /// </summary>
     public bool UseNuxTRenderer
     {
-        get => _useNuxT;
+        get => _useNuxT && IsNuxTAvailable;
         set
         {
+            value &= IsNuxTAvailable;
             if (_useNuxT == value)
                 return;
             _useNuxT = value;
@@ -161,6 +164,8 @@ public partial class Viewport
     /// <summary>Switches renderer and saves the choice to the app preferences.</summary>
     public void SetNuxTRenderer(bool enabled)
     {
+        if (enabled && !IsNuxTAvailable)
+            return;
         UseNuxTRenderer = enabled;
         if ((MainViewport ?? this).PreferencesPanel is { } preferences && preferences.UseNuxTRenderer != enabled)
         {
@@ -174,13 +179,17 @@ public partial class Viewport
         ImGui.SameLine();
         ImGui.SetCursorPosY(itemY);
         ImGui.SetNextItemWidth(108f * UiTheme.Scale);
-        string raster = VeldridContext.GraphicsDevice?.BackendType.ToString() ?? "OpenGL";
-        if (ImGui.BeginCombo("##vpRenderer", _useNuxT ? "NuxT" : raster))
+        const string raster = "Lantern";
+        if (ImGui.BeginCombo("##vpRenderer", UseNuxTRenderer ? "NuxT" : raster))
         {
-            if (ImGui.Selectable(raster, !_useNuxT))
+            if (ImGui.Selectable(raster, !UseNuxTRenderer))
                 SetNuxTRenderer(false);
-            if (ImGui.Selectable("NuxT", _useNuxT))
+            ImGui.BeginDisabled(!IsNuxTAvailable);
+            if (ImGui.Selectable("NuxT", UseNuxTRenderer))
                 SetNuxTRenderer(true);
+            ImGui.EndDisabled();
+            if (!IsNuxTAvailable && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip(Localization.T("text.panel.properties.nuxt.unavailable"));
             ImGui.EndCombo();
         }
 
@@ -212,22 +221,14 @@ public partial class Viewport
         uint height, bool finalOutput = false, Viewport? renderView = null, bool progressiveExport = false,
         VeldridSceneRenderer? native = null)
     {
-        if (!_useNuxT || Gl == null || width == 0 || height == 0)
+        if (!UseNuxTRenderer || native == null || Gl == null || width == 0 || height == 0)
             return default;
 
         NuxTViewOutput output = GetNuxTViewOutput(renderView ?? this, finalOutput);
         // A preview of the same camera must not invalidate a partially exported frame
         // (particularly when export includes hidden geometry that the editor excludes).
-        if (!finalOutput && _nuxtExportInProgress) return output.Native == (native != null) ? CurrentNuxTImage(output) : default;
+        if (!finalOutput && _nuxtExportInProgress) return CurrentNuxTImage(output);
         if (finalOutput) _nuxtExportInProgress = progressiveExport;
-        if (output.Native != (native != null))
-        {
-            output.ComputeRenderer?.Dispose();
-            output.ComputeRenderer = null;
-            output.ComputeUnavailable = false;
-            output.IsCurrent = false;
-            output.Native = native != null;
-        }
         Camera camera = BuildPreparedCamera(activeCamera, activeCameraObject);
         Vector3 position = ToNumerics(camera.Position);
         mat4 cameraWorld = camera.GetViewMatrix().Inverse;
@@ -287,11 +288,11 @@ public partial class Viewport
                 output.IsCurrent = false;
             }
 
-            if (!output.ComputeUnavailable && (native != null || NuxTComputeRenderer.IsSupported(Gl)))
+            if (!output.ComputeUnavailable)
             {
                 try
                 {
-                    output.ComputeRenderer ??= native != null ? new NuxTComputeRenderer(native.NuxT) : new NuxTComputeRenderer(Gl);
+                    output.ComputeRenderer ??= new NuxTComputeRenderer(native.NuxT);
                     if (output.ComputeRenderer.Render(scene, tracerCamera, renderWidth, renderHeight, settings,
                             transparentBackground: true, completeImmediately: finalOutput && !progressiveExport))
                     {
@@ -312,11 +313,6 @@ public partial class Viewport
                     output.ComputeRenderer?.Dispose();
                     output.ComputeRenderer = null;
                 }
-            }
-            else if (!output.ComputeUnavailable)
-            {
-                output.ComputeUnavailable = true;
-                output.ComputeStatus = "CPU fallback: OpenGL 4.3 compute is unavailable";
             }
 
             output.Renderer ??= new NuxTProgressiveRenderer();
@@ -350,7 +346,7 @@ public partial class Viewport
         completedSamples = 0;
         totalSamples = 0;
         complete = true;
-        if (!_useNuxT || !_nuxtViewOutputs.TryGetValue((renderView, true), out NuxTViewOutput? output))
+        if (!UseNuxTRenderer || !_nuxtViewOutputs.TryGetValue((renderView, true), out NuxTViewOutput? output))
             return false;
 
         string status;

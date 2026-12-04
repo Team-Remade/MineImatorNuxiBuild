@@ -2774,13 +2774,13 @@ public partial class Viewport : UiPanel
             : null;
         if (openGlSceneReason != null)
         {
-            UiText.Disabled($"OpenGL scene | {openGlSceneReason}");
+            UiText.Disabled($"Lantern (OpenGL) | {openGlSceneReason}");
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("Graph, reflection, refraction and fog materials compile once per machine; OpenGL draws the scene meanwhile.");
         }
         else if (VeldridContext.SceneRenderer != null)
         {
-            UiText.Disabled($"Experimental {VeldridContext.GraphicsDevice!.BackendType} scene | {(VeldridContext.Presenter == null ? "OpenGL bridge" : "native presentation")}");
+            UiText.Disabled($"Lantern ({VeldridContext.GraphicsDevice!.BackendType}) | {(VeldridContext.Presenter == null ? "OpenGL bridge" : "native presentation")}");
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip("Veldrid draws the scene, camera feeds, previews and exports on the selected device.");
         }
@@ -2932,9 +2932,7 @@ public partial class Viewport : UiPanel
             SceneRenderMode renderMode = _viewportRenderMode == ViewportRenderMode.Rendered
                 ? SceneRenderMode.Rendered
                 : SceneRenderMode.Unrendered;
-            bool useNuxTRasterFallback = ShouldUseNuxTRasterFallback(_useNuxT,
-                renderMode == SceneRenderMode.Rendered, _renderedPassMode == RenderedPassMode.Combined);
-            SceneRenderMode rasterRenderMode = useNuxTRasterFallback ? SceneRenderMode.Unrendered : renderMode;
+            SceneRenderMode rasterRenderMode = renderMode;
             FillLightUniforms fillLights = CollectFillLights(SceneObjects, rasterRenderMode,
                 globalShadows && rasterRenderMode == SceneRenderMode.Rendered);
             bool forceUnshaded = _viewportRenderMode == ViewportRenderMode.FlatUnshaded ||
@@ -3075,14 +3073,6 @@ public partial class Viewport : UiPanel
                 ApplyIndirectLightingPassGeneric(_fbo, _colorTex, _depthTex, _glowPingFbo,
                     w, h, _giAlbedoTex, _giRadianceTex, proj, PropertiesPanel, _renderedPassMode);
 
-            if (_useNuxT && renderMode == SceneRenderMode.Rendered &&
-                _renderedPassMode == RenderedPassMode.Combined)
-            {
-                uint nuxTexture = RenderNuxTImage(activeCamera, activeCamObj, w, h, renderView: this).GlTexture;
-                if (nuxTexture != 0)
-                    CompositeNuxTImage(nuxTexture, _fbo, w, h);
-            }
-
             PrepareLensDirt(renderMode == SceneRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined
                 ? activeCamObj : null, w, h);
             if (renderMode == SceneRenderMode.Rendered)
@@ -3187,7 +3177,7 @@ public partial class Viewport : UiPanel
             new Vector2(0, 1),
             new Vector2(1, 0));
 
-        if (_useNuxT)
+        if (UseNuxTRenderer)
             DrawNuxTStatusOverlay(this, imageMin);
 
         RenderRuleOfThirdsOverlay(imageMin, imageSize);
@@ -3674,7 +3664,7 @@ public partial class Viewport : UiPanel
         bool feed = view == VeldridSceneRenderer.View.Feed;
         if (renderedCombined || (feed && combined))
         {
-            if (renderedCombined && (feed || !_useNuxT) && ScreenSpaceGiSettings.From(PropertiesPanel) is { } gi)
+            if (renderedCombined && (feed || !UseNuxTRenderer) && ScreenSpaceGiSettings.From(PropertiesPanel) is { } gi)
                 effects.Add(new VeldridSceneEffects.IndirectLighting(gi, sceneCamera.GetProjectionMatrix((float)width / height)));
             bool bloomActive = camera?.Effects.Any(effect => effect.Enabled && effect.Type == CameraEffectType.Bloom &&
                 effect.Bloom.Intensity != 0f) == true;
@@ -3794,7 +3784,8 @@ public partial class Viewport : UiPanel
         _cachedRenderItemsNoAo.Clear();
         _cachedOverlays.Clear();
         bool renderedCombined = renderMode == SceneRenderMode.Rendered && pass == RenderedPassMode.Combined;
-        bool trace = renderedCombined && feed == null && _useNuxT;
+        bool trace = feed == null && ShouldUseNuxTRasterFallback(UseNuxTRenderer,
+            renderMode == SceneRenderMode.Rendered, pass == RenderedPassMode.Combined);
         if (trace) renderMode = SceneRenderMode.Unrendered;
         bool rendered = renderMode == SceneRenderMode.Rendered;
         bool screenSpaceGi = rendered && ScreenSpaceGiSettings.Enabled(PropertiesPanel);
@@ -8518,10 +8509,7 @@ public partial class Viewport : UiPanel
                              effectiveMode == ViewportRenderMode.Wireframe;
         bool wireframeMode = effectiveMode == ViewportRenderMode.Wireframe;
         RenderedPassMode effectivePassMode = highQuality ? RenderedPassMode.Combined : _renderedPassMode;
-        bool useNuxTRasterFallback = !_profilingCameraFeeds &&
-            ShouldUseNuxTRasterFallback(MainViewport._useNuxT, renderMode == SceneRenderMode.Rendered,
-                effectivePassMode == RenderedPassMode.Combined);
-        SceneRenderMode rasterRenderMode = useNuxTRasterFallback ? SceneRenderMode.Unrendered : renderMode;
+        SceneRenderMode rasterRenderMode = renderMode;
         EnsureColorManagementTargets(true, w, h, ResolveColorManagementSettings(MainViewport.PropertiesPanel, sceneObj).Enabled &&
             (renderMode == SceneRenderMode.Rendered || applyCameraEffects) && effectivePassMode == RenderedPassMode.Combined);
         bool previewWorldGi = rasterRenderMode == SceneRenderMode.Rendered &&
@@ -8717,16 +8705,6 @@ public partial class Viewport : UiPanel
         if (rasterRenderMode == SceneRenderMode.Rendered)
             ApplyIndirectLightingPassGeneric(_previewFbo, _previewColorTex, _previewDepthTex, _previewGlowPingFbo,
                 w, h, _previewGiAlbedoTex, _previewGiRadianceTex, proj, MainViewport.PropertiesPanel, effectivePassMode, preview: true);
-
-        bool finalNuxTOutput = applyWatermark;
-        if (!_profilingCameraFeeds && MainViewport._useNuxT &&
-            renderMode == SceneRenderMode.Rendered && effectivePassMode == RenderedPassMode.Combined)
-        {
-            uint nuxTexture = MainViewport.RenderNuxTImage(cam, sceneObj, w, h, finalNuxTOutput, this,
-                progressiveNuxTExport).GlTexture;
-            if (nuxTexture != 0)
-                CompositeNuxTImage(nuxTexture, _previewFbo, w, h);
-        }
 
         PrepareLensDirt((renderMode == SceneRenderMode.Rendered || applyCameraEffects) &&
             effectivePassMode == RenderedPassMode.Combined ? sceneObj : null, w, h);
@@ -8969,7 +8947,7 @@ public partial class Viewport : UiPanel
                     progressiveNuxTExport: progressiveNuxTExport);
             }
 
-            bool usesNuxT = MainViewport._useNuxT &&
+            bool usesNuxT = native && MainViewport.UseNuxTRenderer &&
                             (highQuality || _viewportRenderMode == ViewportRenderMode.Rendered) &&
                             (highQuality || _renderedPassMode == RenderedPassMode.Combined);
             if (progressiveNuxTExport && usesNuxT &&

@@ -66,23 +66,53 @@ internal static partial class Program
 
         // The renderer is an app preference rather than a project setting, so it must not depend on the project.
         NuxTAssert(!JsonSerializer.Deserialize("{}", AppJsonContext.Default.PreferencesState)!.UseNuxTRenderer,
-            "Existing preferences keep the OpenGL renderer.");
+            "Existing preferences keep the Lantern renderer.");
         var state = new PreferencesState { UseNuxTRenderer = true };
         var restoredState = JsonSerializer.Deserialize(
             JsonSerializer.Serialize(state, AppJsonContext.Default.PreferencesState),
             AppJsonContext.Default.PreferencesState)!;
         NuxTAssert(restoredState.UseNuxTRenderer, "The path tracer renderer choice must persist in the app preferences.");
-        NuxTAssert(!new PreferencesPanel().UseNuxTRenderer, "The preferences panel defaults to the OpenGL renderer.");
+        NuxTAssert(!new PreferencesPanel().UseNuxTRenderer, "The preferences panel defaults to the Lantern renderer.");
         NuxTAssert(!JsonSerializer.Serialize(manifest, AppJsonContext.Default.ProjectManifest).Contains("UseNuxTRenderer",
                 StringComparison.OrdinalIgnoreCase),
             "The renderer choice must not be stored in project files.");
 
         var viewport = new Viewport();
-        NuxTAssert(viewport.UseNuxTRenderer == Viewport.StartWithNuxT, "A viewport starts with the saved renderer.");
+        NuxTAssert(viewport.UseNuxTRenderer == (Viewport.StartWithNuxT && Viewport.IsNuxTAvailable),
+            "A viewport only restores the path tracer on a compatible native renderer.");
         viewport.UseNuxTRenderer = true;
-        NuxTAssert(viewport.UseNuxTRenderer, "The viewport must switch to the path tracer.");
+        NuxTAssert(!Viewport.IsNuxTAvailable && !viewport.UseNuxTRenderer,
+            "OpenGL must reject path tracing even when enabled programmatically.");
+        var preferences = new PreferencesPanel { UseNuxTRenderer = true };
+        viewport.PreferencesPanel = preferences;
+        viewport.SetNuxTRenderer(true);
+        NuxTAssert(!viewport.UseNuxTRenderer && preferences.UseNuxTRenderer,
+            "An unavailable selection must not erase the saved NuxT preference.");
+        bool savedStart = Viewport.StartWithNuxT;
+        try
+        {
+            Viewport.StartWithNuxT = true;
+            NuxTAssert(!new Viewport().UseNuxTRenderer,
+                "A saved NuxT startup preference must not activate tracing on OpenGL.");
+        }
+        finally { Viewport.StartWithNuxT = savedStart; }
         viewport.UseNuxTRenderer = false;
-        NuxTAssert(!viewport.UseNuxTRenderer, "The viewport must switch back to OpenGL.");
+        NuxTAssert(!viewport.UseNuxTRenderer, "The viewport must switch back to Lantern.");
+
+        NuxTAssert(main.GetStartupBackends(null, windows: true).SequenceEqual(
+                [Veldrid.GraphicsBackend.Direct3D11, Veldrid.GraphicsBackend.Vulkan]),
+            "Windows must try Direct3D 11, then Vulkan, before OpenGL.");
+        NuxTAssert(main.GetStartupBackends(null, windows: false).SequenceEqual([Veldrid.GraphicsBackend.Vulkan]),
+            "Other platforms must try Vulkan before OpenGL until Metal is supported.");
+        foreach (bool windows in new[] { false, true })
+        {
+            NuxTAssert(main.GetStartupBackends("nuxt", windows).SequenceEqual(main.GetStartupBackends(null, windows)),
+                "The NuxT command line option must select the platform-native backend, not OpenGL.");
+            NuxTAssert(main.GetStartupBackends("opengl", windows).Length == 0 &&
+                main.GetStartupBackends("d3d11", windows).SequenceEqual([Veldrid.GraphicsBackend.Direct3D11]) &&
+                main.GetStartupBackends("vulkan", windows).SequenceEqual([Veldrid.GraphicsBackend.Vulkan]),
+                "Explicit API overrides must bypass automatic backend selection.");
+        }
     }
 
     private static void ShaderGraphFogVolume(Fixture fixture)
