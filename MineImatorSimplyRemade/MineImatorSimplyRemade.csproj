@@ -8,10 +8,10 @@
         <UseBundledJoltNative Condition="'$(RuntimeIdentifier)' == 'win-x64' Or ('$(RuntimeIdentifier)' == '' And '$(OS)' == 'Windows_NT')">true</UseBundledJoltNative>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <Version>0.5.0</Version>
-        <AssemblyVersion>0.5.0.0</AssemblyVersion>
-        <FileVersion>0.5.0.0</FileVersion>
-        <InformationalVersion>v0.5.0</InformationalVersion>
+        <Version>0.5.1</Version>
+        <AssemblyVersion>0.5.1.0</AssemblyVersion>
+        <FileVersion>0.5.1.0</FileVersion>
+        <InformationalVersion>v0.5.1</InformationalVersion>
         <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
         <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
         <DefaultItemExcludes>$(DefaultItemExcludes);tools/**</DefaultItemExcludes>
@@ -75,7 +75,7 @@
 
     <PropertyGroup>
         <IsPublishing Condition="'$(_IsPublishing)' == 'true' Or '$(DeployOnBuild)' == 'true' Or '$(PublishProtocol)' != '' Or '$(PublishProfile)' != '' Or '$(RuntimeIdentifier)' != '' Or '$(BuildingForPublish)' == 'true' Or $([System.String]::Copy('$(MSBuildTargets)').Contains('Publish')) Or $([System.String]::Copy('$(Target)').Contains('Publish'))">true</IsPublishing>
-        <SkipShaderPrecompile Condition="'$(SkipShaderPrecompile)' == ''">false</SkipShaderPrecompile>
+        <SkipShaderPrecompile Condition="'$(SkipShaderPrecompile)' == ''">true</SkipShaderPrecompile>
         <ShaderPrecompilerOutput>$(MSBuildProjectDirectory)\obj\$(Configuration)\$(TargetFramework)\shader-program-cache.bin</ShaderPrecompilerOutput>
     </PropertyGroup>
 
@@ -95,7 +95,7 @@
     </Target>
 
     <Target Name="SkipBuiltInShaderCacheForPublish" BeforeTargets="PrepareForPublish" Condition="'$(SkipShaderPrecompile)' == 'true'">
-        <Message Importance="high" Text="Skipping built-in shader precompilation by request; the app will compile shaders from GLSL as needed." />
+        <Message Importance="high" Text="Skipping the optional OpenGL compatibility shader cache." />
         <Delete Files="$(PublishDir)\shader-program-cache.bin" />
     </Target>
 

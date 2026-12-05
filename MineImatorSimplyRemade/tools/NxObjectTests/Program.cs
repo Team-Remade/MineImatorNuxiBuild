@@ -896,7 +896,7 @@ internal static partial class Program
             ("World importer player position from legacy and 26.1+ Java saves", WorldPlayerPositionReading),
             ("World importer large selection limits, filtering and schematic roundtrip", WorldLargeSelection),
             ("World importer default block states for 26.1+ bare palette entries", WorldDefaultBlockStates),
-            ("Veldrid GLSL adapter converts and compiles every fullscreen post-process shader", VeldridGlslAdapterCompile)
+            ("Veldrid GLSL adapter sources match the embedded raster binaries", VeldridGlslAdapterCompile)
         ];
         if (args.Contains("--ik", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("IK ", StringComparison.Ordinal)).ToArray();

@@ -3,7 +3,6 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using GlmSharp;
 using Veldrid;
-using Veldrid.SPIRV;
 using Sampler = Veldrid.Sampler;
 using Shader = Veldrid.Shader;
 
@@ -85,7 +84,7 @@ public sealed class VeldridFullscreenPass : IDisposable
 
     /// <summary>
     /// Wraps an adapted program. With bytecode (SPIR-V for Vulkan, DXBC for Direct3D 11) the stages are created from it;
-    /// otherwise the adapted GLSL is compiled here.
+    /// otherwise the embedded binaries are loaded using the adapted source fingerprint.
     /// </summary>
     internal VeldridFullscreenPass(GraphicsDevice device, string name, VeldridGlslAdapter.Program program,
         byte[]? vertexBytecode, byte[]? fragmentBytecode, VertexLayoutDescription? vertexLayout, bool remapClipZ)
@@ -95,9 +94,9 @@ public sealed class VeldridFullscreenPass : IDisposable
         _remapClipZ = remapClipZ;
         Name = name;
         _program = program;
-        _shaders = vertexBytecode == null || fragmentBytecode == null
-            ? CompileShaders(device, _program, name)
-            : CreateShaders(device, vertexBytecode, fragmentBytecode);
+        if (vertexBytecode == null || fragmentBytecode == null)
+            (vertexBytecode, fragmentBytecode) = VeldridRasterBinaries.Load(device.BackendType, program.VertexSource, program.FragmentSource);
+        _shaders = CreateShaders(device, vertexBytecode, fragmentBytecode);
         try
         {
             _layout = device.ResourceFactory.CreateResourceLayout(_program.CreateLayoutDescription());
@@ -117,24 +116,7 @@ public sealed class VeldridFullscreenPass : IDisposable
         for (int i = 0; i < _program.Samplers.Count; i++) _samplerMembers[_program.Samplers[i].Name] = _program.Samplers[i];
     }
 
-    /// <summary>Compiles an adapted program; failures report the converted source with line numbers.</summary>
-    internal static Shader[] CompileShaders(GraphicsDevice device, VeldridGlslAdapter.Program program, string name)
-    {
-        try
-        {
-            return device.ResourceFactory.CreateFromSpirv(
-                new ShaderDescription(ShaderStages.Vertex, Encoding.UTF8.GetBytes(program.VertexSource), "main"),
-                new ShaderDescription(ShaderStages.Fragment, Encoding.UTF8.GetBytes(program.FragmentSource), "main"),
-                new CrossCompileOptions());
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException(
-                $"Veldrid could not compile '{name}': {ex.Message}\n--- vertex ---\n{Numbered(program.VertexSource)}\n--- fragment ---\n{Numbered(program.FragmentSource)}", ex);
-        }
-    }
-
-    private static Shader[] CreateShaders(GraphicsDevice device, byte[] vertexBytecode, byte[] fragmentBytecode)
+    internal static Shader[] CreateShaders(GraphicsDevice device, byte[] vertexBytecode, byte[] fragmentBytecode)
     {
         var vertex = device.ResourceFactory.CreateShader(new ShaderDescription(ShaderStages.Vertex, vertexBytecode, "main"));
         try

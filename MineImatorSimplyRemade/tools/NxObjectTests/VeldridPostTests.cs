@@ -7,57 +7,18 @@ using CoreShader = MineImatorSimplyRemade.core.mdl.Shader;
 
 internal static partial class Program
 {
-    /// <summary>Fragment shaders the OpenGL renderer draws with edge.vert over a whole image.</summary>
-    private static readonly string[] VeldridFullscreenShaders =
-    [
-        "alpha_resolve.frag", "ambient_occlusion.frag", "bloom.frag", "chromatic_aberration.frag",
-        "cinematic_bars.frag", "color_correction.frag", "color_management.frag", "depth_of_field.frag",
-        "distort.frag", "edge.frag", "film_grain.frag", "fxaa.frag", "glow.frag", "heat_distort.frag",
-        "indirect_denoise.frag", "indirect_lighting.frag", "lens_dirt.frag", "nuxt_composite.frag",
-        "outline.frag", "pixelate.frag", "vignette.frag", "watermark.frag", "focus_depth.frag", "optics_snapshot.frag"
-    ];
-
-    /// <summary>Vertex/fragment pairs drawn without the shared fullscreen vertex shader.</summary>
-    private static readonly (string Vertex, string Fragment)[] VeldridBackdropShaders =
-    [
-        ("sky.vert", "sky.frag"), ("background.vert", "background.frag"), ("billboard.vert", "billboard.frag"),
-        ("gizmo.vert", "gizmo.frag"), ("pick.vert", "silhouette.frag"), ("pick.vert", "pick.frag")
-    ];
-
-    private static readonly (string Vertex, string Fragment)[] VeldridSceneShaders =
-    [
-        ("simple.vert", "simple.frag"),
-        ("shadow_depth.vert", "shadow_depth.frag"), ("point_shadow_depth.vert", "point_shadow_depth.frag")
-    ];
-
-    /// <summary>CPU only: every registered fullscreen, backdrop, scene and shadow shader converts and compiles to SPIR-V.</summary>
+    /// <summary>CPU only: every fixed native raster program has embedded SPIR-V and DXBC.</summary>
     private static void VeldridGlslAdapterCompile(Fixture fixture)
     {
-        var pairs = VeldridFullscreenShaders.Select(name => (Vertex: "edge.vert", Fragment: name))
-            .Concat(VeldridBackdropShaders).Concat(VeldridSceneShaders).ToArray();
-        var failures = new List<string>();
-        foreach (var (vertexName, name) in pairs)
+        foreach (var (name, vertex, fragment) in VeldridRasterBinaries.Sources())
         {
-            try
-            {
-                var program = VeldridGlslAdapter.Adapt(CoreShader.LoadShaderSource(vertexName),
-                    CoreShader.LoadShaderSource(name), flipClipY: true, disableShaderGraphs: vertexName == "simple.vert");
-                try
-                {
-                    SpirvCompilation.CompileGlslToSpirv(program.VertexSource, vertexName, ShaderStages.Vertex, new GlslCompileOptions(false));
-                    SpirvCompilation.CompileGlslToSpirv(program.FragmentSource, name, ShaderStages.Fragment, new GlslCompileOptions(false));
-                }
-                catch (Exception ex)
-                {
-                    failures.Add($"{name}: {ex.Message}\n{VeldridFullscreenPass.Numbered(program.FragmentSource)}");
-                }
-            }
-            catch (Exception ex)
-            {
-                failures.Add($"{name}: {ex.Message}");
-            }
+            var vulkan = VeldridRasterBinaries.Load(GraphicsBackend.Vulkan, vertex, fragment);
+            var d3d = VeldridRasterBinaries.Load(GraphicsBackend.Direct3D11, vertex, fragment);
+            Check(vulkan.Vertex.AsSpan().StartsWith(new byte[] { 3, 2, 35, 7 }) &&
+                  vulkan.Fragment.AsSpan().StartsWith(new byte[] { 3, 2, 35, 7 }), $"{name}: invalid SPIR-V");
+            Check(d3d.Vertex.AsSpan().StartsWith("DXBC"u8) &&
+                  d3d.Fragment.AsSpan().StartsWith("DXBC"u8), $"{name}: invalid DXBC");
         }
-        Check(failures.Count == 0, $"{failures.Count} of {pairs.Length} shaders failed:\n{string.Join("\n", failures)}");
 
         // std140 layout: vec3 followed by a float shares one 16-byte slot, arrays use a 16-byte stride, bools are uints.
         var layout = VeldridGlslAdapter.Adapt(

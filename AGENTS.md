@@ -28,22 +28,30 @@ Do not remove these resources to work around startup failures. The build require
 `MineImatorSimplyRemade\assets\ffmpeg\win-x64.zip`; if missing, restore the bundled
 archive or use [UpdateBundledFfmpeg.ps1](MineImatorSimplyRemade/tools/UpdateBundledFfmpeg.ps1).
 
-Publishing runs the hidden-context `ShaderPrecompiler` and writes
-`shader-program-cache.bin` into the publish output. The publishing machine needs a
-desktop session and OpenGL 3.3+; OpenGL 4.3+ also validates the NuxT compute shader.
-The precompiler performs a safe 1x1 NuxT dispatch before extracting its compute
-binary. With OpenGL selected, raster shaders are prepared during startup, while NuxT compute
-preparation is deferred until GPU path tracing is first requested. A compatible
-compute binary is reused without a synthetic warmup or recapture; GLSL fallback
-still performs the safe dispatch before capturing a replacement. Startup logs
-identify packaged/local cache hits, source fallbacks and preparation duration; a
-driver/source mismatch still uses the logged GLSL fallback.
-Program binaries are specific to the publishing GPU/driver and expanded shader
-sources, so other systems safely fall back to GLSL compilation and prepare NuxT
-compute on the first GPU-tracing request.
+Fixed native raster shaders use embedded Vulkan SPIR-V and Direct3D 11 SM5
+DXBC. The app selects them by the adapted source fingerprint. After editing a
+native raster shader or its adapter, regenerate the binaries on Windows and
+rebuild the app:
+
+```powershell
+dotnet run --project .\MineImatorSimplyRemade\MineImatorSimplyRemade.csproj -- --bake-raster-shaders .\MineImatorSimplyRemade\assets\shaders\compiled\raster-shaders.zip
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-glsl
+```
+
+The raster bake uses Veldrid.SPIRV and the Windows D3D compiler without creating
+a graphics context. Custom native material graphs still specialize and compile
+on demand. OpenGL compatibility programs also prepare on first use.
+
+Publishing uses the embedded native shaders by default. Set
+`-p:SkipShaderPrecompile=false` to also generate the optional driver-specific
+OpenGL cache. This runs the hidden-context `ShaderPrecompiler` and requires a
+desktop session with OpenGL 3.3+ (4.3+ for NuxT compute). The precompiler safely
+dispatches a 1x1 NuxT sample before extracting its compute binary. At runtime,
+a compatible compute binary is reused without synthetic warmup or recapture.
+A GLSL fallback dispatches once before capturing a replacement.
 NuxT is compiled into three feature variants: Basic (no custom graphs),
 SurfaceGraphs (surface graphs without fog), and Volumes (all features).
-Publishing packages all three; each has a distinct cache key and source fingerprint.
+The optional OpenGL cache packages all three; each has a distinct cache key and source fingerprint.
 The renderer chooses the smallest compatible variant from the effective scene
 materials, including instance overrides, on its first sample and when the scene
 changes. Removing graphs or fog switches back to a smaller shared program.
@@ -115,8 +123,6 @@ regenerated as needed. A GLSL-built NuxT compute binary is added only after its
 safe warmup dispatch. Drivers without OpenGL program-binary support continue to
 compile from GLSL and do not create a binary cache; cache write failures are logged
 and are non-fatal.
-Use `-p:SkipShaderPrecompile=true` only when publishing without a usable desktop
-OpenGL context; that publish will not contain precompiled program binaries.
 
 ## Debugging workflow
 
@@ -305,8 +311,8 @@ Coverage and prerequisites:
   (exact pixels, merged draw/mesh counts, interleaved meshes staying in scene order, opt-in
   reordering), plus a mutation check that changes every public `Mesh` and `StandardMaterial`
   setting and requires `Mesh.CanInstanceWith` to notice it.
-- `--veldrid-glsl`: no GPU; every fullscreen, sky, background, scene and shadow shader converts
-  through `VeldridGlslAdapter` and compiles to SPIR-V, and the std140 layout rules hold. It also
+- `--veldrid-glsl`: no GPU; every fixed native raster program has embedded SPIR-V and DXBC matching
+  its adapted source fingerprint, and the std140 layout rules hold. It also
   checks conditional shader branches, named uniform blocks and literal-index sampler arrays, and
   runs in the default suite.
 - `--veldrid-post-graphics`: OpenGL 3.3 plus Direct3D 11 and Vulkan (a backend the machine does

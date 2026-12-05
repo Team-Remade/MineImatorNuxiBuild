@@ -40,6 +40,12 @@ public static class main
 
     private static unsafe int Main(string[] args)
     {
+        if (args is ["--bake-raster-shaders", var output])
+        {
+            VeldridRasterBinaries.Bake(output);
+            return 0;
+        }
+
         // Set up file logging (logs\latest.log + up to 5 rotated logs\previous-N.log)
         // as early as possible so startup output is captured too.
         Logger.Initialize();
