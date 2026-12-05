@@ -919,7 +919,6 @@ public partial class Timeline : UiPanel
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.BeginChild("##audio_tracks", new Vector2(availW, tracksH), ImGuiChildFlags.None,
             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
-        ImGui.SetScrollX(_hScrollOffset);
         ImGui.PopStyleVar();
 
         if (!Services.AudioEngine.IsInitialized)
@@ -935,8 +934,8 @@ public partial class Timeline : UiPanel
 
         var   dl       = ImGui.GetWindowDrawList();
         var   wPos     = ImGui.GetWindowPos();
-        float scrollX  = ImGui.GetScrollX();
-        float contentW = _maxFrames * _pixelsPerFrame * 1.5f;
+        float scrollX  = _hScrollOffset;
+        float contentW = GetTimelineContentWidth(rightW);
 
         for (int i = 0; i < _audioTracks.Count; i++)
         {
@@ -1388,7 +1387,7 @@ public partial class Timeline : UiPanel
         }
 
         int startF = Math.Max(0, (int)(scrollX / _pixelsPerFrame) - 1);
-        int endF   = Math.Min((int)(_maxFrames * 1.5f), (int)((scrollX + wSize.X) / _pixelsPerFrame) + 2);
+        int endF   = (int)((scrollX + wSize.X) / _pixelsPerFrame) + 2;
 
         for (int f = startF; f <= endF; f++)
         {
@@ -1752,9 +1751,13 @@ public partial class Timeline : UiPanel
 
     // ── Keyframe tracks ───────────────────────────────────────────────────────
 
+    private float GetTimelineContentWidth(float viewportWidth) =>
+        Math.Max(_maxFrames * _pixelsPerFrame * 1.5f,
+            Math.Max(_maxFrames, _currentFrame) * _pixelsPerFrame + viewportWidth);
+
     private void RenderKeyframeTracks()
     {
-        float contentW = _maxFrames * _pixelsPerFrame * 1.5f;
+        float contentW = GetTimelineContentWidth(_trackViewportWidth);
 
         if (_displayRows.Count == 0)
         {
@@ -1767,10 +1770,14 @@ public partial class Timeline : UiPanel
         var   wSize   = ImGui.GetWindowSize();
         float scrollX = ImGui.GetScrollX();
 
-        var rows = _displayRows.ToArray();
-        foreach (var row in rows)
+        foreach (var row in _displayRows.ToArray())
         {
             if (!IsTrackRowVisible(row)) continue;
+            if (!ImGui.IsRectVisible(new Vector2(contentW, RowHeight)))
+            {
+                ImGui.Dummy(new Vector2(contentW, RowHeight));
+                continue;
+            }
             if (row.PropertyPath == "__header__")
             {
                 // Object header — draw a separator-like bar
@@ -1780,11 +1787,11 @@ public partial class Timeline : UiPanel
                 ImGui.Dummy(new Vector2(contentW, RowHeight));
                 
                 // Handle mouse interactions on header row
-                HandleTrackMouse(row, hPos, contentW, scrollX, wPos, wSize);
+                HandleTrackMouse(row, hPos with { X = wPos.X }, contentW, scrollX, wPos, wSize);
                 continue;
             }
 
-            var  trackPos = ImGui.GetCursorScreenPos();
+            var  trackPos = ImGui.GetCursorScreenPos() with { X = wPos.X };
             bool showGhostIndicator = ShouldShowGhostIndicator(row);
 
             // Track background + grid
@@ -1838,7 +1845,7 @@ public partial class Timeline : UiPanel
             ImGui.ColorConvertFloat4ToU32(bgColor));
 
         int startF = Math.Max(0, (int)(scrollX / _pixelsPerFrame) - 1);
-        int endF   = Math.Min((int)(_maxFrames * 1.5f), (int)((scrollX + wSize.X) / _pixelsPerFrame) + 1);
+        int endF   = (int)((scrollX + wSize.X) / _pixelsPerFrame) + 1;
         for (int f = startF; f <= endF; f++)
         {
             if (f % 10 != 0) continue;

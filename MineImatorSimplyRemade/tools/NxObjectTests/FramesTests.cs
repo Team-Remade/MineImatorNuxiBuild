@@ -461,6 +461,15 @@ internal static partial class Program
             io.AddMouseButtonEvent((int)ImGuiMouseButton.Left, false);
             Draw(mouseX: rulerClickX, mouseY: rulerY + 5f);
             Equal(100, timeline.CurrentFrame, "Ruler click seeks to the scrolled frame");
+
+            timeline.SetCurrentFrame(900);
+            typeof(Timeline).GetField("_pixelsPerFrame", flags)!.SetValue(timeline, 1f);
+            typeof(Timeline).GetField("_pendingHScrollOffset", flags)!.SetValue(timeline, 800f);
+            Draw();
+            Draw();
+            Draw();
+            Near(800f, Scroll(), "Zoomed-out timeline can scroll to a playhead beyond the project length");
+            Near(rulerClickX, RulerPlayheadX(), "Late playhead aligns with its frame after scrolling");
         }
         finally
         {

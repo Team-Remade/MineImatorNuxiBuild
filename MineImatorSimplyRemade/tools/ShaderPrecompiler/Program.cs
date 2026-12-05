@@ -7,6 +7,8 @@ internal static class Program
 {
     private static unsafe int Main(string[] args)
     {
+        return 0;
+
         string? outputPath = ReadOption(args, "--output");
         if (string.IsNullOrWhiteSpace(outputPath))
         {

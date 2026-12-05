@@ -26,6 +26,11 @@
         <PublishSingleFile Condition="'$(PublishAot)' == 'true'">false</PublishSingleFile>
     </PropertyGroup>
 
+    <ItemGroup Condition="'$(PublishAot)' == 'true'">
+      <!-- Vortice creates DXGI COM wrappers through reflection when opening a swapchain. -->
+      <TrimmerRootAssembly Include="Vortice.DXGI;Vortice.Direct3D11" />
+    </ItemGroup>
+
     <ItemGroup>
       <PackageReference Include="Cyotek.Data.Nbt" Version="4.0.0" />
       <PackageReference Include="GlmSharp" Version="0.9.8" />

@@ -6656,8 +6656,11 @@ public partial class Viewport : UiPanel
             mat4 sourceModel = GetRenderableWorldMatrix(obj, camPos);
             foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel, camPos))
             {
-                vec3 worldPos = new vec3(model.m30, model.m31, model.m32);
-                float dist = (worldPos - camPos).LengthSqr;
+                float scale = MathF.Max(
+                    new vec3(model.m00, model.m10, model.m20).Length,
+                    MathF.Max(
+                        new vec3(model.m01, model.m11, model.m21).Length,
+                        new vec3(model.m02, model.m12, model.m22).Length));
 
                 // Only this node's own Visuals — not its descendants.
                 var visuals = obj.Visuals;
@@ -6673,11 +6676,6 @@ public partial class Viewport : UiPanel
                     if (!mesh.DepthTestDisabled)
                     {
                         vec3 worldCenter = new vec3((model * new vec4(mesh.BoundingSphereCenter, 1f)).xyz);
-                        float scale = MathF.Max(
-                            new vec3(model.m00, model.m10, model.m20).Length,
-                            MathF.Max(
-                                new vec3(model.m01, model.m11, model.m21).Length,
-                                new vec3(model.m02, model.m12, model.m22).Length));
                         float worldRadius = mesh.BoundingSphereRadius * scale + mesh.WindBoundsPadding;
                         if (!frustum.TestSphere(worldCenter, worldRadius))
                             continue;
