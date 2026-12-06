@@ -31,7 +31,7 @@ public enum ProfileCounter
     PreviewRenderInvocations, CameraFeedRenderInvocations, WorldMatrixCacheHits,
     VisibilityCacheHits, ShadowCacheHits, ShadowBoundsRebuilds, LightCandidatesExamined,
     PointLightsUploaded, EmissiveProxyLights, LightSelectionCacheHits, ClothBvhNodesVisited,
-    InstancedDrawCalls, InstancedMeshes, Count
+    InstancedDrawCalls, InstancedMeshes, VeldridMaterialUniformCacheHits, Count
 }
 
 public readonly record struct ProfileStageSummary(ProfileStage Stage, double MeanMs, double MaxMs, double MeanCalls)

@@ -1051,6 +1051,48 @@ void fogVolumeMarch()
 #endif
 
 void main() {
+#ifdef NX_VELDRID_FAST_PREVIEW
+    vec4 texel = uUseTexture ? texture(uTexture, vTexCoord) : vec4(1.0);
+    vec4 textMask = uUseAlphaMask ? texture(uAlphaMask, vTexCoord) : vec4(1.0);
+    float alpha = uEndPortalSurface ? 1.0 : texel.a * textMask.a * uAlpha * uBlendColor.a;
+    if (alpha <= alphaCutoff()) discard;
+
+    float textFillWeight = 1.0;
+    if (uIsTextAlphaMask && textMask.a > 0.0)
+        textFillWeight = clamp(textMask.r / textMask.a, 0.0, 1.0);
+
+    vec3 normal = normalize(gl_FrontFacing ? vNormal : -vNormal);
+    vec3 baseColor = uEndPortalSurface
+        ? endPortalColor(vFragPos, uCameraPosition, normal, uEffectTime) * uAlbedo
+        : texel.rgb * uAlbedo * uBlendColor.rgb;
+    if (!uEndPortalSurface && hasMaterialColors(uMultiplyHsv, uAddRgb, uAddHsv, uSubtractRgb, uSubtractHsv))
+        baseColor = applyMaterialColors(baseColor, uMultiplyHsv, uAddRgb, uAddHsv, uSubtractRgb, uSubtractHsv);
+    if (!uEndPortalSurface) baseColor = mix(baseColor, uMixColor.rgb, clamp(uMixColor.a, 0.0, 1.0));
+
+    vec3 lighting = uIsUnlit || uEndPortalSurface ? vec3(1.0) :
+        max(uAmbient, vec3(0.0)) + max(dot(normal, normalize(uLightDir)), 0.0) * uLightColor;
+    vec3 result = baseColor * lighting;
+    if (uEmissionEnabled && !uIsUnlit && !uEmissionIndirectOnly) {
+        vec3 emissionMask = uEndPortalSurface ? baseColor : uUseTexture ? texel.rgb : vec3(1.0);
+        if (uUseEmissionTexture) emissionMask = texture(uEmissionTexture, vTexCoord).rgb;
+        result += uEmissionColor * emissionMask * max(uEmissionEnergy, 0.0);
+    }
+    if (uFogEnabled) {
+        float distancePixels = length(vFragPos - uCameraPosition) * 64.0;
+        float distanceFog = smoothstep(max(uFogDistance - uFogFadeSize, 0.0),
+            max(uFogDistance, 1.0), distancePixels);
+        result = mix(result, uFogColor, distanceFog);
+        if (uHeightFogEnabled) {
+            float heightStart = uFogHeight + uHeightFogOffset;
+            float heightFog = 1.0 - smoothstep(heightStart, heightStart + max(uHeightFogSize, 1.0),
+                vFragPos.y * 64.0);
+            result = mix(result, uHeightFogColor, heightFog);
+        }
+    }
+    if (uIsTextAlphaMask) result = mix(uTextOutlineColor.rgb, result, textFillWeight);
+    FragColor = vec4(result, uAlphaClipEnabled ? 1.0 : alpha);
+    if (uPremultiplyBlend) FragColor.rgb *= FragColor.a;
+#else
 #if !defined(NX_VELDRID_NO_SHADER_GRAPH) && !defined(NX_VELDRID_NO_FOG_VOLUME)
     if (uShaderGraphEnabled != 0 && uFogVolumeRangePass) {
         float surfaceDistance = length(vFragPos - uCameraPosition);
@@ -1514,4 +1556,5 @@ void main() {
     FragColor   = vec4(pbr ? toDisplay(result) : result, uAlphaClipEnabled ? 1.0 : alpha);
     // Multiply and screen use opacity-weighted source RGB in framebuffer blending.
     if (uPremultiplyBlend) FragColor.rgb *= FragColor.a;
+#endif
 }

@@ -79,9 +79,18 @@ internal static class VeldridRasterBinaries
         {
             foreach (bool flipClipY in new[] { false, true })
             {
-                var program = VeldridGlslAdapter.Adapt(ShaderSourceLoader.Load(vertexName),
-                    ShaderSourceLoader.Load(fragmentName), flipClipY, remapClipZ, disableShaderGraphs: vertexName == "simple.vert");
+                string vertexSource = ShaderSourceLoader.Load(vertexName);
+                string fragmentSource = ShaderSourceLoader.Load(fragmentName);
+                var program = VeldridGlslAdapter.Adapt(vertexSource, fragmentSource, flipClipY, remapClipZ,
+                    disableShaderGraphs: vertexName == "simple.vert");
                 yield return ($"{vertexName}/{fragmentName} (flip Y: {flipClipY})", program.VertexSource, program.FragmentSource);
+                if (vertexName == "simple.vert" && fragmentName == "simple.frag")
+                {
+                    var fastPreview = VeldridGlslAdapter.Adapt(vertexSource, fragmentSource, flipClipY, remapClipZ,
+                        disableShaderGraphs: true, defines: ["NX_VELDRID_FAST_PREVIEW"]);
+                    yield return ($"{vertexName}/{fragmentName} fast preview (flip Y: {flipClipY})",
+                        fastPreview.VertexSource, fastPreview.FragmentSource);
+                }
             }
         }
     }

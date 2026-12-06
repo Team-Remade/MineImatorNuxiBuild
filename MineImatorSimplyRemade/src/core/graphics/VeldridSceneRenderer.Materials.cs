@@ -287,7 +287,7 @@ public sealed partial class VeldridSceneRenderer
                 depthTest: !mesh.DepthTestDisabled,
                 depthWrite: !mesh.DepthTestDisabled && !mesh.DepthWriteDisabled && !mesh.RequiresTranslucentPass,
                 cull: FaceCulling(mesh), fill: _wireframe ? PolygonFillMode.Wireframe : PolygonFillMode.Solid,
-                writeAuxiliaryAttachments: !mesh.RequiresTranslucentPass, issueDraw: false);
+                writeAuxiliaryAttachments: _writeAuxiliaryAttachments && !mesh.RequiresTranslucentPass, issueDraw: false);
         }
         gpuMesh.Draw(_commands);
         _hasDraws = true;

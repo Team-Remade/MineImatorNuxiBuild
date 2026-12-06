@@ -3804,17 +3804,22 @@ public partial class Viewport : UiPanel
         var fills = CollectFillLights(SceneObjects, renderMode, shadows);
 
         bool combinedPass = pass == RenderedPassMode.Combined;
+        CollectRenderPairs(SceneObjects, camera.Position, renderMode, frustum,
+            _cachedRenderItems, _cachedRenderItemsNoAo, _cachedOverlays);
+        bool needsAuxiliaryAttachments = rendered || !forceUnshaded &&
+            (_cachedRenderItems.Any(item => item.mesh.UsesScreenSpaceOptics) ||
+             _cachedRenderItemsNoAo.Any(item => item.mesh.UsesScreenSpaceOptics));
         renderer.BeginFrame(destination, width, height, view, projection,
             PropertiesPanel?.TransparentBackground == true ? Vector4.Zero :
                 new Vector4(background[0], background[1], background[2], background[3]), wireframe,
             fills, shadows ? () => RecordVeldridShadows(renderer, camera.Position, fills, shadowIndices) : null,
-            hdr: (renderedCombined || feed != null && combinedPass) && ResolveColorManagementSettings(PropertiesPanel, activeCamObj).Enabled);
+            hdr: (renderedCombined || feed != null && combinedPass) && ResolveColorManagementSettings(PropertiesPanel, activeCamObj).Enabled,
+            auxiliaryAttachments: needsAuxiliaryAttachments,
+            fastPreview: !rendered && !forceUnshaded && !trace && !needsAuxiliaryAttachments);
         _cachedAllPointLights.Clear();
         if (rendered)
             CollectPointLights(SceneObjects, renderMode, shadowIndices, screenSpaceGi, _cachedAllPointLights);
-        CollectRenderPairs(SceneObjects, camera.Position, renderMode, frustum,
-            _cachedRenderItems, _cachedRenderItemsNoAo, _cachedOverlays);
-        // Extra reflection bounces read the normal attachment, which the native scene target always has.
+        // Screen-space optical materials use the normal attachment; the target retains MRTs for those views.
         var (reflectionTrace, reflectionDivisor) = ResolveReflectionTrace(MainViewport?.PropertiesPanel ?? PropertiesPanel,
             reflectionNormals: true);
         renderer.SetReflectionTrace(reflectionTrace, reflectionDivisor);

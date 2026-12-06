@@ -46,6 +46,9 @@ viewport on the GPU: selection outlines, transform handles, light and bone guide
 and particle/fluid bounds are drawn after camera effects. Clicking to select or place an
 object in the main viewport uses the same backend that drew the scene. The camera's
 depth-of-field focus tools read the rendered depth without copying the viewport image.
+For responsiveness, Vulkan's non-rendered shaded preview uses simplified ambient
+and single-directional lighting; it omits PBR, point/custom-fill lighting, shadows,
+subsurface scattering, glint, and default-water waves. Rendered views are unchanged.
 Live camera textures and the camera preview now use Veldrid too. Popping the
 preview out opens a native swapchain; resizing it doesn't disturb the main view.
 A camera can film a screen showing its own last completed image. Camera feeds

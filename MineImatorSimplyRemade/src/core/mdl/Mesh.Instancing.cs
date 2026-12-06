@@ -134,7 +134,7 @@ public partial class Mesh
     /// duration of one draw call (<see cref="Unlit"/>, <see cref="IncludeInFog"/>, <see cref="BlurTexture"/>
     /// and <see cref="TextureMipmaps"/>). The render path compares those against the values it actually used.
     /// </summary>
-    private bool MaterialStateEquals(Mesh other)
+    internal bool MaterialStateEquals(Mesh other)
     {
         // Wind, bend and custom-shader state only matter when active, which IsInstanceable rules out,
         // except that CustomShader is compared by reference in case a disabled graph is re-enabled.

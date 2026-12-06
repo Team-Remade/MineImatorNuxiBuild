@@ -25,7 +25,7 @@ namespace MineImatorSimplyRemade.core.graphics;
 /// effect list to <see cref="EndFrame"/>, and they execute on the finished scene before readback.
 /// The target is stored in OpenGL row order (row zero is the bottom of the picture), so
 /// OpenGL-written shaders that read <c>gl_FragCoord</c> or call <c>texelFetch</c> behave identically.
-/// The scene target also supplies depth, GI albedo/radiance and outline normals to screen-space passes.
+/// The scene target supplies depth and, when needed, GI albedo/radiance and outline normals to screen-space passes.
 /// Animated spritesheets sample scene timeline time, with a renderer-local clock as fallback.
 /// </summary>
 public sealed partial class VeldridSceneRenderer : IDisposable
@@ -85,6 +85,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     private mat4 _viewProjection;
     private vec3 _cameraPosition;
     private bool _wireframe, _recording, _disposed, _hasDraws;
+    private bool _writeAuxiliaryAttachments = true;
+    private bool _fastPreview;
     private double _animationTime;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -166,7 +168,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         => BeginFrame(View.Main, width, height, view, projection, clearColor, wireframe, fillLights, recordShadowMaps, hdr);
 
     internal void BeginFrame(View output, uint width, uint height, mat4 view, mat4 projection, Vector4 clearColor, bool wireframe,
-        in FillLightUniforms fillLights, Action? recordShadowMaps, bool hdr)
+        in FillLightUniforms fillLights, Action? recordShadowMaps, bool hdr, bool auxiliaryAttachments = true,
+        bool fastPreview = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_recording) throw new InvalidOperationException("EndFrame must complete before BeginFrame.");
@@ -178,32 +181,40 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         width = Math.Max(1, width);
         height = Math.Max(1, height);
         var colorFormat = hdr ? Veldrid.PixelFormat.R16_G16_B16_A16_Float : Veldrid.PixelFormat.R8_G8_B8_A8_UNorm;
-        if (_target == null || _target.Width != width || _target.Height != height || _target.ColorFormat != colorFormat)
+        if (_target == null || _target.Width != width || _target.Height != height || _target.ColorFormat != colorFormat ||
+            (_target.ColorTextures.Count > 1) != auxiliaryAttachments)
         {
             _target?.Dispose();
             _targets[(int)_view] = new VeldridFramebuffer(_device, width, height, colorFormat: colorFormat,
                 depthFormat: Veldrid.PixelFormat.R32_Float,
-                additionalColorFormats: [
+                additionalColorFormats: auxiliaryAttachments ?
+                [
                     Veldrid.PixelFormat.R16_G16_B16_A16_Float,
                     Veldrid.PixelFormat.R16_G16_B16_A16_Float,
-                    Veldrid.PixelFormat.R16_G16_B16_A16_Float]);
+                    Veldrid.PixelFormat.R16_G16_B16_A16_Float
+                ] : []);
         }
         _viewProjection = projection * view;
         _viewMatrix = view;
         _cameraPosition = (view.Inverse * new vec4(0, 0, 0, 1)).xyz;
         _wireframe = wireframe;
+        _writeAuxiliaryAttachments = auxiliaryAttachments;
+        _fastPreview = fastPreview;
+        _lastMaterialUniformMesh = null;
         _hasDraws = false;
         if (Mesh.AnimatedTextureTimelineTimeSeconds == null && Mesh.AdvanceAnimatedTextures)
             _animationTime += Mesh.DeltaTime * Mesh.AnimatedTextureSpeedScale;
         _commands.Begin();
         _recording = true;
         _nativeScenePass?.ClearUniforms();
+        _nativeFastPreviewPass?.ClearUniforms();
         _hasDirectionalShadow = _hasFillShadow = false;
         _pointShadowCount = 0;
         recordShadowMaps?.Invoke();
         ReleaseInactiveShadowMaps();
         UpdateNativeSceneData(fillLights);
         if (_nativeScenePass is { } scenePass) BindSceneFrameState(scenePass);
+        if (_nativeFastPreviewPass is { } fastPreviewPass) BindSceneFrameState(fastPreviewPass);
         _commands.SetFramebuffer(_target!.Framebuffer);
         _commands.SetFullViewports();
         _commands.SetFullScissorRects();
@@ -723,6 +734,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _submittedProcessor?.ReleaseFrame();
         _submittedProcessor = null;
         _nativeScenePass?.ReleaseFrame();
+        _nativeFastPreviewPass?.ReleaseFrame();
         ReleaseMaterialFrame();
         _directionalCasters?.ReleaseFrame();
         _pointCasters?.ReleaseFrame();

@@ -222,6 +222,14 @@ internal static partial class Program
         renderer.Draw(quad, mat4.Identity, true);
         renderer.EndFrame(preview.ColorTexture);
         byte[] veldrid = oracle.Read(preview.ColorTexture, 64, 64);
+        renderer.BeginFrame(VeldridSceneRenderer.View.Preview, 64, 64, camera.GetViewMatrix(),
+            camera.GetProjectionMatrix(1), new System.Numerics.Vector4(0, 0, 0, 1), false,
+            default, null, false, auxiliaryAttachments: false);
+        renderer.Draw(quad, mat4.Identity, true);
+        renderer.Draw(quad, mat4.Identity, true);
+        renderer.EndFrame(preview.ColorTexture);
+        byte[] colorOnly = oracle.Read(preview.ColorTexture, 64, 64);
+        Check(veldrid.SequenceEqual(colorOnly), "Skipping unused auxiliary attachment writes preserves scene color");
         var geometryCache = (System.Collections.IDictionary)typeof(VeldridSceneRenderer)
             .GetField("_staticGeometry", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(renderer)!;
         VeldridMesh CachedQuad() => ((ValueTuple<int, VeldridMesh>)geometryCache[quad]!).Item2;
