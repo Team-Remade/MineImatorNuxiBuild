@@ -94,11 +94,11 @@ public sealed partial class VeldridSceneRenderer
 
     private VeldridMesh GetDrawGeometry(Mesh mesh)
     {
+        _seenStaticGeometry.Add(mesh);
         bool cacheGeometry = CanCacheGeometry(mesh);
         VeldridMesh gpuMesh;
         if (cacheGeometry)
         {
-            _seenStaticGeometry.Add(mesh);
             var bendKey = GetBendGeometryKey(mesh);
             bool bendKeyChanged = bendKey is null
                 ? _staticGeometryBendKeys.ContainsKey(mesh)
@@ -116,8 +116,7 @@ public sealed partial class VeldridSceneRenderer
         }
         else
         {
-            gpuMesh = CreateDynamicGpuMesh(mesh);
-            _frameResources.Add(gpuMesh);
+            gpuMesh = GetDynamicGpuMesh(mesh);
         }
         return gpuMesh;
     }

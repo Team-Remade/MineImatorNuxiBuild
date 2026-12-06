@@ -74,6 +74,9 @@ public sealed partial class VeldridSceneRenderer : IDisposable
 
     private readonly Dictionary<Mesh, (int Version, VeldridMesh Mesh)> _staticGeometry = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<Mesh, BendGeometryKey?> _staticGeometryBendKeys = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Mesh, VeldridMesh> _dynamicGeometry = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Mesh> _updatedDynamicGeometry = new(ReferenceEqualityComparer.Instance);
+    internal int DynamicGeometryUploads { get; private set; }
     private readonly HashSet<Mesh>[] _geometryByView = [new(ReferenceEqualityComparer.Instance),
         new(ReferenceEqualityComparer.Instance), new(ReferenceEqualityComparer.Instance), new(ReferenceEqualityComparer.Instance)];
     private HashSet<Mesh> _seenStaticGeometry => _geometryByView[(int)_view];
@@ -177,6 +180,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         TrimMaterialResources();
         _view = output;
         _seenStaticGeometry.Clear();
+        _updatedDynamicGeometry.Clear();
         if (output == View.Main) _completedMain = null;
         width = Math.Max(1, width);
         height = Math.Max(1, height);
@@ -237,31 +241,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
             else DrawNativeScene(mesh, model, forceUnshaded);
             return;
         }
-        bool cacheGeometry = CanCacheGeometry(mesh);
-        VeldridMesh gpuMesh;
-        if (cacheGeometry)
-        {
-            _seenStaticGeometry.Add(mesh);
-            var bendKey = GetBendGeometryKey(mesh);
-            bool bendKeyChanged = bendKey is null
-                ? _staticGeometryBendKeys.ContainsKey(mesh)
-                : !_staticGeometryBendKeys.TryGetValue(mesh, out var cachedBendKey) || cachedBendKey != bendKey;
-            if (!_staticGeometry.TryGetValue(mesh, out var cached) || cached.Version != mesh.GeometryVersion ||
-                bendKeyChanged)
-            {
-                cached.Mesh?.Dispose();
-                gpuMesh = CreateGpuMesh(mesh, BuildVertices(mesh));
-                _staticGeometry[mesh] = (mesh.GeometryVersion, gpuMesh);
-                if (bendKey is { } activeBendKey) _staticGeometryBendKeys[mesh] = activeBendKey;
-                else _staticGeometryBendKeys.Remove(mesh);
-            }
-            else gpuMesh = cached.Mesh;
-        }
-        else
-        {
-            gpuMesh = CreateDynamicGpuMesh(mesh);
-            _frameResources.Add(gpuMesh);
-        }
+        var gpuMesh = GetDrawGeometry(mesh);
         bool hasUvs = mesh.TexCoords.Count == mesh.Vertices.Count;
         var texture = hasUvs ? ImportTexture(mesh.TextureId) : _white;
         var mask = hasUvs ? ImportTexture(mesh.AlphaMaskTextureId) : _white;
@@ -400,22 +380,31 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     }
 
     internal static bool CanCacheGeometry(Mesh mesh) =>
-        mesh.Vertices.Count >= 3 && !mesh.HasClothGeometry && !mesh.IsSkinned && !mesh.WindActive &&
+        mesh.Vertices.Count >= 3 && !mesh.HasClothGeometry && !mesh.IsSkinned &&
         mesh.ShapeKeys.All(key => key.Weight == 0);
 
     internal static BendGeometryKey? GetBendGeometryKey(Mesh mesh) =>
         mesh.GpuBend is { Angle.LengthSqr: > 0 } bend ? BendGeometryKey.From(bend) : null;
 
-    private VeldridMesh CreateDynamicGpuMesh(Mesh mesh)
+    private VeldridMesh GetDynamicGpuMesh(Mesh mesh)
     {
+        if (!_dynamicGeometry.TryGetValue(mesh, out var gpuMesh))
+            _dynamicGeometry.Add(mesh, gpuMesh = new VeldridMesh());
+        if (!_updatedDynamicGeometry.Add(mesh)) return gpuMesh;
+        // BeginFrame waited for the previous submission. Each evaluated mesh is uploaded once,
+        // then shared by all shadow faces, the scene and overlays in this submission.
         int vertexCount = mesh.Vertices.Count;
-        if (vertexCount == 0) return CreateGpuMesh(mesh, ReadOnlySpan<VeldridVertex>.Empty);
         VeldridVertex[] vertices = ArrayPool<VeldridVertex>.Shared.Rent(vertexCount);
         try
         {
             var usedVertices = vertices.AsSpan(0, vertexCount);
             BuildVertices(mesh, usedVertices);
-            return CreateGpuMesh(mesh, usedVertices);
+            if (mesh.Indices is { } indices)
+                foreach (uint index in indices)
+                    if (index >= vertexCount) throw new ArgumentException("Mesh index exceeds vertex count.", nameof(mesh));
+            gpuMesh.UpdateDynamic(_device, usedVertices, mesh.Indices);
+            DynamicGeometryUploads++;
+            return gpuMesh;
         }
         finally
         {
@@ -834,6 +823,13 @@ public sealed partial class VeldridSceneRenderer : IDisposable
             _staticGeometry.Remove(mesh);
             _staticGeometryBendKeys.Remove(mesh);
         }
+        foreach (var mesh in _dynamicGeometry.Keys.Where(mesh =>
+            !_geometryByView[0].Contains(mesh) && !_geometryByView[1].Contains(mesh) &&
+            !_geometryByView[2].Contains(mesh) && !_geometryByView[3].Contains(mesh)).ToArray())
+        {
+            _dynamicGeometry[mesh].Dispose();
+            _dynamicGeometry.Remove(mesh);
+        }
     }
 
     public void Dispose()
@@ -863,6 +859,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         foreach (var cached in _staticGeometry.Values) cached.Mesh.Dispose();
         _staticGeometry.Clear();
         _staticGeometryBendKeys.Clear();
+        foreach (var geometry in _dynamicGeometry.Values) geometry.Dispose();
+        _dynamicGeometry.Clear();
         foreach (var pipeline in _pipelines.Values) pipeline.Dispose();
         foreach (var persistent in _persistentTextures.Values) persistent.Texture.Dispose();
         _persistentTextures.Clear();

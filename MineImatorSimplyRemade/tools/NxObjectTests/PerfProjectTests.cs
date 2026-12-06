@@ -148,9 +148,11 @@ internal static partial class Program
             io.LogFilename = null;
             io.DeltaTime = 1f / 60f;
             using var gl = glContext.CreateGL();
+            VeldridFullscreenPass.DefaultReuseResources = Environment.GetEnvironmentVariable("NX_NO_NATIVE_REUSE") == null;
             if (nativeBackend is { } backend)
                 VeldridContext.CreateSceneRenderer(gl, backend);
             var nativeRenderer = VeldridContext.SceneRenderer;
+            bool nativeOnly = nativeRenderer != null && Environment.GetEnvironmentVariable("NX_GL_BRIDGE") == null;
             MineImatorLoader.Instance.Initialize(gl);
             BlockRegistry.Initialize();
             CharacterRegistry.Initialize();
@@ -212,8 +214,14 @@ internal static partial class Program
             timelineProperty.SetValue(null, timeline);
             typeof(Timeline).GetField("_isPlaying", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(timeline, playing);
             Console.WriteLine($"Render quality: {(rendered ? "rendered" : "preview")}, timeline {(playing ? "playing" : "paused")}" +
-                (nativeBackend is { } selectedBackend ? $", backend {selectedBackend}" : ", backend OpenGL"));
+                (nativeBackend is { } selectedBackend ? $", backend {selectedBackend}, {(nativeOnly ? "native offscreen (no UI/present)" : "OpenGL bridge")}" : ", backend OpenGL"));
+            var prepareCamera = typeof(Viewport).GetMethod("PrepareCameraScene", BindingFlags.Instance | BindingFlags.NonPublic)!;
             long keyframeTicks = 0;
+            void WaitForRender()
+            {
+                if (nativeRenderer != null) VeldridContext.GraphicsDevice!.WaitForIdle();
+                else gl.Finish();
+            }
             void Render(int frame)
             {
                 playhead.SetValue(timeline, Math.Clamp(frame, 0, maxFrame));
@@ -222,6 +230,16 @@ internal static partial class Program
                 keyframeTicks += Stopwatch.GetTimestamp() - started;
                 if (nativeRenderer is not null)
                 {
+                    if (nativeOnly)
+                    {
+                        prepareCamera.Invoke(preview, null);
+                        ulong image = viewport.RenderVeldridScene(nativeRenderer, VeldridContext.PostProcessor!, camera, sceneCamera,
+                            width, height, System.Numerics.Vector2.Zero, new System.Numerics.Vector2(width, height),
+                            cameraViewport: preview, highQuality: rendered, nativeOnly: true);
+                        if (image != VeldridImGuiRenderer.PreviewImage)
+                            throw new InvalidOperationException("The project requires an OpenGL camera fallback; native-only profiling is unavailable.");
+                        return;
+                    }
                     object?[] renderArguments = [camera, sceneCamera, width, height, 0u, rendered, 0UL, false, false];
                     bool nativeRendered = (bool)typeof(Viewport).GetMethod("TryRenderNativeCamera",
                         BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(preview, renderArguments)!;
@@ -233,8 +251,10 @@ internal static partial class Program
             }
 
             sw.Restart();
+            if (nativeRenderer != null && !viewport.NativeMaterialsReady(nativeRenderer, wait: true))
+                throw new InvalidOperationException($"Native materials unavailable: {nativeRenderer.MaterialFailure}");
             Render(startFrame);
-            gl.Finish();
+            WaitForRender();
             if (capturePath != null)
             {
                 if (!preview.CaptureCurrentView(width, height, rendered, out var pixels, rgba: true))
@@ -243,11 +263,14 @@ internal static partial class Program
                 Console.WriteLine($"Captured rendered frame to {Path.GetFullPath(capturePath)}");
             }
             Console.WriteLine($"First frame (cold): {sw.Elapsed.TotalMilliseconds:F1} ms");
-            for (int i = 1; i <= 3; i++) { Render(startFrame + i); gl.Finish(); }
+            for (int i = 1; i <= 3; i++) { Render(startFrame + i); WaitForRender(); }
 
             var profiler = FrameProfiler.Shared;
             bool wasEnabled = profiler.Enabled;
-            profiler.StartCapture(60, "Perf project");
+            bool collectProfile = Environment.GetEnvironmentVariable("NX_NO_PROFILE") == null;
+            if (collectProfile) profiler.StartCapture(60, "Perf project");
+            else profiler.Enabled = false;
+            Console.WriteLine($"Stage profiling: {(collectProfile ? "on" : "off (wall-time benchmark)")}");
             var times = new List<double>();
             keyframeTicks = 0;
             long allocated = GC.GetAllocatedBytesForCurrentThread();
@@ -259,25 +282,33 @@ internal static partial class Program
                     var frameTimer = Stopwatch.StartNew();
                     profiler.BeginFrame();
                     Render(startFrame + 4 + i);
-                    gl.Finish();
+                    WaitForRender();
                     profiler.EndFrame();
                     times.Add(frameTimer.Elapsed.TotalMilliseconds);
                 }
             }
-            finally { profiler.StopCapture(); profiler.Enabled = wasEnabled; }
+            finally
+            {
+                if (collectProfile) profiler.StopCapture();
+                profiler.Enabled = wasEnabled;
+            }
             long bytes = (GC.GetAllocatedBytesForCurrentThread() - allocated) / Math.Max(1, frames);
             times.Sort();
             double Pct(double p) => times[Math.Min(times.Count - 1, (int)(p * times.Count))];
             Console.WriteLine($"PERF {width}x{height}, {frames} frames from {startFrame}: mean {times.Average():F2} ms, p50 {Pct(.5):F2}, p95 {Pct(.95):F2}, max {times[^1]:F2}; {bytes:N0} bytes/frame, {GC.CollectionCount(0) - gc0} gen0 GCs");
             Console.WriteLine($"  Keyframe application      {keyframeTicks * 1000.0 / Stopwatch.Frequency / frames,8:F2} ms/frame (included in the frame time above)");
-            var summary = profiler.GetCaptureSummary();
-            foreach (var stage in summary.Stages.OrderByDescending(s => s.MeanMs).Take(20))
-                Console.WriteLine($"  {stage.Stage,-24} {stage.MeanMs,8:F2} ms  calls {stage.MeanCalls,8:F1}  {stage.MeanAllocatedBytes,12:N0} B");
-            foreach (var counter in summary.Counters.Where(c => c.MeanValue > 0))
-                Console.WriteLine($"  counter {counter.Counter,-26} mean {counter.MeanValue,10:F1} max {counter.MaxValue}");
+            if (collectProfile)
+            {
+                var summary = profiler.GetCaptureSummary();
+                foreach (var stage in summary.Stages.OrderByDescending(s => s.MeanMs).Take(20))
+                    Console.WriteLine($"  {stage.Stage,-24} {stage.MeanMs,8:F2} ms  calls {stage.MeanCalls,8:F1}  {stage.MeanAllocatedBytes,12:N0} B");
+                foreach (var counter in summary.Counters.Where(c => c.MeanValue > 0))
+                    Console.WriteLine($"  counter {counter.Counter,-26} mean {counter.MeanValue,10:F1} max {counter.MaxValue}");
+            }
         }
         finally
         {
+            VeldridFullscreenPass.DefaultReuseResources = true;
             foreach (var mesh in meshes) mesh.Dispose();
             if (nativeBackend != null)
                 VeldridContext.Dispose();

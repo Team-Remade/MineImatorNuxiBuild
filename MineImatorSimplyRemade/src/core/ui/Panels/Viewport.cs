@@ -3746,7 +3746,7 @@ public partial class Viewport : UiPanel
         VeldridSceneRenderer renderer, VeldridPostProcessor processor, Camera activeCamera, CameraSceneObject? activeCamObj,
         uint width, uint height, Vector2 imageMin, Vector2 imageSize, VeldridImGuiRenderer? presenter = null,
         Viewport? cameraViewport = null, VeldridTextureAssets.CameraFeed? feed = null, bool highQuality = false,
-        bool export = false, bool progressiveExport = false)
+        bool export = false, bool progressiveExport = false, bool nativeOnly = false)
     {
         var output = cameraViewport ?? this;
         var destination = export ? VeldridSceneRenderer.View.Export : cameraViewport == null ? VeldridSceneRenderer.View.Main :
@@ -3819,6 +3819,8 @@ public partial class Viewport : UiPanel
         _cachedAllPointLights.Clear();
         if (rendered)
             CollectPointLights(SceneObjects, renderMode, shadowIndices, screenSpaceGi, _cachedAllPointLights);
+        _pointLightSelections.Clear();
+        _pointLightSelectionIndices.Clear();
         // Screen-space optical materials use the normal attachment; the target retains MRTs for those views.
         var (reflectionTrace, reflectionDivisor) = ResolveReflectionTrace(MainViewport?.PropertiesPanel ?? PropertiesPanel,
             reflectionNormals: true);
@@ -3862,12 +3864,12 @@ public partial class Viewport : UiPanel
                 nativeEffects.Insert(TransparentBackground ? 1 : 0, new VeldridCameraEffects.NuxTComposite(traceView));
         }
         bool retryPreviewOnGl = cameraViewport != null && openGlTail;
-        bool direct = export || feed != null || retryPreviewOnGl || (presenter != null && !openGlTail);
+        bool direct = export || feed != null || retryPreviewOnGl || ((nativeOnly || presenter != null) && !openGlTail);
         uint glImage = cameraViewport?._previewColorTex ?? _colorTex;
         var image = renderer.FinishFrame(direct ? null : glImage, processor, nativeEffects, overlays && !openGlTail ? _cachedOverlays : null,
             overlays && !openGlTail ? DrawEditorOverlays : null, feed);
         if (cameraViewport == null) _nativeThumbnailSource = direct ? renderer : null;
-        if (interactive && direct && !retryPreviewOnGl)
+        if (interactive && direct && !retryPreviewOnGl && presenter != null)
         {
             if (cameraViewport == null) presenter!.SceneView = image.ColorTextureView;
             else presenter!.PreviewView = image.ColorTextureView;
@@ -3943,7 +3945,8 @@ public partial class Viewport : UiPanel
                 bool previousIncludeFog = item.mesh.IncludeInFog;
                 item.mesh.BlurTexture = item.blurTexture;
                 item.mesh.IncludeInFog = item.includeFog;
-                SelectPointLightsForMesh(new vec3(item.model.m30, item.model.m31, item.model.m32), _cachedAllPointLights);
+                SelectPointLightsForMesh(new vec3(item.model.m30, item.model.m31, item.model.m32), _cachedAllPointLights,
+                    cacheSelection: true);
                 try { renderer.Draw(item.mesh, item.model, forceUnshaded); }
                 finally
                 {

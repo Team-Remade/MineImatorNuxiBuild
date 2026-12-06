@@ -16,7 +16,7 @@ namespace MineImatorSimplyRemade.core.graphics;
 /// <c>pass.Set("uSize", 4f)</c> and <c>pass.SetTexture("uScene", view, sampler)</c>.
 /// Targets use OpenGL row order (see <see cref="VeldridGlslAdapter"/>), so shaders that read
 /// <c>gl_FragCoord</c> or call <c>texelFetch</c> match the OpenGL output pixel for pixel.
-/// Each <see cref="Draw"/> snapshots the uniform values into its own buffer. Call
+/// Each <see cref="Draw"/> preserves its uniform snapshot until GPU completion. Call
 /// <see cref="ReleaseFrame"/> once the submitted commands have finished.
 /// Passes without vertex inputs draw one oversized triangle from <c>gl_VertexID</c>; passes constructed
 /// with a <see cref="VertexLayoutDescription"/> draw from the vertex buffer given to <see cref="Draw"/>.
@@ -27,6 +27,27 @@ public sealed class VeldridFullscreenPass : IDisposable
     {
         public BindableResource[] Resources { get; } = resources;
         public ResourceSet? Set { get; set; } = set;
+        public bool Used { get; set; }
+    }
+
+    private sealed class ResourceArrayComparer : IEqualityComparer<BindableResource[]>
+    {
+        public bool Equals(BindableResource[]? x, BindableResource[]? y)
+        {
+            if (ReferenceEquals(x, y)) return true;
+            if (x == null || y == null || x.Length != y.Length) return false;
+            for (int i = 0; i < x.Length; i++)
+                if (!ReferenceEquals(x[i], y[i])) return false;
+            return true;
+        }
+
+        public int GetHashCode(BindableResource[] resources)
+        {
+            int hash = 17;
+            foreach (var resource in resources)
+                hash = unchecked(hash * 31 + RuntimeHelpers.GetHashCode(resource));
+            return hash;
+        }
     }
 
     public enum BlendMode
@@ -70,12 +91,19 @@ public sealed class VeldridFullscreenPass : IDisposable
     private readonly Dictionary<(OutputDescription Output, BlendMode Blend, bool DepthTest, bool DepthWrite,
         FaceCullMode Cull, PolygonFillMode Fill, bool WriteAuxiliaryAttachments, ColorWriteMask Mask, PrimitiveTopology Topology), Pipeline> _pipelines = new();
     private readonly List<DeviceBuffer> _uniformBuffers = new();
+    private readonly List<byte[]?> _uniformSnapshots = new();
     private readonly List<ResourceSetSlot> _resourceSetSlots = new();
+    private readonly Dictionary<BindableResource[], ResourceSetSlot> _cachedResourceSets = new(new ResourceArrayComparer());
+    private readonly List<ResourceSetSlot> _cachedResourceSetSlots = new();
     private int _uniformBuffersUsed;
     private int _resourceSetsUsed;
     private bool _disposed;
 
     public string Name { get; }
+
+    /// <summary>Disable to use the original per-draw upload and ordinal resource-set reuse for A/B checks.</summary>
+    internal static bool DefaultReuseResources { get; set; } = true;
+    internal bool ReuseResources { get; set; } = DefaultReuseResources;
 
     /// <summary>Whether render targets must be stored bottom row first for this device (always true today).</summary>
     public static bool FlipClipY(GraphicsDevice device) => device.IsClipSpaceYInverted != device.IsUvOriginTopLeft;
@@ -358,8 +386,7 @@ public sealed class VeldridFullscreenPass : IDisposable
         {
             using (FrameProfiler.Shared.Measure(ProfileStage.VeldridUniformUpload))
             {
-                var buffer = RentUniformBuffer();
-                commands.UpdateBuffer(buffer, 0, _uniformData);
+                var buffer = GetUniformBuffer(commands);
                 _resourceScratch[resourceCount++] = buffer;
             }
         }
@@ -402,16 +429,61 @@ public sealed class VeldridFullscreenPass : IDisposable
         if (issueDraw) commands.Draw(vertexCount, 1, vertexStart, 0);
     }
 
-    private DeviceBuffer RentUniformBuffer()
+    private DeviceBuffer GetUniformBuffer(CommandList commands)
     {
+        // Only the last snapshot may be shared; earlier buffers can still be read by recorded draws.
+        if (ReuseResources && _uniformBuffersUsed > 0 &&
+            _uniformSnapshots[_uniformBuffersUsed - 1] is { } previous &&
+            _uniformData.AsSpan().SequenceEqual(previous))
+            return _uniformBuffers[_uniformBuffersUsed - 1];
+
         if (_uniformBuffersUsed == _uniformBuffers.Count)
+        {
             _uniformBuffers.Add(_device.ResourceFactory.CreateBuffer(
-                new BufferDescription((uint)_uniformData.Length, BufferUsage.UniformBuffer)));
-        return _uniformBuffers[_uniformBuffersUsed++];
+                new BufferDescription((uint)_uniformData.Length, BufferUsage.UniformBuffer |
+                    (_device.BackendType == GraphicsBackend.Vulkan && ReuseResources ? BufferUsage.Dynamic : 0))));
+            _uniformSnapshots.Add(null);
+        }
+        int index = _uniformBuffersUsed++;
+        var buffer = _uniformBuffers[index];
+        var snapshot = _uniformSnapshots[index];
+        if (!ReuseResources || snapshot == null || !_uniformData.AsSpan().SequenceEqual(snapshot))
+        {
+            // Vulkan command-list updates end the active render pass. These snapshots are unique
+            // within a submission and ReleaseFrame runs after its fence, so host writes are safe.
+            if (_device.BackendType == GraphicsBackend.Vulkan && ReuseResources &&
+                (buffer.Usage & BufferUsage.Dynamic) != 0)
+                _device.UpdateBuffer(buffer, 0, _uniformData);
+            else
+                commands.UpdateBuffer(buffer, 0, _uniformData);
+            if (ReuseResources)
+            {
+                snapshot ??= new byte[_uniformData.Length];
+                _uniformData.CopyTo(snapshot, 0);
+                _uniformSnapshots[index] = snapshot;
+            }
+            else
+                _uniformSnapshots[index] = null;
+        }
+        return buffer;
     }
 
     private ResourceSet GetResourceSet(int resourceCount)
     {
+        if (ReuseResources)
+        {
+            if (!_cachedResourceSets.TryGetValue(_resourceScratch, out var cached))
+            {
+                var resources = (BindableResource[])_resourceScratch.Clone();
+                var set = _device.ResourceFactory.CreateResourceSet(new ResourceSetDescription(_layout, resources));
+                cached = new ResourceSetSlot(resources, set);
+                _cachedResourceSets.Add(resources, cached);
+                _cachedResourceSetSlots.Add(cached);
+            }
+            cached.Used = true;
+            return cached.Set!;
+        }
+
         int slotIndex = _resourceSetsUsed;
         ResourceSetSlot slot;
         if (slotIndex == _resourceSetSlots.Count)
@@ -496,6 +568,18 @@ public sealed class VeldridFullscreenPass : IDisposable
     /// <summary>Releases unused resource-set slots after the GPU finished the recorded commands.</summary>
     public void ReleaseFrame()
     {
+        for (int i = _cachedResourceSetSlots.Count - 1; i >= 0; i--)
+        {
+            var slot = _cachedResourceSetSlots[i];
+            if (slot.Used)
+            {
+                slot.Used = false;
+                continue;
+            }
+            _cachedResourceSets.Remove(slot.Resources);
+            slot.Set?.Dispose();
+            _cachedResourceSetSlots.RemoveAt(i);
+        }
         for (int i = _resourceSetSlots.Count - 1; i >= _resourceSetsUsed; i--)
         {
             _resourceSetSlots[i].Set?.Dispose();
@@ -512,12 +596,16 @@ public sealed class VeldridFullscreenPass : IDisposable
         if (_disposed) return;
         _disposed = true;
         ReleaseFrame();
+        foreach (var slot in _cachedResourceSetSlots) slot.Set?.Dispose();
+        _cachedResourceSetSlots.Clear();
+        _cachedResourceSets.Clear();
         foreach (var slot in _resourceSetSlots) slot.Set?.Dispose();
         _resourceSetSlots.Clear();
         foreach (var pipeline in _pipelines.Values) pipeline.Dispose();
         _pipelines.Clear();
         foreach (var buffer in _uniformBuffers) buffer.Dispose();
         _uniformBuffers.Clear();
+        _uniformSnapshots.Clear();
         _layout.Dispose();
         foreach (var shader in _shaders) shader.Dispose();
     }

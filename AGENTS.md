@@ -766,6 +766,30 @@ neighbour's, and checking them one by one was the largest per-mesh cost.
   playing): the plain preview takes about 20 ms, and the Rendered view with shadows about
   60 ms, most of it the shadow passes.
 
+Native renderer profiling:
+
+- `--perf-project` also accepts `[capture.png] [d3d11|vulkan]` after `startFrame`.
+  Supply a full capture path inside the repository when selecting a native backend.
+  Native runs wait for material preparation, render offscreen without the compatibility
+  image bridge, and wait for the selected GPU after each measured frame. OpenGL runs
+  use `gl.Finish`. These are scene timings, not window/presentation or editor FPS.
+- `NX_GL_BRIDGE=1` measures the compatibility native-to-OpenGL camera path instead.
+  `NX_NO_NATIVE_REUSE=1` restores ordinal resource-set pooling and per-draw command-list
+  uniform uploads for A/B comparison; it does not disable geometry or light-selection
+  caching. Use fresh processes and identical frames, quality and resolution.
+- `NX_NO_PROFILE=1` disables per-stage profiler instrumentation while retaining frame
+  wall times, GPU completion waits and allocation totals. Use this on all compared
+  backends for throughput measurements; native rendering has more instrumented scopes.
+- Native uniform snapshots are immutable within a submission. Vulkan host-visible
+  dynamic uniform writes are safe only after the previous submission's fence has
+  completed; command-list updates inside a draw loop end Vulkan render passes.
+  Dynamic evaluated geometry uploads once per submission and shares its buffers across
+  shadow faces, the scene and overlays. Do not overwrite it between those passes.
+- `--veldrid-post-graphics` checks repeated/changing uniform snapshots, reordered texture
+  bindings, exact original/optimized pixels, dynamic buffer reuse, animated skinning,
+  backward seeks and resource retirement, in addition to the existing renderer parity
+  cases. Allow time for first-use graph/fog shader compilation.
+
 ### Look At constraints
 
 Camera forward is local -Z; Mine-imator character and bone faces use local +Z.

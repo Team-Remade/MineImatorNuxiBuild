@@ -87,6 +87,34 @@ public class VeldridMesh : IDisposable
         gd.UpdateBuffer(IndexBuffer, 0, indices);
     }
 
+    internal void UpdateDynamic(GraphicsDevice gd, ReadOnlySpan<VeldridVertex> vertices, ReadOnlySpan<uint> indices)
+    {
+        VertexCount = checked((uint)vertices.Length);
+        IndexCount = checked((uint)indices.Length);
+        uint vertexBytes = checked(VertexCount * (uint)Marshal.SizeOf<VeldridVertex>());
+        uint indexBytes = checked(IndexCount * sizeof(uint));
+        if (vertexBytes > 0)
+        {
+            if (VertexBuffer == null || VertexBuffer.SizeInBytes < vertexBytes)
+            {
+                VertexBuffer?.Dispose();
+                VertexBuffer = gd.ResourceFactory.CreateBuffer(new BufferDescription(vertexBytes,
+                    BufferUsage.VertexBuffer | BufferUsage.Dynamic));
+            }
+            gd.UpdateBuffer(VertexBuffer, 0, vertices);
+        }
+        if (indexBytes > 0)
+        {
+            if (IndexBuffer == null || IndexBuffer.SizeInBytes < indexBytes)
+            {
+                IndexBuffer?.Dispose();
+                IndexBuffer = gd.ResourceFactory.CreateBuffer(new BufferDescription(indexBytes,
+                    BufferUsage.IndexBuffer | BufferUsage.Dynamic));
+            }
+            gd.UpdateBuffer(IndexBuffer, 0, indices);
+        }
+    }
+
     public void UploadSkinning(GraphicsDevice gd, VeldridSkinningData[] skinning)
     {
         SkinningBuffer?.Dispose();

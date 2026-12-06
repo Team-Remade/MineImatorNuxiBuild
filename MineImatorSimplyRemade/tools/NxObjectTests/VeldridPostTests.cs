@@ -271,6 +271,8 @@ internal static partial class Program
                 sceneFailures.AddRange(VeldridOverlayParity(renderer, harness, oracle).Select(message => $"{backend}: {message}"));
             ran++;
             if (checks != VeldridChecks.Full) continue;
+            VeldridResourceReuse(harness);
+            VeldridDynamicGeometryReuse(renderer, oracle);
             VeldridPixelate(harness);
             VeldridSceneOrientation(renderer, oracle);
             sceneFailures.AddRange(VeldridScenePassParity(renderer, harness, oracle).Select(message => $"{backend}: {message}"));
