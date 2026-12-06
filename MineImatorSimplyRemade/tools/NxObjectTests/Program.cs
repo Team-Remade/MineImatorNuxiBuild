@@ -118,7 +118,15 @@ internal static partial class Program
                     throw new ArgumentException("--perf-project requires an .nxProj path or project folder.");
                 int Arg(int offset, int fallback) => perfProject + offset < args.Length &&
                     int.TryParse(args[perfProject + offset], out int value) ? value : fallback;
-                PerfProject(args[perfProject + 1], Arg(2, 60), (uint)Arg(3, 1280), (uint)Arg(4, 720), Arg(5, 0));
+                string? capturePath = perfProject + 6 < args.Length ? args[perfProject + 6] : null;
+                Veldrid.GraphicsBackend? nativeBackend = perfProject + 7 >= args.Length ? null : args[perfProject + 7].ToLowerInvariant() switch
+                {
+                    "d3d11" => Veldrid.GraphicsBackend.Direct3D11,
+                    "vulkan" => Veldrid.GraphicsBackend.Vulkan,
+                    _ => throw new ArgumentException("--perf-project backend must be 'd3d11' or 'vulkan'.")
+                };
+                PerfProject(args[perfProject + 1], Arg(2, 60), (uint)Arg(3, 1280), (uint)Arg(4, 720), Arg(5, 0),
+                    capturePath, nativeBackend);
                 return 0;
             }
             catch (Exception exception)

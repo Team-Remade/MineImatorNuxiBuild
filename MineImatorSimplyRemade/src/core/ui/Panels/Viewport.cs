@@ -4607,6 +4607,19 @@ public partial class Viewport : UiPanel
         return lightProj * lightView;
     }
 
+    private static float GetConservativeTransformScale(mat4 transform)
+    {
+        vec3 x = new(transform.m00, transform.m10, transform.m20);
+        vec3 y = new(transform.m01, transform.m11, transform.m21);
+        vec3 z = new(transform.m02, transform.m12, transform.m22);
+        static float Dot(vec3 a, vec3 b) => a.x * b.x + a.y * b.y + a.z * b.z;
+
+        float xx = x.LengthSqr, yy = y.LengthSqr, zz = z.LengthSqr;
+        float xy = MathF.Abs(Dot(x, y)), xz = MathF.Abs(Dot(x, z)), yz = MathF.Abs(Dot(y, z));
+        // The absolute row-sum bound of AᵀA bounds its largest eigenvalue and preserves orthogonal scale.
+        return MathF.Sqrt(MathF.Max(xx + xy + xz, MathF.Max(yy + xy + yz, zz + xz + yz))) * 1.000001f;
+    }
+
     private void RenderShadowCasters(IEnumerable<SceneObject> objects, mat4 lightViewProj, Shader shadowShader, SceneRenderMode renderMode, Dictionary<string, BoneSceneObject>? boneDict = null) =>
         VisitShadowCasters(objects, Frustum.FromViewProj(lightViewProj), renderMode,
             (mesh, model) => mesh.RenderShadow(shadowShader, lightViewProj, model), boneDict);
@@ -4637,13 +4650,10 @@ public partial class Viewport : UiPanel
                         mesh.CullFrontFaces = obj.GetEffectiveInvertFaces();
 
                         // Frustum cull against the shadow light frustum.
-                        vec3 worldCenter = new vec3((model * new vec4(mesh.BoundingSphereCenter, 1f)).xyz);
-                        float scale = MathF.Max(
-                            new vec3(model.m00, model.m10, model.m20).Length,
-                            MathF.Max(
-                                new vec3(model.m01, model.m11, model.m21).Length,
-                                new vec3(model.m02, model.m12, model.m22).Length));
-                        float worldRadius = mesh.BoundingSphereRadius * scale + mesh.WindBoundsPadding;
+                        var (localCenter, localRadius) = mesh.GetShadowBounds();
+                        vec3 worldCenter = new vec3((model * new vec4(localCenter, 1f)).xyz);
+                        float scale = GetConservativeTransformScale(model);
+                        float worldRadius = localRadius * scale + mesh.WindBoundsPadding;
                         if ((light is { } pos && (worldCenter - pos).Length - worldRadius > range) ||
                             !frustum.TestSphere(worldCenter, worldRadius))
                             continue;
@@ -4680,13 +4690,10 @@ public partial class Viewport : UiPanel
                         includedMeshVertex = true;
                         // Use the local bounding sphere to compute world-space extents,
                         // avoiding per-vertex iteration over every mesh.
-                        vec3 worldCenter = new vec3((world * new vec4(mesh.BoundingSphereCenter, 1f)).xyz);
-                        float scale = MathF.Max(
-                            new vec3(world.m00, world.m10, world.m20).Length,
-                            MathF.Max(
-                                new vec3(world.m01, world.m11, world.m21).Length,
-                                new vec3(world.m02, world.m12, world.m22).Length));
-                        float worldRadius = mesh.BoundingSphereRadius * scale + mesh.WindBoundsPadding;
+                        var (localCenter, localRadius) = mesh.GetShadowBounds();
+                        vec3 worldCenter = new vec3((world * new vec4(localCenter, 1f)).xyz);
+                        float scale = GetConservativeTransformScale(world);
+                        float worldRadius = localRadius * scale + mesh.WindBoundsPadding;
                         bounds.Include(worldCenter - new vec3(worldRadius));
                         bounds.Include(worldCenter + new vec3(worldRadius));
                     }

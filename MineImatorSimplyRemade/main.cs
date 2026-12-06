@@ -34,7 +34,7 @@ public static class main
         "d3d11" => [Veldrid.GraphicsBackend.Direct3D11],
         "vulkan" => [Veldrid.GraphicsBackend.Vulkan],
         // Metal needs material and compute shader support before it can be a macOS default.
-        _ => windows ? [Veldrid.GraphicsBackend.Direct3D11, Veldrid.GraphicsBackend.Vulkan]
+        _ => windows ? [Veldrid.GraphicsBackend.Vulkan, ]
             : [Veldrid.GraphicsBackend.Vulkan]
     };
 

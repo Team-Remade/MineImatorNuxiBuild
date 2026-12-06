@@ -266,6 +266,18 @@ public partial class Mesh : IDisposable
             RequiresTranslucentPass ? -(center - cameraPosition).LengthSqr : 0f, index);
     }
 
+    internal (vec3 center, float radius) GetShadowBounds()
+    {
+        GpuBendState? bend = HasClothGeometry ? null : GpuBend;
+        if (bend == null || bend.Angle == vec3.Zero)
+            return (BoundingSphereCenter, BoundingSphereRadius);
+
+        vec3 center = bend.ShapePosition + bend.Pivot;
+        const float maximumBendScale = 1.405f;
+        float radius = (vec3.Distance(BoundingSphereCenter, center) + BoundingSphereRadius) * maximumBendScale;
+        return (center, radius);
+    }
+
     /// <summary>
     /// Optional render ordering hint used by the viewport for coplanar layered
     /// meshes (e.g. Mine-imator facial rigs). Lower values render first.
@@ -2692,7 +2704,8 @@ public partial class Mesh : IDisposable
         int* realisticFalloffs = stackalloc int[count];
         float* spotOuter = stackalloc float[count];
         float* spotInner = stackalloc float[count];
-        int* shadowIndices = stackalloc int[count];
+        int* shadowIndices = stackalloc int[maxLights];
+        new Span<int>(shadowIndices, maxLights).Fill(-1);
         for (int i = 0; i < count; i++)
         {
             var light = PointLights[i];
@@ -2735,8 +2748,8 @@ public partial class Mesh : IDisposable
         if (loc >= 0) _gl.Uniform1(loc, (uint)count, spotOuter);
         loc = _shader.GetUniformLocation("uPointLightSpotCosInner[0]");
         if (loc >= 0) _gl.Uniform1(loc, (uint)count, spotInner);
-        loc = _shader.GetUniformLocation("uPointLightShadowIndex[0]");
-        if (loc >= 0) _gl.Uniform1(loc, (uint)count, shadowIndices);
+        loc = _shader.GetUniformLocation("uPointLightShadowIndices[0]");
+        if (loc >= 0) _gl.Uniform4(loc, maxLights / 4, shadowIndices);
     }
 
     public void ApplyWindUniforms(Shader shader, mat4 model)

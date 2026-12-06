@@ -4,6 +4,7 @@ using System.Text.Json;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.diagnostics;
+using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
@@ -118,9 +119,10 @@ internal static partial class Program
     /// <summary>
     /// Restores a saved project read-only and renders timeline frames through the preview viewport,
     /// printing wall-time per frame and the FrameProfiler stage breakdown.
-    /// Usage: --perf-project "path\to\project.nxProj" [frames] [width] [height] [startFrame]
+    /// Usage: --perf-project "path\to\project.nxProj" [frames] [width] [height] [startFrame] [capture.png] [d3d11|vulkan]
     /// </summary>
-    private static unsafe void PerfProject(string projectPath, int frames, uint width, uint height, int startFrame)
+    private static unsafe void PerfProject(string projectPath, int frames, uint width, uint height, int startFrame,
+        string? capturePath = null, Veldrid.GraphicsBackend? nativeBackend = null)
     {
         if (Directory.Exists(projectPath))
             projectPath = Path.Combine(projectPath, Path.GetFileName(Path.TrimEndingDirectorySeparator(projectPath)) + ".nxProj");
@@ -146,6 +148,9 @@ internal static partial class Program
             io.LogFilename = null;
             io.DeltaTime = 1f / 60f;
             using var gl = glContext.CreateGL();
+            if (nativeBackend is { } backend)
+                VeldridContext.CreateSceneRenderer(gl, backend);
+            var nativeRenderer = VeldridContext.SceneRenderer;
             MineImatorLoader.Instance.Initialize(gl);
             BlockRegistry.Initialize();
             CharacterRegistry.Initialize();
@@ -155,6 +160,7 @@ internal static partial class Program
             var properties = new PropertiesPanel();
             properties.LoadProjectSettingsFromManifest(manifest);
             var viewport = new Viewport { Gl = gl, PropertiesPanel = properties, OverlaysEnabled = false };
+            viewport.SetGroundPlaneVisible(properties.FloorVisible);
             viewport.InitFramebuffer(width, height);
             var preview = new Viewport { Gl = gl, IsPreviewViewport = true, MainViewport = viewport, OverlaysEnabled = false };
             preview.InitPreviewViewport(width, height);
@@ -176,6 +182,8 @@ internal static partial class Program
             timeline.ImportProjectState(manifest.Timeline);
             Console.WriteLine($"Restored {manifest.SceneObjects.Count - skipped}/{manifest.SceneObjects.Count} roots");
             Console.WriteLine($"Scene restored in {sw.Elapsed.TotalSeconds:F2}s");
+            typeof(ProjectSceneSerializer).GetMethod("ApplyWorkCameraState", BindingFlags.Static | BindingFlags.NonPublic)!
+                .Invoke(null, [manifest.WorkCamera, viewport.Camera]);
 
             IEnumerable<SceneObject> Objects(SceneObject root)
             {
@@ -193,8 +201,7 @@ internal static partial class Program
             Mesh.InstancingReorder = Environment.GetEnvironmentVariable("NX_REORDER") != null;
             Mesh.BatchStateReuse = Environment.GetEnvironmentVariable("NX_NO_STATE_REUSE") == null;
             Console.WriteLine($"Instancing: {(Mesh.InstancingEnabled ? "on" : "off")}, reorder {(Mesh.InstancingReorder ? "on" : "off")}, batch state reuse {(Mesh.BatchStateReuse ? "on" : "off")}");
-            var sceneCamera = all.OfType<CameraSceneObject>().FirstOrDefault() ?? new CameraSceneObject();
-            var camera = all.OfType<CameraSceneObject>().Any() ? sceneCamera.ViewCamera : viewport.Camera;
+            var (camera, sceneCamera) = preview.GetRenderOutputCamera(preview.GetSpawnedCamerasPublic());
             var playhead = typeof(Timeline).GetField("_currentFrame", BindingFlags.Instance | BindingFlags.NonPublic)!;
             int maxFrame = Math.Max(1, timeline.MaxFrames);
             // NX_RENDERED=1 renders the Rendered view (shadows, lighting passes) instead of the plain preview.
@@ -204,7 +211,8 @@ internal static partial class Program
             bool playing = Environment.GetEnvironmentVariable("NX_PAUSED") == null;
             timelineProperty.SetValue(null, timeline);
             typeof(Timeline).GetField("_isPlaying", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(timeline, playing);
-            Console.WriteLine($"Render quality: {(rendered ? "rendered" : "preview")}, timeline {(playing ? "playing" : "paused")}");
+            Console.WriteLine($"Render quality: {(rendered ? "rendered" : "preview")}, timeline {(playing ? "playing" : "paused")}" +
+                (nativeBackend is { } selectedBackend ? $", backend {selectedBackend}" : ", backend OpenGL"));
             long keyframeTicks = 0;
             void Render(int frame)
             {
@@ -212,12 +220,28 @@ internal static partial class Program
                 long started = Stopwatch.GetTimestamp();
                 timeline.ApplyKeyframesAtCurrentFrame();
                 keyframeTicks += Stopwatch.GetTimestamp() - started;
-                preview.RenderScenePublic(camera, sceneCamera, width, height, highQuality: rendered);
+                if (nativeRenderer is not null)
+                {
+                    object?[] renderArguments = [camera, sceneCamera, width, height, 0u, rendered, 0UL, false, false];
+                    bool nativeRendered = (bool)typeof(Viewport).GetMethod("TryRenderNativeCamera",
+                        BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(preview, renderArguments)!;
+                    if (!nativeRendered)
+                        throw new InvalidOperationException("The project camera did not render through the selected native backend.");
+                }
+                else
+                    preview.RenderScenePublic(camera, sceneCamera, width, height, highQuality: rendered);
             }
 
             sw.Restart();
             Render(startFrame);
             gl.Finish();
+            if (capturePath != null)
+            {
+                if (!preview.CaptureCurrentView(width, height, rendered, out var pixels, rgba: true))
+                    throw new InvalidOperationException("Could not capture the rendered project frame.");
+                Viewport.WritePng(capturePath, pixels, (int)width, (int)height, bottomUp: false, rgba: true);
+                Console.WriteLine($"Captured rendered frame to {Path.GetFullPath(capturePath)}");
+            }
             Console.WriteLine($"First frame (cold): {sw.Elapsed.TotalMilliseconds:F1} ms");
             for (int i = 1; i <= 3; i++) { Render(startFrame + i); gl.Finish(); }
 
@@ -255,10 +279,13 @@ internal static partial class Program
         finally
         {
             foreach (var mesh in meshes) mesh.Dispose();
+            if (nativeBackend != null)
+                VeldridContext.Dispose();
             timelineProperty.SetValue(null, previousTimeline);
             ImGui.DestroyContext(context);
             ImGui.SetCurrentContext(previous);
             glContext.Dispose();
         }
     }
+
 }

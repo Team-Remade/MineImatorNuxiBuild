@@ -310,7 +310,7 @@ public sealed partial class VeldridSceneRenderer
         pass.SetFloats("uPointLightIndirectEnergy", _nativePointLightIndirectEnergies, "float");
         pass.SetFloats("uPointLightSpecular", _nativePointLightSpeculars, "float");
         pass.SetInts("uPointLightRealisticFalloff", _nativePointLightRealisticFalloffs);
-        pass.SetInts("uPointLightShadowIndex", _nativePointLightShadowIndices);
+        pass.SetInts("uPointLightShadowIndices", _nativePointLightShadowIndices);
         pass.SetFloats("uPointLightDir", _nativePointLightDirections, "vec3");
         pass.SetFloats("uPointLightSpotCosOuter", _nativePointLightOuterAngles, "float");
         pass.SetFloats("uPointLightSpotCosInner", _nativePointLightInnerAngles, "float");

@@ -462,7 +462,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
                 mat4 rotation = mat4.RotateY(BendHelper.DegToRad(angle.y)) *
                     mat4.RotateX(BendHelper.DegToRad(angle.x)) * mat4.RotateZ(BendHelper.DegToRad(angle.z));
                 vertex.Position = bend.Pivot + (rotation * new vec4(scale * (local - bend.Pivot), 0)).xyz + bend.ShapePosition;
-                vertex.Normal = (rotation * new vec4(scale * vertex.Normal, 0)).xyz;
+                vertex.Normal = (rotation * new vec4(scale * vertex.Normal, 0)).xyz.Normalized;
             }
             if (mesh.IsSkinned && mesh.BoneWeights.Count == vertices.Length && mesh.BoneMatrices is { Count: > 0 } bones)
             {

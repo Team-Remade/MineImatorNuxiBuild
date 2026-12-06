@@ -140,13 +140,27 @@ uniform float uPointLightEnergy[MAX_POINT_LIGHTS];
 uniform float uPointLightIndirectEnergy[MAX_POINT_LIGHTS];
 uniform float uPointLightSpecular[MAX_POINT_LIGHTS];
 uniform int   uPointLightRealisticFalloff[MAX_POINT_LIGHTS];
-uniform int   uPointLightShadowIndex[MAX_POINT_LIGHTS];
+uniform ivec4 uPointLightShadowIndices[8];
 uniform vec3  uPointLightDir[MAX_POINT_LIGHTS];
 uniform float uPointLightSpotCosOuter[MAX_POINT_LIGHTS];
 uniform float uPointLightSpotCosInner[MAX_POINT_LIGHTS];
 uniform samplerCube uPointShadowMaps[MAX_POINT_SHADOWS];
 uniform bool  uIndirectWorldEnabled;
 uniform float uIndirectWorldStrength;
+
+int pointLightShadowIndex(int lightIndex)
+{
+    int group = lightIndex / 4;
+    int lane = lightIndex - group * 4;
+    if (group == 0) return uPointLightShadowIndices[0][lane];
+    if (group == 1) return uPointLightShadowIndices[1][lane];
+    if (group == 2) return uPointLightShadowIndices[2][lane];
+    if (group == 3) return uPointLightShadowIndices[3][lane];
+    if (group == 4) return uPointLightShadowIndices[4][lane];
+    if (group == 5) return uPointLightShadowIndices[5][lane];
+    if (group == 6) return uPointLightShadowIndices[6][lane];
+    return uPointLightShadowIndices[7][lane];
+}
 
 layout(location = 0) out vec4 FragColor;
 layout(location = 1) out vec4 GiAlbedo;
@@ -518,34 +532,41 @@ float pointShadowMapSize(int shadowIndex)
     return 1.0;
 }
 
+vec3 pointShadowFaceDirection(int face, vec2 uv)
+{
+    if (face == 0) return vec3(1.0, -uv.y, -uv.x);
+    if (face == 1) return vec3(-1.0, -uv.y, uv.x);
+    if (face == 2) return vec3(uv.x, 1.0, uv.y);
+    if (face == 3) return vec3(uv.x, -1.0, -uv.y);
+    if (face == 4) return vec3(uv.x, -uv.y, 1.0);
+    return vec3(-uv.x, -uv.y, -1.0);
+}
+
 void pointShadowColorDepths(int shadowIndex, vec3 direction, float size, out vec3 d0, out vec3 d1,
                             out vec3 d2, out vec3 d3, out vec4 weights)
 {
     vec3 magnitude = abs(direction);
     vec3 face = direction / max(max(magnitude.x, magnitude.y), magnitude.z);
-    vec3 axisU;
-    vec3 axisV;
+    int faceIndex;
+    vec2 faceUv;
     if (magnitude.x >= magnitude.y && magnitude.x >= magnitude.z) {
-        axisU = vec3(0.0, 1.0, 0.0);
-        axisV = vec3(0.0, 0.0, 1.0);
+        faceIndex = direction.x >= 0.0 ? 0 : 1;
+        faceUv = direction.x >= 0.0 ? vec2(-face.z, -face.y) : vec2(face.z, -face.y);
     } else if (magnitude.y >= magnitude.z) {
-        axisU = vec3(1.0, 0.0, 0.0);
-        axisV = vec3(0.0, 0.0, 1.0);
+        faceIndex = direction.y >= 0.0 ? 2 : 3;
+        faceUv = direction.y >= 0.0 ? vec2(face.x, face.z) : vec2(face.x, -face.z);
     } else {
-        axisU = vec3(1.0, 0.0, 0.0);
-        axisV = vec3(0.0, 1.0, 0.0);
+        faceIndex = direction.z >= 0.0 ? 4 : 5;
+        faceUv = direction.z >= 0.0 ? vec2(face.x, -face.y) : vec2(-face.x, -face.y);
     }
-    vec2 faceUv = vec2(dot(face, axisU), dot(face, axisV));
     vec2 texel = (faceUv * 0.5 + 0.5) * size - 0.5;
     vec2 center = (floor(texel) + 0.5) * (2.0 / size) - 1.0;
-    vec3 baseDirection = face + axisU * (center.x - faceUv.x) + axisV * (center.y - faceUv.y);
-    vec3 stepU = axisU * (2.0 / size);
-    vec3 stepV = axisV * (2.0 / size);
+    vec2 step = vec2(2.0 / size);
     weights = shadowBilinearWeights(fract(texel));
-    d0 = samplePointShadowCubeColor(shadowIndex, baseDirection);
-    d1 = samplePointShadowCubeColor(shadowIndex, baseDirection + stepU);
-    d2 = samplePointShadowCubeColor(shadowIndex, baseDirection + stepV);
-    d3 = samplePointShadowCubeColor(shadowIndex, baseDirection + stepU + stepV);
+    d0 = samplePointShadowCubeColor(shadowIndex, pointShadowFaceDirection(faceIndex, center));
+    d1 = samplePointShadowCubeColor(shadowIndex, pointShadowFaceDirection(faceIndex, center + vec2(step.x, 0.0)));
+    d2 = samplePointShadowCubeColor(shadowIndex, pointShadowFaceDirection(faceIndex, center + vec2(0.0, step.y)));
+    d3 = samplePointShadowCubeColor(shadowIndex, pointShadowFaceDirection(faceIndex, center + step));
 }
 
 vec3 pointShadowSampleDirection(vec3 direction, int index, int sampleCount, float size)
@@ -921,7 +942,7 @@ vec3 fogIncidentLight(vec3 world, vec3 rayDirection, float anisotropy)
                 spot = smoothstep(0.0, 1.0, t);
             }
         }
-        vec3 pointShadow = fogPointShadow(uPointLightShadowIndex[i], world, uPointLightPos[i], range);
+        vec3 pointShadow = fogPointShadow(pointLightShadowIndex(i), world, uPointLightPos[i], range);
         lights += max(uPointLightColor[i], vec3(0.0)) * max(uPointLightEnergy[i], 0.0) * attenuation * spot *
             (vec3(1.0) - pointShadow) * fogPhase(dot(lightDir, rayDirection), anisotropy);
     }
@@ -1254,7 +1275,8 @@ void main() {
 
         vec3 lightDir  = pbr ? safeDirection(toLight, norm) : normalize(toLight);
         float diffFact = max(dot(norm, lightDir), 0.0);
-        vec3 pointShadow = calculatePointShadow(uPointLightShadowIndex[i], vFragPos, uPointLightPos[i], range, norm, lightDir);
+        int shadowIndex = pointLightShadowIndex(i);
+        vec3 pointShadow = calculatePointShadow(shadowIndex, vFragPos, uPointLightPos[i], range, norm, lightDir);
 
         vec3 pointVisibility = vec3(1.0) - pointShadow;
         vec3 pointDirect = uPointLightColor[i] * diffFact * attenuation * spot * uPointLightEnergy[i] * pointVisibility;
@@ -1279,7 +1301,7 @@ void main() {
                 vFragPos,
                 uPointLightPos[i],
                 range,
-                uPointLightShadowIndex[i],
+                shadowIndex,
                 sssAmount);
             vec3 scatter = subsurfaceLighting(pointSubsurf, norm, lightDir, uPointLightColor[i], viewDir)
                          * attenuation * spot * max(uPointLightEnergy[i], 0.0);

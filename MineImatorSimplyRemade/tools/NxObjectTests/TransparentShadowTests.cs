@@ -15,6 +15,43 @@ internal static partial class Program
 {
     private static unsafe void TransparentShadowSettings(Fixture fixture)
     {
+        var bendBoundsMesh = new Mesh(null!)
+        {
+            BoundingSphereCenter = vec3.Zero,
+            BoundingSphereRadius = 1f,
+            GpuBend = new() { Pivot = new vec3(0f, 0f, 3f), Angle = new vec3(0f, 90f, 0f) }
+        };
+        var (bendBoundsCenter, bendBoundsRadius) = bendBoundsMesh.GetShadowBounds();
+        Equal(new vec3(0f, 0f, 3f), bendBoundsCenter, "Bent shadow bounds center on the bend pivot");
+        Check(bendBoundsRadius >= 4f * 1.405f,
+            "Bent shadow bounds include rotation and maximum bend scale around a distant pivot");
+        bendBoundsMesh.GpuBend!.Angle = vec3.Zero;
+        Equal((vec3.Zero, 1f), bendBoundsMesh.GetShadowBounds(), "Unbent shadow bounds preserve the mesh bounds");
+
+        mat4 shearedTransform = mat4.Identity;
+        shearedTransform.m00 = 1.41421356f;
+        shearedTransform.m01 = -1.41421356f;
+        shearedTransform.m10 = 0.70710678f;
+        shearedTransform.m11 = 0.70710678f;
+        float maxColumnLength = MathF.Max(
+            new vec3(shearedTransform.m00, shearedTransform.m10, shearedTransform.m20).Length,
+            MathF.Max(
+                new vec3(shearedTransform.m01, shearedTransform.m11, shearedTransform.m21).Length,
+                new vec3(shearedTransform.m02, shearedTransform.m12, shearedTransform.m22).Length));
+        float maxObservedStretch = 0f;
+        for (int step = 0; step < 360; step++)
+        {
+            float angle = step * (MathF.PI / 180f);
+            vec3 direction = new(MathF.Cos(angle), MathF.Sin(angle), 0f);
+            maxObservedStretch = MathF.Max(maxObservedStretch,
+                (shearedTransform * new vec4(direction, 0f)).xyz.Length);
+        }
+        float conservativeScale = (float)typeof(Viewport).GetMethod("GetConservativeTransformScale",
+            BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [shearedTransform])!;
+        Check(maxColumnLength < maxObservedStretch && conservativeScale >= maxObservedStretch,
+            $"Shadow bounds conservatively scale spheres through parent-scale/child-rotation shear " +
+            $"(column {maxColumnLength:F3}, observed {maxObservedStretch:F3}, bound {conservativeScale:F3})");
+
         var defaults = JsonSerializer.Deserialize("{}", AppJsonContext.Default.ProjectRenderSettings)!;
         Check(!defaults.TransparentShadows, "Old projects keep transparent shadows disabled");
 

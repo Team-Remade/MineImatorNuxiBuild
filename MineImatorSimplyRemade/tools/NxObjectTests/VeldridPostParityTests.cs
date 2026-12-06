@@ -424,6 +424,9 @@ internal static partial class Program
         floorObj.SetLocalPosition(new vec3(0, -0.5f, 0));
         floorObj.Visuals.Add(floor);
         var caster = new SceneObject { MaterialSettings = new MaterialSettings { AlbedoColor = new vec4(0.7f, 0.4f, 0.3f, 1f) } };
+        caster.SetLocalPosition(new vec3(0.15f, 0f, 0.12f));
+        caster.SetLocalRotation(new vec3(0.2f, 0.35f, 0.1f));
+        caster.SetLocalScale(new vec3(1.1f, 0.9f, 1.05f));
         caster.Visuals.Add(block);
         viewport.SceneObjects.AddRange([floorObj, caster]);
         var camera = new Camera { Target = vec3.Zero, Pitch = 0.4f, Yaw = 0.55f, Distance = 3.5f };
@@ -459,6 +462,23 @@ internal static partial class Program
         }
         try
         {
+            floorObj.SetLocalPosition(new vec3(0, -1.0849352f, 0));
+            floorObj.SetLocalScale(new vec3(24.43f, 24.43f, 24.43f));
+            camera.Pitch = 0f;
+            camera.Yaw = 0f;
+            camera.Distance = 2.2476833f;
+            sceneCamera.Fov = 56.8f;
+            var projectPlaneView = Compare("Project manual plane transform and camera");
+            int visiblePlanePixels = Enumerable.Range(0, checked((int)(width * height)))
+                .Count(i => i / (int)width > height * 2 / 3 && projectPlaneView[i * 4 + 3] > 16);
+            Console.WriteLine($"  Project plane lower-frame coverage: {visiblePlanePixels} pixels");
+            Require(visiblePlanePixels > 20, "The project-scale manual plane remains visible below the character");
+            floorObj.SetLocalPosition(new vec3(0, -0.5f, 0));
+            floorObj.SetLocalScale(new vec3(1f, 1f, 1f));
+            camera.Pitch = 0.4f;
+            camera.Yaw = 0.55f;
+            camera.Distance = 3.5f;
+            sceneCamera.Fov = 48f;
             var plain = Compare("Scene without screen-space passes");
             panel.ShadowsEnabled = true;
             var shadow = Compare("Directional shadow map");
@@ -467,6 +487,57 @@ internal static partial class Program
             var noCaster = Compare("Disabled caster invalidates directional shadow");
             Require(ComparePixels(plain, noCaster, 2).Outliers == 0, "Disabling Cast Shadow restores the unshadowed floor");
             caster.CastShadow = true;
+            block.GpuBend = new MineImatorSimplyRemade.core.mdl.mineImator.GpuBendState
+            {
+                Angle = new vec3(0, 0, 45),
+                Pivot = new vec3(0, -0.5f, 0),
+                SegmentAxis = 1,
+                BendStart = -0.5f,
+                BendEnd = 0.5f,
+                BendSize = 1f
+            };
+            var bentShadow = Compare("Bent caster shadow alignment");
+            Require(ComparePixels(shadow, bentShadow, 8).Outliers > 20, "Bending the caster changes the shadow");
+            var transformedBend = new MineImatorSimplyRemade.core.mdl.mineImator.GpuBendState
+            {
+                Angle = new vec3(25, 10, 35),
+                Pivot = new vec3(0.2f, -0.4f, 0.1f),
+                ShapePosition = new vec3(0.15f, 0.05f, -0.2f),
+                InverseShapeTransform = mat4.Scale(new vec3(1.2f, 0.8f, 1.1f)) * mat4.RotateY(0.35f).Inverse,
+                ScaleCorrectionAxis = -1,
+                SegmentAxis = 1,
+                AxisStart = -0.5f,
+                BendStart = -0.4f,
+                BendEnd = 0.4f,
+                BendSize = 0.8f,
+                Sharp = true
+            };
+            block.GpuBend = transformedBend;
+            block.BendSourceSegmentPositions.Clear();
+            panel.ShadowsEnabled = false;
+            block.Unlit = true;
+            block.Upload();
+            Compare("Transformed sharp bend without source segments or scale correction");
+            foreach (vec3 position in block.Vertices)
+            {
+                vec3 local = position - transformedBend.ShapePosition;
+                vec3 source = (transformedBend.InverseShapeTransform * new vec4(local, 1f)).xyz;
+                block.BendSourceSegmentPositions.Add(source[transformedBend.SegmentAxis] - transformedBend.AxisStart);
+            }
+            block.Upload();
+            Compare("Transformed sharp bend with source segments, no scale correction");
+            transformedBend.ScaleCorrectionAxis = 0;
+            block.GpuBend = transformedBend;
+            block.Upload();
+            var transformedNoShadow = Compare("Transformed sharp bend without shadows");
+            panel.ShadowsEnabled = true;
+            var transformedShadow = Compare("Transformed bent caster shadow alignment");
+            Require(ComparePixels(transformedNoShadow, transformedShadow, 8).Outliers > 20,
+                "The transformed sharp bend casts a shadow");
+            block.Unlit = false;
+            block.GpuBend = null;
+            block.BendSourceSegmentPositions.Clear();
+            block.Upload();
             panel.TransparentShadows = true;
             caster.MaterialSettings!.Transparency = 0.45f;
             // Stochastic channel coverage rounds differently in HLSL. Bound its outliers as well as mean error.
@@ -476,6 +547,19 @@ internal static partial class Program
             Require(ComparePixels(colored, opaque, 4).Outliers > 10, "Colored shadow visibility differs from depth-only");
             caster.MaterialSettings.Transparency = 0f;
             panel.FillLightCastsShadows = false;
+            var shadowIndexPadding = new List<LightSceneObject>();
+            for (int i = 0; i < 15; i++)
+            {
+                var paddingLight = new LightSceneObject
+                {
+                    LightRange = 7f,
+                    LightColor = new vec4(0f, 0f, 0f, 1f),
+                    LightShadowEnabled = false
+                };
+                paddingLight.SetLocalPosition(new vec3(-1.5f, 1.5f, 1f));
+                shadowIndexPadding.Add(paddingLight);
+                viewport.SceneObjects.Add(paddingLight);
+            }
             var point = new LightSceneObject { LightRange = 7f, LightShadowEnabled = false };
             point.SetLocalPosition(new vec3(-1.5f, 1.5f, 1f));
             viewport.SceneObjects.Add(point);
@@ -483,6 +567,50 @@ internal static partial class Program
             point.LightShadowEnabled = true;
             var pointShadow = Compare("Point light radial shadow cube");
             Require(ComparePixels(pointLit, pointShadow, 5).Outliers > 20, "A point shadow changes the receiver");
+            viewport.SceneObjects.Remove(point);
+            foreach (var paddingLight in shadowIndexPadding)
+                viewport.SceneObjects.Remove(paddingLight);
+            viewport.SceneObjects.Add(point);
+            vec3[] pointShadowLightPositions =
+            [
+                new vec3(2f, 0.5f, 0f), new vec3(-2f, 0.5f, 0f),
+                new vec3(0f, 2.5f, 0f), new vec3(0f, -2f, 0f),
+                new vec3(0f, 0.5f, 2f), new vec3(0f, 0.5f, -2f)
+            ];
+            for (int axis = 0; axis < pointShadowLightPositions.Length; axis++)
+            {
+                point.SetLocalPosition(pointShadowLightPositions[axis]);
+                point.LightShadowEnabled = false;
+                var unshadowedFace = Compare($"Point shadow light axis {axis}, disabled");
+                point.LightShadowEnabled = true;
+                var shadowedFace = Compare($"Point shadow light axis {axis}, enabled");
+                int changed = ComparePixels(unshadowedFace, shadowedFace, 5).Outliers;
+                Console.WriteLine($"    Axis {axis} shadow changes {changed} pixels");
+            }
+            viewport.SceneObjects.Remove(point);
+            point.SetLocalPosition(new vec3(-1.5f, 1.5f, 1f));
+            var earlierShadowCubes = new List<LightSceneObject>();
+            for (int i = 0; i < 2; i++)
+            {
+                var earlierLight = new LightSceneObject
+                {
+                    LightRange = 7f,
+                    LightColor = new vec4(0f, 0f, 0f, 1f),
+                    LightShadowEnabled = true
+                };
+                earlierLight.SetLocalPosition(new vec3(20f + i * 10f, 20f, 20f));
+                earlierShadowCubes.Add(earlierLight);
+                viewport.SceneObjects.Add(earlierLight);
+            }
+            viewport.SceneObjects.Add(point);
+            point.LightShadowEnabled = false;
+            var noThirdCube = Compare("Point light behind two shadow cubes, unshadowed");
+            point.LightShadowEnabled = true;
+            var thirdCube = Compare("Point light using third shadow cube");
+            Require(ComparePixels(noThirdCube, thirdCube, 5).Outliers > 20,
+                "The point light assigned shadow-cube slot 2 shadows its receiver");
+            foreach (var earlierLight in earlierShadowCubes)
+                viewport.SceneObjects.Remove(earlierLight);
             panel.TransparentShadows = true;
             caster.MaterialSettings.Transparency = 0.45f;
             Compare("Tinted point shadow cube", 8, 0.025);
