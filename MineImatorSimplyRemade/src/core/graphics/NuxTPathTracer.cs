@@ -204,7 +204,8 @@ public readonly record struct NuxTLight(
     float Range,
     float SpotInnerCosine = -2f,
     float SpotOuterCosine = -2f,
-    bool CastShadows = true);
+    bool CastShadows = true,
+    bool RealisticFalloff = false);
 
 public readonly record struct NuxTDirectionalLight(Vector3 DirectionToLight, Vector3 Radiance, bool CastShadows = true);
 
@@ -842,8 +843,19 @@ public sealed class NuxTScene
                     distance - RayEpsilon, ref random))
                 continue;
 
-            float rangeFalloff = Math.Clamp(1f - distance / light.Range, 0f, 1f);
-            float attenuation = rangeFalloff * rangeFalloff / distanceSquared;
+            float distanceRatio = distance / light.Range;
+            float attenuation;
+            if (light.RealisticFalloff)
+            {
+                float distanceRatioSquared = distanceRatio * distanceRatio;
+                float window = Math.Clamp(1f - distanceRatioSquared * distanceRatioSquared, 0f, 1f);
+                attenuation = window * window / (distanceSquared + 1f);
+            }
+            else
+            {
+                float rangeFalloff = Math.Clamp(1f - distanceRatio, 0f, 1f);
+                attenuation = rangeFalloff * rangeFalloff;
+            }
             result += light.Color * (light.Energy * cosine * spot * attenuation / MathF.PI);
         }
         return result;

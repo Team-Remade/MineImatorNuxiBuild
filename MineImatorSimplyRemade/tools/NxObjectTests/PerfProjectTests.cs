@@ -247,7 +247,7 @@ internal static partial class Program
 
             var profiler = FrameProfiler.Shared;
             bool wasEnabled = profiler.Enabled;
-            profiler.StartCapture(1, "Perf project");
+            profiler.StartCapture(60, "Perf project");
             var times = new List<double>();
             keyframeTicks = 0;
             long allocated = GC.GetAllocatedBytesForCurrentThread();

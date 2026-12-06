@@ -1,5 +1,7 @@
 using System.Text;
 using MineImatorSimplyRemade.core.graphics;
+using MineImatorSimplyRemade.core.mdl;
+using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 using Veldrid;
 using Veldrid.SPIRV;
@@ -10,6 +12,26 @@ internal static partial class Program
     /// <summary>CPU only: every fixed native raster program has embedded SPIR-V and DXBC.</summary>
     private static void VeldridGlslAdapterCompile(Fixture fixture)
     {
+        var mesh = new Mesh(null!);
+        mesh.Vertices.AddRange([new(1, 2, 3), new(4, 5, 6), new(7, 8, 9)]);
+        mesh.Normals.AddRange([GlmSharp.vec3.UnitY, GlmSharp.vec3.UnitY, GlmSharp.vec3.UnitY]);
+        mesh.TexCoords.AddRange([new(0, 0), new(1, 0), new(0, 1)]);
+        var expectedVertices = VeldridSceneRenderer.BuildVertices(mesh);
+        var reusableVertices = new VeldridVertex[expectedVertices.Length + 2];
+        VeldridSceneRenderer.BuildVertices(mesh, reusableVertices.AsSpan(1, expectedVertices.Length));
+        Check(reusableVertices.AsSpan(1, expectedVertices.Length).SequenceEqual(expectedVertices),
+            "reusable vertex destination matches the regular mesh conversion");
+
+        var bentMesh = new Mesh(null!);
+        bentMesh.Vertices.AddRange([new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)]);
+        bentMesh.GpuBend = new GpuBendState { Angle = new GlmSharp.vec3(10, 0, 0) };
+        Check(VeldridSceneRenderer.CanCacheGeometry(bentMesh),
+            "unchanging GPU-bent geometry is eligible for native geometry caching");
+        var bendKey = VeldridSceneRenderer.GetBendGeometryKey(bentMesh);
+        bentMesh.GpuBend.Angle = new GlmSharp.vec3(20, 0, 0);
+        Check(bendKey != VeldridSceneRenderer.GetBendGeometryKey(bentMesh),
+            "changing bend parameters invalidates cached geometry");
+
         foreach (var (name, vertex, fragment) in VeldridRasterBinaries.Sources())
         {
             var vulkan = VeldridRasterBinaries.Load(GraphicsBackend.Vulkan, vertex, fragment);

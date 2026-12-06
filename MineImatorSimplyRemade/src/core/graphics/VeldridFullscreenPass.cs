@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using GlmSharp;
+using MineImatorSimplyRemade.core.diagnostics;
 using Veldrid;
 using Sampler = Veldrid.Sampler;
 using Shader = Veldrid.Shader;
@@ -22,6 +23,12 @@ namespace MineImatorSimplyRemade.core.graphics;
 /// </summary>
 public sealed class VeldridFullscreenPass : IDisposable
 {
+    private sealed class ResourceSetSlot(BindableResource[] resources, ResourceSet set)
+    {
+        public BindableResource[] Resources { get; } = resources;
+        public ResourceSet? Set { get; set; } = set;
+    }
+
     public enum BlendMode
     {
         /// <summary>The pass output replaces the target.</summary>
@@ -59,11 +66,13 @@ public sealed class VeldridFullscreenPass : IDisposable
     private readonly Dictionary<string, DeviceBuffer?> _uniformBlockBuffers = new(StringComparer.Ordinal);
     private readonly TextureView?[] _textures;
     private readonly Sampler?[] _samplers;
+    private readonly BindableResource[] _resourceScratch;
     private readonly Dictionary<(OutputDescription Output, BlendMode Blend, bool DepthTest, bool DepthWrite,
         FaceCullMode Cull, PolygonFillMode Fill, bool WriteAuxiliaryAttachments, ColorWriteMask Mask, PrimitiveTopology Topology), Pipeline> _pipelines = new();
     private readonly List<DeviceBuffer> _uniformBuffers = new();
-    private readonly List<ResourceSet> _frameSets = new();
+    private readonly List<ResourceSetSlot> _resourceSetSlots = new();
     private int _uniformBuffersUsed;
+    private int _resourceSetsUsed;
     private bool _disposed;
 
     public string Name { get; }
@@ -113,6 +122,11 @@ public sealed class VeldridFullscreenPass : IDisposable
             if (!_uniformBlockBuffers.ContainsKey(block.Name)) _uniformBlockBuffers.Add(block.Name, null);
         _textures = new TextureView?[_program.Samplers.Sum(sampler => sampler.ArrayLength)];
         _samplers = new Sampler?[_program.Samplers.Count];
+        _resourceScratch = new BindableResource[
+            (_program.HasUniforms ? 1 : 0) +
+            _program.UniformBlocks.Count +
+            _textures.Length +
+            _samplers.Length];
         for (int i = 0; i < _program.Samplers.Count; i++) _samplerMembers[_program.Samplers[i].Name] = _program.Samplers[i];
     }
 
@@ -167,14 +181,39 @@ public sealed class VeldridFullscreenPass : IDisposable
         }
     }
 
-    private VeldridGlslAdapter.UniformMember Require(string name, params string[] types)
+    private VeldridGlslAdapter.UniformMember Require(string name)
     {
         if (!_uniforms.TryGetValue(name, out var member))
             throw new ArgumentException($"Shader '{Name}' declares no uniform '{name}'.", nameof(name));
-        if (types.Length > 0 && Array.IndexOf(types, member.GlslType) < 0)
-            throw new ArgumentException(
-                $"Uniform '{name}' of shader '{Name}' is {member.GlslType}, not one of {string.Join("/", types)}.", nameof(name));
         return member;
+    }
+
+    private VeldridGlslAdapter.UniformMember Require(string name, string type)
+    {
+        var member = Require(name);
+        if (member.GlslType != type)
+            throw new ArgumentException($"Uniform '{name}' of shader '{Name}' is {member.GlslType}, not {type}.", nameof(name));
+        return member;
+    }
+
+    private VeldridGlslAdapter.UniformMember Require(string name, string type1, string type2, string type3)
+    {
+        var member = Require(name);
+        if (member.GlslType != type1 && member.GlslType != type2 && member.GlslType != type3)
+            throw new ArgumentException($"Uniform '{name}' of shader '{Name}' is {member.GlslType}, not one of {type1}/{type2}/{type3}.", nameof(name));
+        return member;
+    }
+
+    private VeldridGlslAdapter.UniformMember RequireAny(string name, ReadOnlySpan<string> types)
+    {
+        var member = Require(name);
+        if (types.Length == 0) return member;
+        for (int i = 0; i < types.Length; i++)
+            if (member.GlslType == types[i]) return member;
+        if (types.Length == 1)
+            throw new ArgumentException($"Uniform '{name}' of shader '{Name}' is {member.GlslType}, not {types[0]}.", nameof(name));
+        throw new ArgumentException(
+            $"Uniform '{name}' of shader '{Name}' is {member.GlslType}, not one of {string.Join("/", types.ToArray())}.", nameof(name));
     }
 
     private void WriteFloat(VeldridGlslAdapter.UniformMember member, int element, int component, float value)
@@ -201,7 +240,17 @@ public sealed class VeldridFullscreenPass : IDisposable
     public void Set(string name, vec2 value) => SetFloats(name, [value.x, value.y], "vec2");
     public void Set(string name, vec3 value) => SetFloats(name, [value.x, value.y, value.z], "vec3");
     public void Set(string name, vec4 value) => SetFloats(name, [value.x, value.y, value.z, value.w], "vec4");
-    public void Set(string name, mat4 value) => SetFloats(name, value.ToArray(), "mat4");
+    public void Set(string name, mat4 value)
+    {
+        Span<float> values = stackalloc float[16]
+        {
+            value.m00, value.m01, value.m02, value.m03,
+            value.m10, value.m11, value.m12, value.m13,
+            value.m20, value.m21, value.m22, value.m23,
+            value.m30, value.m31, value.m32, value.m33
+        };
+        SetFloats(name, values, "mat4");
+    }
 
     public void Set(string name, ivec2 value)
     {
@@ -214,16 +263,21 @@ public sealed class VeldridFullscreenPass : IDisposable
     /// Writes a float, vecN or matrix uniform from flat components. Arrays take every element in order;
     /// each element's components are contiguous in <paramref name="values"/>.
     /// </summary>
+    public void SetFloats(string name, ReadOnlySpan<float> values, string expectedType)
+        => SetFloatsCore(Require(name, expectedType), values);
+
     public void SetFloats(string name, ReadOnlySpan<float> values, params string[] expectedTypes)
+        => SetFloatsCore(RequireAny(name, expectedTypes), values);
+
+    private void SetFloatsCore(VeldridGlslAdapter.UniformMember member, ReadOnlySpan<float> values)
     {
-        var member = Require(name, expectedTypes);
         if (member.IsInteger || member.IsUnsigned || member.IsBool)
-            throw new ArgumentException($"Uniform '{name}' of shader '{Name}' holds integers.", nameof(name));
+            throw new ArgumentException($"Uniform '{member.Name}' of shader '{Name}' holds integers.", nameof(values));
         int components = member.Components;
         int elements = Math.Max(1, member.ArrayLength);
         if (values.Length != components * elements)
             throw new ArgumentException(
-                $"Uniform '{name}' of shader '{Name}' needs {components * elements} floats, got {values.Length}.", nameof(values));
+                $"Uniform '{member.Name}' of shader '{Name}' needs {components * elements} floats, got {values.Length}.", nameof(values));
         for (int element = 0; element < elements; element++)
             for (int component = 0; component < components; component++)
                 WriteMatrixAwareFloat(member, element, component, values[element * components + component]);
@@ -299,18 +353,21 @@ public sealed class VeldridFullscreenPass : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         if ((_vertexLayout != null) != (vertexBuffer != null))
             throw new InvalidOperationException($"Shader '{Name}' {(_vertexLayout != null ? "needs" : "takes no")} a vertex buffer.");
-        var resources = new List<BindableResource>(1 + _program.UniformBlocks.Count + _textures.Length + _samplers.Length);
+        int resourceCount = 0;
         if (_program.HasUniforms)
         {
-            var buffer = RentUniformBuffer();
-            _device.UpdateBuffer(buffer, 0, _uniformData);
-            resources.Add(buffer);
+            using (FrameProfiler.Shared.Measure(ProfileStage.VeldridUniformUpload))
+            {
+                var buffer = RentUniformBuffer();
+                commands.UpdateBuffer(buffer, 0, _uniformData);
+                _resourceScratch[resourceCount++] = buffer;
+            }
         }
         foreach (var block in _program.UniformBlocks)
         {
             if (_uniformBlockBuffers[block.Name] == null)
                 throw new InvalidOperationException($"Shader '{Name}' uniform block '{block.Name}' has no buffer bound.");
-            resources.Add(_uniformBlockBuffers[block.Name]!);
+            _resourceScratch[resourceCount++] = _uniformBlockBuffers[block.Name]!;
         }
         foreach (var sampler in _program.Samplers)
         {
@@ -319,23 +376,29 @@ public sealed class VeldridFullscreenPass : IDisposable
                 var texture = _textures[sampler.TextureSlot + element];
                 if (texture == null)
                     throw new InvalidOperationException($"Shader '{Name}' sampler '{sampler.Name}' element {element} has no texture bound.");
-                resources.Add(texture);
+                _resourceScratch[resourceCount++] = texture;
             }
             var boundSampler = _samplers[sampler.SamplerSlot];
             if (boundSampler == null)
                 throw new InvalidOperationException($"Shader '{Name}' sampler '{sampler.Name}' has no sampler bound.");
-            resources.Add(boundSampler);
+            _resourceScratch[resourceCount++] = boundSampler;
         }
-        var set = _device.ResourceFactory.CreateResourceSet(new ResourceSetDescription(_layout, resources.ToArray()));
-        _frameSets.Add(set);
-        commands.SetFramebuffer(target);
-        var viewport = region ?? new Viewport(0, 0, target.Width, target.Height, 0, 1);
-        commands.SetViewport(0, viewport);
-        commands.SetScissorRect(0, (uint)viewport.X, (uint)viewport.Y, (uint)viewport.Width, (uint)viewport.Height);
-        commands.SetPipeline(GetPipeline(target.OutputDescription, blend, depthTest, depthWrite, cull, fill,
-            writeAuxiliaryAttachments, colorMask, topology));
-        if (vertexBuffer != null) commands.SetVertexBuffer(0, vertexBuffer);
-        commands.SetGraphicsResourceSet(0, set);
+        if (resourceCount != _resourceScratch.Length)
+            throw new InvalidOperationException($"Shader '{Name}' resource layout expected {_resourceScratch.Length} bindings, got {resourceCount}.");
+        ResourceSet set;
+        using (FrameProfiler.Shared.Measure(ProfileStage.VeldridResourceSet))
+            set = GetResourceSet(resourceCount);
+        using (FrameProfiler.Shared.Measure(ProfileStage.VeldridStateBind))
+        {
+            commands.SetFramebuffer(target);
+            var viewport = region ?? new Viewport(0, 0, target.Width, target.Height, 0, 1);
+            commands.SetViewport(0, viewport);
+            commands.SetScissorRect(0, (uint)viewport.X, (uint)viewport.Y, (uint)viewport.Width, (uint)viewport.Height);
+            commands.SetPipeline(GetPipeline(target.OutputDescription, blend, depthTest, depthWrite, cull, fill,
+                writeAuxiliaryAttachments, colorMask, topology));
+            if (vertexBuffer != null) commands.SetVertexBuffer(0, vertexBuffer);
+            commands.SetGraphicsResourceSet(0, set);
+        }
         if (issueDraw) commands.Draw(vertexCount, 1, vertexStart, 0);
     }
 
@@ -345,6 +408,35 @@ public sealed class VeldridFullscreenPass : IDisposable
             _uniformBuffers.Add(_device.ResourceFactory.CreateBuffer(
                 new BufferDescription((uint)_uniformData.Length, BufferUsage.UniformBuffer)));
         return _uniformBuffers[_uniformBuffersUsed++];
+    }
+
+    private ResourceSet GetResourceSet(int resourceCount)
+    {
+        int slotIndex = _resourceSetsUsed;
+        ResourceSetSlot slot;
+        if (slotIndex == _resourceSetSlots.Count)
+        {
+            var resources = new BindableResource[resourceCount];
+            Array.Copy(_resourceScratch, resources, resourceCount);
+            var set = _device.ResourceFactory.CreateResourceSet(new ResourceSetDescription(_layout, resources));
+            slot = new ResourceSetSlot(resources, set);
+            _resourceSetSlots.Add(slot);
+        }
+        else
+        {
+            slot = _resourceSetSlots[slotIndex];
+            bool matches = slot.Resources.Length == resourceCount;
+            for (int i = 0; matches && i < resourceCount; i++)
+                matches = ReferenceEquals(slot.Resources[i], _resourceScratch[i]);
+            if (!matches || slot.Set == null)
+            {
+                slot.Set?.Dispose();
+                Array.Copy(_resourceScratch, slot.Resources, resourceCount);
+                slot.Set = _device.ResourceFactory.CreateResourceSet(new ResourceSetDescription(_layout, slot.Resources));
+            }
+        }
+        _resourceSetsUsed++;
+        return slot.Set!;
     }
 
     private Pipeline GetPipeline(OutputDescription output, BlendMode blend, bool depthTest, bool depthWrite,
@@ -401,12 +493,16 @@ public sealed class VeldridFullscreenPass : IDisposable
         return pipeline;
     }
 
-    /// <summary>Releases per-draw resource sets. Only call after the GPU finished the recorded commands.</summary>
+    /// <summary>Releases unused resource-set slots after the GPU finished the recorded commands.</summary>
     public void ReleaseFrame()
     {
-        foreach (var set in _frameSets) set.Dispose();
-        _frameSets.Clear();
+        for (int i = _resourceSetSlots.Count - 1; i >= _resourceSetsUsed; i--)
+        {
+            _resourceSetSlots[i].Set?.Dispose();
+            _resourceSetSlots.RemoveAt(i);
+        }
         _uniformBuffersUsed = 0;
+        _resourceSetsUsed = 0;
         Array.Clear(_textures);
         Array.Clear(_samplers);
     }
@@ -416,6 +512,8 @@ public sealed class VeldridFullscreenPass : IDisposable
         if (_disposed) return;
         _disposed = true;
         ReleaseFrame();
+        foreach (var slot in _resourceSetSlots) slot.Set?.Dispose();
+        _resourceSetSlots.Clear();
         foreach (var pipeline in _pipelines.Values) pipeline.Dispose();
         _pipelines.Clear();
         foreach (var buffer in _uniformBuffers) buffer.Dispose();

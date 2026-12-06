@@ -18,7 +18,10 @@ public enum ProfileStage
     AmbientOcclusion, IndirectLighting, Glow, DepthOfField, FilmGrain, Picking,
     ShadowSignature, ShadowBounds, BoneMatrices, FrameWork, SceneFingerprint,
     SnapshotMetadata, LightSelection, ClothUpdate, ClothCacheValidation, ClothTimelineSampling,
-    ClothColliderCollection, ClothSimulation, ClothSelfContacts, Count
+    ClothColliderCollection, ClothSimulation, ClothSelfContacts, VeldridMaterialBinding,
+    VeldridTextureBinding, VeldridGeometryUniforms, VeldridMaterialUniforms,
+    VeldridSurfaceUniforms, VeldridSceneFrameBinding, VeldridUniformUpload,
+    VeldridResourceSet, VeldridStateBind, VeldridMeshDraw, VeldridFenceWait, Count
 }
 
 public enum ProfileCounter

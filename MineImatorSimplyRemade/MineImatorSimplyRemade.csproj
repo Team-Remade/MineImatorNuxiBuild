@@ -8,10 +8,10 @@
         <UseBundledJoltNative Condition="'$(RuntimeIdentifier)' == 'win-x64' Or ('$(RuntimeIdentifier)' == '' And '$(OS)' == 'Windows_NT')">true</UseBundledJoltNative>
         <ImplicitUsings>enable</ImplicitUsings>
         <Nullable>enable</Nullable>
-        <Version>0.5.2</Version>
-        <AssemblyVersion>0.5.2.0</AssemblyVersion>
-        <FileVersion>0.5.2.0</FileVersion>
-        <InformationalVersion>v0.5.2</InformationalVersion>
+        <Version>0.5.3</Version>
+        <AssemblyVersion>0.5.3.0</AssemblyVersion>
+        <FileVersion>0.5.3.0</FileVersion>
+        <InformationalVersion>v0.5.3</InformationalVersion>
         <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
         <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
         <DefaultItemExcludes>$(DefaultItemExcludes);tools/**</DefaultItemExcludes>

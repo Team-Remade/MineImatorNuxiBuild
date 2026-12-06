@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using GlmSharp;
@@ -60,7 +61,19 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     private readonly Dictionary<(bool Wire, bool Overlay, bool NoDepthWrite, FaceCullMode Cull, bool AlphaClip, MaterialBlendMode BlendMode, bool Translucent), Pipeline> _pipelines = new();
     private readonly Dictionary<uint, (VeldridTexture Texture, bool Linear)> _textures = new();
     private readonly Dictionary<string, (uint GlTexture, int Revision, VeldridTexture Texture)> _persistentTextures = new();
+    internal readonly record struct BendGeometryKey(
+        vec3 Angle, vec3 Pivot, vec3 ShapePosition, mat4 InverseShapeTransform,
+        int SegmentAxis, int ScaleCorrectionAxis, float AxisStart, float BendStart, float BendEnd, float BendSize,
+        bool InvertWeight, bool Sharp, bool Plane, bool ExtrudedPlane)
+    {
+        internal static BendGeometryKey From(GpuBendState bend) => new(
+            bend.Angle, bend.Pivot, bend.ShapePosition, bend.InverseShapeTransform, bend.SegmentAxis,
+            bend.ScaleCorrectionAxis, bend.AxisStart, bend.BendStart, bend.BendEnd, bend.BendSize,
+            bend.InvertWeight, bend.Sharp, bend.Plane, bend.ExtrudedPlane);
+    }
+
     private readonly Dictionary<Mesh, (int Version, VeldridMesh Mesh)> _staticGeometry = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<Mesh, BendGeometryKey?> _staticGeometryBendKeys = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<Mesh>[] _geometryByView = [new(ReferenceEqualityComparer.Instance),
         new(ReferenceEqualityComparer.Instance), new(ReferenceEqualityComparer.Instance), new(ReferenceEqualityComparer.Instance)];
     private HashSet<Mesh> _seenStaticGeometry => _geometryByView[(int)_view];
@@ -184,11 +197,13 @@ public sealed partial class VeldridSceneRenderer : IDisposable
             _animationTime += Mesh.DeltaTime * Mesh.AnimatedTextureSpeedScale;
         _commands.Begin();
         _recording = true;
+        _nativeScenePass?.ClearUniforms();
         _hasDirectionalShadow = _hasFillShadow = false;
         _pointShadowCount = 0;
         recordShadowMaps?.Invoke();
         ReleaseInactiveShadowMaps();
         UpdateNativeSceneData(fillLights);
+        if (_nativeScenePass is { } scenePass) BindSceneFrameState(scenePass);
         _commands.SetFramebuffer(_target!.Framebuffer);
         _commands.SetFullViewports();
         _commands.SetFullScissorRects();
@@ -216,17 +231,24 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         if (cacheGeometry)
         {
             _seenStaticGeometry.Add(mesh);
-            if (!_staticGeometry.TryGetValue(mesh, out var cached) || cached.Version != mesh.GeometryVersion)
+            var bendKey = GetBendGeometryKey(mesh);
+            bool bendKeyChanged = bendKey is null
+                ? _staticGeometryBendKeys.ContainsKey(mesh)
+                : !_staticGeometryBendKeys.TryGetValue(mesh, out var cachedBendKey) || cachedBendKey != bendKey;
+            if (!_staticGeometry.TryGetValue(mesh, out var cached) || cached.Version != mesh.GeometryVersion ||
+                bendKeyChanged)
             {
                 cached.Mesh?.Dispose();
                 gpuMesh = CreateGpuMesh(mesh, BuildVertices(mesh));
                 _staticGeometry[mesh] = (mesh.GeometryVersion, gpuMesh);
+                if (bendKey is { } activeBendKey) _staticGeometryBendKeys[mesh] = activeBendKey;
+                else _staticGeometryBendKeys.Remove(mesh);
             }
             else gpuMesh = cached.Mesh;
         }
         else
         {
-            gpuMesh = CreateGpuMesh(mesh, BuildVertices(mesh));
+            gpuMesh = CreateDynamicGpuMesh(mesh);
             _frameResources.Add(gpuMesh);
         }
         bool hasUvs = mesh.TexCoords.Count == mesh.Vertices.Count;
@@ -366,11 +388,31 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _hasDraws = true;
     }
 
-    private bool CanCacheGeometry(Mesh mesh) =>
+    internal static bool CanCacheGeometry(Mesh mesh) =>
         mesh.Vertices.Count >= 3 && !mesh.HasClothGeometry && !mesh.IsSkinned && !mesh.WindActive &&
-        mesh.ShapeKeys.All(key => key.Weight == 0) && mesh.GpuBend is not { Angle.LengthSqr: > 0 };
+        mesh.ShapeKeys.All(key => key.Weight == 0);
 
-    private VeldridMesh CreateGpuMesh(Mesh mesh, VeldridVertex[] vertices)
+    internal static BendGeometryKey? GetBendGeometryKey(Mesh mesh) =>
+        mesh.GpuBend is { Angle.LengthSqr: > 0 } bend ? BendGeometryKey.From(bend) : null;
+
+    private VeldridMesh CreateDynamicGpuMesh(Mesh mesh)
+    {
+        int vertexCount = mesh.Vertices.Count;
+        if (vertexCount == 0) return CreateGpuMesh(mesh, ReadOnlySpan<VeldridVertex>.Empty);
+        VeldridVertex[] vertices = ArrayPool<VeldridVertex>.Shared.Rent(vertexCount);
+        try
+        {
+            var usedVertices = vertices.AsSpan(0, vertexCount);
+            BuildVertices(mesh, usedVertices);
+            return CreateGpuMesh(mesh, usedVertices);
+        }
+        finally
+        {
+            ArrayPool<VeldridVertex>.Shared.Return(vertices);
+        }
+    }
+
+    private VeldridMesh CreateGpuMesh(Mesh mesh, ReadOnlySpan<VeldridVertex> vertices)
     {
         var gpuMesh = new VeldridMesh();
         gpuMesh.UploadVertices(_device, vertices);
@@ -386,13 +428,26 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     internal static VeldridVertex[] BuildVertices(Mesh mesh)
         => BuildVerticesCore(mesh, false);
 
+    internal static void BuildVertices(Mesh mesh, Span<VeldridVertex> destination)
+        => BuildVerticesCore(mesh, false, destination);
+
     internal static VeldridVertex[] BuildClothRestVertices(Mesh mesh)
         => BuildVerticesCore(mesh, true);
 
     private static VeldridVertex[] BuildVerticesCore(Mesh mesh, bool sourceGeometry)
     {
         var vertices = new VeldridVertex[mesh.Vertices.Count];
-        bool morph = mesh.ShapeKeys.Any(key => key.Weight != 0 && key.Deltas.Length >= vertices.Length * 3);
+        BuildVerticesCore(mesh, sourceGeometry, vertices);
+        return vertices;
+    }
+
+    private static void BuildVerticesCore(Mesh mesh, bool sourceGeometry, Span<VeldridVertex> vertices)
+    {
+        if (vertices.Length < mesh.Vertices.Count)
+            throw new ArgumentException("Destination is smaller than the mesh vertex count.", nameof(vertices));
+        vertices = vertices[..mesh.Vertices.Count];
+        int vertexCount = vertices.Length;
+        bool morph = mesh.ShapeKeys.Any(key => key.Weight != 0 && key.Deltas.Length >= vertexCount * 3);
         for (int i = 0; i < vertices.Length; i++)
         {
             vec3 position = sourceGeometry ? mesh.Vertices[i] : mesh.RenderVertices[i];
@@ -480,7 +535,6 @@ public sealed partial class VeldridSceneRenderer : IDisposable
                 if (total > 0) { vertex.Position = position.xyz / total; vertex.Normal = normal.xyz; }
             }
         }
-        return vertices;
     }
 
     /// <summary>A 1x1 opaque white texture.</summary>
@@ -662,7 +716,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     private void CompleteSubmission()
     {
         if (!_submitted) return;
-        _device.WaitForFence(_frameFence);
+        using (FrameProfiler.Shared.Measure(ProfileStage.VeldridFenceWait))
+            _device.WaitForFence(_frameFence);
         _device.ResetFence(_frameFence);
         _submitted = false;
         _submittedProcessor?.ReleaseFrame();
@@ -765,6 +820,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         {
             _staticGeometry[mesh].Mesh.Dispose();
             _staticGeometry.Remove(mesh);
+            _staticGeometryBendKeys.Remove(mesh);
         }
     }
 
@@ -794,6 +850,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         ReleaseFrame();
         foreach (var cached in _staticGeometry.Values) cached.Mesh.Dispose();
         _staticGeometry.Clear();
+        _staticGeometryBendKeys.Clear();
         foreach (var pipeline in _pipelines.Values) pipeline.Dispose();
         foreach (var persistent in _persistentTextures.Values) persistent.Texture.Dispose();
         _persistentTextures.Clear();

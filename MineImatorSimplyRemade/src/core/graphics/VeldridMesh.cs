@@ -57,6 +57,9 @@ public class VeldridMesh : IDisposable
     public bool IsSkinned => SkinningBuffer != null;
 
     public void UploadVertices(GraphicsDevice gd, VeldridVertex[] vertices)
+        => UploadVertices(gd, vertices.AsSpan());
+
+    public void UploadVertices(GraphicsDevice gd, ReadOnlySpan<VeldridVertex> vertices)
     {
         VertexBuffer?.Dispose();
         VertexCount = (uint)vertices.Length;

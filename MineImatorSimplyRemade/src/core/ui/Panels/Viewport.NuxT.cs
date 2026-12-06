@@ -678,6 +678,7 @@ public partial class Viewport
                     job.LightingHash.Add(light.Type); job.LightingHash.Add(light.LightColor); job.LightingHash.Add(light.LightEnergy);
                     job.LightingHash.Add(light.LightIndirectEnergy); job.LightingHash.Add(light.LightRange); job.LightingHash.Add(light.LightShadowEnabled);
                     job.LightingHash.Add(light.LightSpotAngle); job.LightingHash.Add(light.LightSpotBlend);
+                    job.LightingHash.Add(light.LightRealisticFalloff);
                     Vector3 lightPosition = ToNumerics((source * new vec4(vec3.Zero, 1f)).xyz);
                     Vector3 lightDirection = TransformDirection(source, vec3.UnitZ);
                     float outerCosine = light.Type == LightType.Spot
@@ -687,7 +688,8 @@ public partial class Viewport
                         ? MathF.Cos(Math.Clamp(light.LightSpotAngle - light.LightSpotBlend, 0f, 180f) * MathF.PI / 360f)
                         : -2f;
                     job.Lights.Add(new NuxTLight(lightPosition, lightDirection, ToNumerics(light.LightColor.xyz),
-                        light.LightEnergy, light.LightRange, innerCosine, outerCosine, light.LightShadowEnabled));
+                        light.LightEnergy, light.LightRange, innerCosine, outerCosine, light.LightShadowEnabled,
+                        light.LightRealisticFalloff));
                 }
 
                 foreach (Mesh mesh in obj.Visuals)

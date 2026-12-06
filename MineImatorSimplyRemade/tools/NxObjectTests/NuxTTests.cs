@@ -227,6 +227,25 @@ internal static partial class Program
         var litScene = new NuxTScene([receiver], Vector3.Zero, [pointLight]);
         Vector3 directLight = litScene.TraceRay(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, 0);
         NuxTAssert(directLight.X > 0.1f, "Point lights must contribute direct diffuse illumination.");
+        var rangeLight = new NuxTLight(new Vector3(0f, 0f, 2f), Vector3.UnitZ, Vector3.One, 1f, 5f,
+            CastShadows: false);
+        float defaultRangeAttenuation = (1f - 2f / 5f) * (1f - 2f / 5f) / MathF.PI;
+        var defaultRangeScene = new NuxTScene([receiver], Vector3.Zero, [rangeLight]);
+        Vector3 defaultRangeLight = defaultRangeScene.TraceRay(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, 0);
+        float ratioSquared = (2f / 5f) * (2f / 5f);
+        float realisticWindow = 1f - ratioSquared * ratioSquared;
+        float realisticRangeAttenuation = realisticWindow * realisticWindow / 5f / MathF.PI;
+        var realisticRangeScene = new NuxTScene([receiver], Vector3.Zero,
+            [rangeLight with { RealisticFalloff = true }]);
+        Vector3 realisticRangeLight = realisticRangeScene.TraceRay(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, 0);
+        var outOfRangeScene = new NuxTScene([receiver], Vector3.Zero,
+            [rangeLight with { Position = new Vector3(0f, 0f, 6f) }]);
+        Vector3 outOfRangeLight = outOfRangeScene.TraceRay(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, 0);
+        NuxTAssert(MathF.Abs(defaultRangeLight.X - defaultRangeAttenuation) < 1e-5f &&
+                   MathF.Abs(realisticRangeLight.X - realisticRangeAttenuation) < 1e-5f &&
+                   Vector3.Distance(defaultRangeLight, realisticRangeLight) > 0.01f &&
+                   outOfRangeLight.LengthSquared() == 0f,
+            "Point-light range must use the selected falloff and stop illumination beyond its cutoff.");
         var directionalScene = new NuxTScene([receiver], Vector3.Zero, directionalLights:
             [new NuxTDirectionalLight(Vector3.UnitZ, new Vector3(2f), false)]);
         Vector3 directionalLight = directionalScene.TraceRay(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, 0);
@@ -915,6 +934,17 @@ internal static partial class Program
             for (int i = 0; i < actual.Length; i++)
                 NuxTAssert(Math.Abs(actual[i] - expected[i]) <= 1,
                     $"Relit point-light GPU pixels must match the CPU reference (byte {i}: {actual[i]} vs {expected[i]}).");
+
+            var realisticPointLightScene = new NuxTScene([litTriangle], Vector3.Zero,
+                [new NuxTLight(new Vector3(0f, 0f, 2f), Vector3.UnitZ, Vector3.One, 1f, 5f,
+                    CastShadows: false, RealisticFalloff: true)]);
+            NuxTAssert(renderer.Render(realisticPointLightScene, camera, width, height, settings),
+                "GPU tracing must dispatch a realistic-falloff point light.");
+            actual = ReadGpuOutput(renderer.OutputTexture, width, height);
+            expected = realisticPointLightScene.RenderSample(camera, width, height, 0, settings.Seed, settings);
+            for (int i = 0; i < actual.Length; i++)
+                NuxTAssert(Math.Abs(actual[i] - expected[i]) <= 1,
+                    $"Realistic-falloff GPU pixels must match the CPU reference (byte {i}: {actual[i]} vs {expected[i]}).");
 
             NuxTTriangle[] sharedGeometry =
             [

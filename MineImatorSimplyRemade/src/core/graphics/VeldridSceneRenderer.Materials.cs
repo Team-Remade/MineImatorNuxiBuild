@@ -296,6 +296,7 @@ public sealed partial class VeldridSceneRenderer
     /// <summary>Everything the OpenGL mesh sets for a graph draw, with optics and fog inputs at their unavailable defaults.</summary>
     private void BindMaterialPass(VeldridFullscreenPass pass, Mesh mesh, mat4 model, bool forceUnshaded, ShaderGraphProgram? graph)
     {
+        pass.ClearUniforms();
         BindSceneMaterial(pass, mesh, model, forceUnshaded);
         if (mesh.UsesDefaultWaterMaterial)
             pass.Set("uRtxWaterOptics", Mesh.WaterSurface.RtxOptics);

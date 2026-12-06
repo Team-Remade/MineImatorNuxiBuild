@@ -859,7 +859,14 @@ vec3 SampleVolumeLight(vec3 position, vec3 rayDirection, float anisotropy)
             }
         }
         float rangeFalloff = clamp(1.0 - lightDistance / range, 0.0, 1.0);
-        irradiance = colorEnergy.rgb * (colorEnergy.w * spot * rangeFalloff * rangeFalloff / distanceSquared);
+        float attenuation = rangeFalloff * rangeFalloff;
+        if (lightDirection.w > 0.5)
+        {
+            float distanceRatioSquared = (lightDistance / range) * (lightDistance / range);
+            float window = clamp(1.0 - distanceRatioSquared * distanceRatioSquared, 0.0, 1.0);
+            attenuation = window * window / (distanceSquared + 1.0);
+        }
+        irradiance = colorEnergy.rgb * (colorEnergy.w * spot * attenuation);
         maximumDistance = lightDistance - RayEpsilon;
         castsShadows = rangeSpot.w > 0.5;
     }
@@ -989,8 +996,19 @@ vec3 EvaluateDirectLighting(vec3 position, vec3 normal)
             if (max(shadow.r, max(shadow.g, shadow.b)) <= 0.0)
                 continue;
         }
-        float rangeFalloff = clamp(1.0 - distance / range, 0.0, 1.0);
-        float attenuation = rangeFalloff * rangeFalloff / distanceSquared;
+        float distanceRatio = distance / range;
+        float attenuation;
+        if (light.Direction.w > 0.5)
+        {
+            float distanceRatioSquared = distanceRatio * distanceRatio;
+            float window = clamp(1.0 - distanceRatioSquared * distanceRatioSquared, 0.0, 1.0);
+            attenuation = window * window / (distanceSquared + 1.0);
+        }
+        else
+        {
+            float rangeFalloff = clamp(1.0 - distanceRatio, 0.0, 1.0);
+            attenuation = rangeFalloff * rangeFalloff;
+        }
         result += light.ColorEnergy.rgb * (light.ColorEnergy.w * cosine * spot * attenuation / Pi) * shadow;
     }
     return result;

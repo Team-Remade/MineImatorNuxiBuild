@@ -534,6 +534,12 @@ internal static partial class Program
             var transformedShadow = Compare("Transformed bent caster shadow alignment");
             Require(ComparePixels(transformedNoShadow, transformedShadow, 8).Outliers > 20,
                 "The transformed sharp bend casts a shadow");
+            panel.ShadowsEnabled = false;
+            transformedBend.Angle = new vec3(-35, 40, -20);
+            var changedBend = Compare("Changing bend state without a geometry upload");
+            Require(ComparePixels(transformedNoShadow, changedBend, 8).Outliers > 20,
+                "Changing bend state invalidates cached native geometry without a mesh upload");
+            panel.ShadowsEnabled = true;
             block.Unlit = false;
             block.GpuBend = null;
             block.BendSourceSegmentPositions.Clear();

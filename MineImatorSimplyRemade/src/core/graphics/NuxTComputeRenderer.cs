@@ -751,7 +751,7 @@ public sealed class NuxTComputeRenderer : IDisposable
     private static Vector4 GetPointLightValue(NuxTLight light, int field) => field switch
     {
         0 => new Vector4(light.Position, 0f),
-        1 => new Vector4(light.Direction, 0f),
+        1 => new Vector4(light.Direction, light.RealisticFalloff ? 1f : 0f),
         2 => new Vector4(light.Color, light.Energy),
         _ => new Vector4(light.Range, light.SpotInnerCosine, light.SpotOuterCosine, light.CastShadows ? 1f : 0f)
     };
