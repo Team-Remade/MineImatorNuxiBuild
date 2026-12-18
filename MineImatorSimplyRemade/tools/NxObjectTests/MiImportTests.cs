@@ -427,11 +427,15 @@ internal static partial class Program
                "CAM_SHAKE":true,"CAM_SHAKE_MODE":1,"CAM_SHAKE_STRENGTH_X":16,
                "CAM_SHAKE_STRENGTH_Y":48,"CAM_SHAKE_STRENGTH_Z":32,
                "CAM_SHAKE_SPEED_X":2,"CAM_SHAKE_SPEED_Y":4,"CAM_SHAKE_SPEED_Z":3,
-               "CAM_BRIGHTNESS":0.1,"CAM_COLOR_BURN":"#800000","CAM_VHS":true},
+               "CAM_BRIGHTNESS":0.1,"CAM_COLOR_BURN":"#800000","CAM_VHS":true,
+               "CAM_FX_VHS_DISTORTION":0.25,"CAM_FX_VHS_NOISE":0.75,
+               "CAM_FX_VHS_SCANLINES":0.2,"CAM_FX_VHS_CHROMA_SHIFT":0.5},
              "keyframes":{"0":{},"10":{"CAM_SHAKE_MODE":0,"CAM_SHAKE_STRENGTH_X":90,
                  "CAM_SHAKE_STRENGTH_Z":180,"CAM_BLACK_LINES_SIZE":0.9,
                  "CAM_BLACK_LINES_ROTATION":60,"CAM_BLACK_LINES_OFFSET_Y":10,
-                 "CAM_COLOR_BURN":"#0080FF"},"20":{}}}]}
+                 "CAM_COLOR_BURN":"#0080FF","CAM_VHS":false,
+                 "CAM_FX_VHS_DISTORTION":0.75,"CAM_FX_VHS_NOISE":0.25,
+                 "CAM_FX_VHS_SCANLINES":0.5,"CAM_FX_VHS_CHROMA_SHIFT":0.9},"20":{}}}]}
             """);
         var warnings = new List<string>();
         var root = new MineImatorLoader().CreateSceneFromMiObject(source, warning: warnings.Add);
@@ -462,6 +466,29 @@ internal static partial class Program
         Near(64f / 255, correction.BurnColorR, "Burn color interpolates red");
         Near(64f / 255, correction.BurnColorG, "Burn color interpolates green");
         Near(0.5f, correction.BurnColorB, "Burn color interpolates blue");
+        var vhs = camera.Effects.Single(e => e.Type == CameraEffectType.Vhs);
+        Seek(0);
+        Near(25, vhs.Vhs.Distortion, "VHS source distortion fraction becomes a percentage");
+        Near(75, vhs.Vhs.Noise, "VHS source noise fraction becomes a percentage");
+        Near(20, vhs.Vhs.Scanlines, "VHS source scanline fraction becomes a percentage");
+        Near(50, vhs.Vhs.ChromaShift, "VHS source chroma fraction becomes a percentage");
+        Check(vhs.Enabled, "VHS toggle defaults on");
+        Seek(5);
+        Near(50, vhs.Vhs.Distortion, "VHS distortion interpolates to midpoint");
+        Near(50, vhs.Vhs.Noise, "VHS noise interpolates to midpoint");
+        Near(35, vhs.Vhs.Scanlines, "VHS scanlines interpolate to midpoint");
+        Near(70, vhs.Vhs.ChromaShift, "VHS chroma shift interpolates to midpoint");
+        Seek(10);
+        Near(75, vhs.Vhs.Distortion, "VHS distortion imports exact source keyframes");
+        Near(25, vhs.Vhs.Noise, "VHS noise imports exact source keyframes");
+        Near(50, vhs.Vhs.Scanlines, "VHS scanlines import exact source keyframes");
+        Near(90, vhs.Vhs.ChromaShift, "VHS chroma shift imports exact source keyframes");
+        Check(!vhs.Enabled, "VHS toggle keyframes map to enabled state");
+        Seek(5);
+        Near(50, vhs.Vhs.Distortion, "VHS distortion interpolates");
+        Near(50, vhs.Vhs.Noise, "VHS noise interpolates");
+        Near(35, vhs.Vhs.Scanlines, "VHS scanlines interpolate");
+        Near(70, vhs.Vhs.ChromaShift, "VHS chroma shift interpolates");
         Seek(20);
         Near(0.5019608f, correction.BurnColorR, "Sparse burn color returns to source red");
         Near(0, correction.BurnColorG, "Sparse burn color returns to source green");
@@ -541,7 +568,7 @@ internal static partial class Program
         Near(5, Convert.ToSingle(camera.Keyframes[$"camera.effect.{barsIndex}.cinematic_bars.offset"].Single(k => k.Frame == 10).Value),
             "Rotated source offset is projected onto the bar normal");
         Check(warnings.Any(w => w.Contains("native noise")) &&
-              new[] { "CAM_BRIGHTNESS", "CAM_VHS" }.All(c => warnings.Any(w => w.Contains(c))) &&
+              warnings.Any(w => w.Contains("CAM_BRIGHTNESS")) && !warnings.Any(w => w.Contains("CAM_VHS")) &&
               !warnings.Any(w => w.Contains("CAM_COLOR_BURN")),
             "Approximate and unmapped rendering features are reported explicitly");
 

@@ -602,6 +602,13 @@ public static partial class MiObjectFeatureMapper
                 ("CAM_HEAT_DISTORTION_STRENGTH", "strength", 1, 1),
                 ("CAM_HEAT_DISTORTION_SPEED", "speed", 1, 100), ("CAM_HEAT_DISTORTION_SCALE", "scale", 1, 100)
             ]);
+            Effect("CAM_VHS", CameraEffectType.Vhs, "vhs",
+            [
+                ("CAM_FX_VHS_DISTORTION", "distortion", 0.5f, 100),
+                ("CAM_FX_VHS_NOISE", "noise", 0.5f, 100),
+                ("CAM_FX_VHS_SCANLINES", "scanlines", 0.5f, 100),
+                ("CAM_FX_VHS_CHROMA_SHIFT", "chroma_shift", 0.5f, 100)
+            ]);
             Effect("CAM_OUTLINE", CameraEffectType.Outline, "outline",
             [
                 ("CAM_OUTLINE_STRENGTH", "strength", 1, 100), ("CAM_OUTLINE_RADIUS", "radius", 4, 1),

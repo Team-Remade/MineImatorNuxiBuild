@@ -304,6 +304,7 @@ public partial class Viewport : UiPanel
     private Shader? _distortShader;
     private Shader? _pixelateShader;
     private Shader? _heatDistortShader;
+    private Shader? _vhsShader;
     private bool _colorManagementHdr;
     private bool _previewColorManagementHdr;
     private Shader? _depthOfFieldShader;
@@ -2158,6 +2159,8 @@ public partial class Viewport : UiPanel
             _heatDistortShader.Dispose();
             _heatDistortShader = null;
         }
+        _vhsShader?.Dispose();
+        _vhsShader = null;
         _cinematicBarsShader?.Dispose();
         _cinematicBarsShader = null;
         DeleteFramebuffer(ref _fbo);
@@ -3092,6 +3095,7 @@ public partial class Viewport : UiPanel
                 ApplyChromaticAberrationPass(_fbo, _glowFbo, _glowTex, w, h, activeCamObj);
                 ApplyDistortPass(_fbo, _glowFbo, _glowTex, w, h, activeCamObj);
                 ApplyHeatDistortPass(_fbo, _glowFbo, _glowTex, w, h, activeCamObj);
+                ApplyVhsPass(_fbo, _glowFbo, _glowTex, w, h, activeCamObj);
                 ApplyAntiAliasingPass(_fbo, _glowFbo, _glowTex, w, h, PropertiesPanel);
                 ApplyFilmGrainPass(_fbo, _colorTex, _glowFbo, _glowTex, w, h, activeCamObj);
                 ApplyPixelatePass(_fbo, _glowFbo, _glowTex, w, h, activeCamObj);
@@ -3707,6 +3711,7 @@ public partial class Viewport : UiPanel
             effects.AddRange(VeldridCameraEffects.ChromaticAberration(camera));
             effects.AddRange(VeldridCameraEffects.Distort(camera));
             effects.AddRange(VeldridCameraEffects.HeatDistort(camera, GetTimelineEffectTimeSeconds()));
+            effects.AddRange(VeldridCameraEffects.Vhs(camera, GetTimelineEffectTimeSeconds()));
             if (PropertiesPanel is { } panel && VeldridCameraEffects.AntiAliasing(panel.AntiAliasingEnabled,
                     panel.AntiAliasingSubpixel, panel.AntiAliasingEdgeThreshold, panel.AntiAliasingMinimumThreshold) is { } antiAliasing)
                 effects.Add(antiAliasing);
@@ -8752,6 +8757,7 @@ public partial class Viewport : UiPanel
             ApplyChromaticAberrationPass(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h, sceneObj);
             ApplyDistortPass(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h, sceneObj);
             ApplyHeatDistortPass(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h, sceneObj);
+            ApplyVhsPass(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h, sceneObj);
             ApplyAntiAliasingPass(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h, MainViewport.PropertiesPanel);
             ApplyFilmGrainPass(_previewFbo, _previewColorTex, _previewGlowFbo, _previewGlowTex, w, h, sceneObj);
             ApplyPixelatePass(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h, sceneObj);

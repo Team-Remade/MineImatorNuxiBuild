@@ -738,6 +738,8 @@ internal static partial class Program
             ("Pixelate ImGui pixel-size slider", PixelateControls),
             ("Heat distort persistence, independent copies, undo and timeline", HeatDistortPersistence),
             ("Heat distort ImGui percentage sliders", HeatDistortControls),
+            ("VHS defaults, signed controls, persistence, duplication and timeline", VhsPersistence),
+            ("VHS ImGui percentage sliders", VhsControls),
             ("Cinematic bars persistence, independent copies, undo and timeline", CinematicBarsPersistence),
             ("Cinematic bars ImGui sliders and color picker", CinematicBarsControls),
             ("Chromatic aberration ImGui percentage sliders and checkbox", ChromaticAberrationControls),
@@ -1035,6 +1037,12 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Heat distort", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--heat-distort-graphics", StringComparer.Ordinal))
             tests = [("Heat distort GPU controls, seeking, alpha, stacking, previews and PNG export", HeatDistortGraphics)];
+        if (args.Contains("--vhs", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("VHS", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--vhs-graphics", StringComparer.Ordinal))
+            tests = [("VHS GPU controls, no-op, alpha and timeline seeking", VhsGraphics)];
+        if (args.Contains("--vhs-native-graphics", StringComparer.Ordinal))
+            tests = [("VHS OpenGL and native fullscreen parity", VeldridVhsParity)];
         if (args.Contains("--cinematic-bars", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Cinematic bars", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--cinematic-bars-graphics", StringComparer.Ordinal))

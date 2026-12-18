@@ -39,6 +39,7 @@ public static class BuiltInShaderCatalog
         new("edge.vert", "fxaa.frag"),
         new("edge.vert", "glow.frag"),
         new("edge.vert", "heat_distort.frag"),
+        new("edge.vert", "vhs.frag"),
         new("edge.vert", "indirect_denoise.frag"),
         new("edge.vert", "indirect_lighting.frag"),
         new("edge.vert", "lens_dirt.frag"),

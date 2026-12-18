@@ -1718,6 +1718,7 @@ public partial class Timeline : UiPanel
                 CameraEffectType.Distort => Localization.Format("text.panel.timeline.effect_distort", index + 1),
                 CameraEffectType.Pixelate => Localization.Format("text.panel.timeline.effect_pixelate", index + 1),
                 CameraEffectType.HeatDistort => Localization.Format("text.panel.timeline.effect_heat_distort", index + 1),
+                CameraEffectType.Vhs => Localization.Format("text.panel.timeline.effect_vhs", index + 1),
                 CameraEffectType.CinematicBars => Localization.Format("text.panel.timeline.effect_cinematic_bars", index + 1),
                 CameraEffectType.Outline => Localization.Format("text.panel.timeline.effect_outline", index + 1),
                 CameraEffectType.ColorCorrection => Localization.Format("text.panel.timeline.effect_color_correction", index + 1),
@@ -3118,6 +3119,12 @@ public partial class Timeline : UiPanel
                     yield return $"camera.effect.{i}.heat_distort.{control.Key}";
                 continue;
             }
+            if (cam.Effects[i].Type == CameraEffectType.Vhs)
+            {
+                foreach (var control in VhsSettings.Controls)
+                    yield return $"camera.effect.{i}.vhs.{control.Key}";
+                continue;
+            }
             if (cam.Effects[i].Type == CameraEffectType.CinematicBars)
             {
                 foreach (var control in CinematicBarsSettings.Controls)
@@ -3891,6 +3898,8 @@ public partial class Timeline : UiPanel
                 return effect.Pixelate.GetValue(parts[4]);
             if (effect.Type == CameraEffectType.HeatDistort && parts.Length == 5 && parts[3] == "heat_distort")
                 return effect.HeatDistort.GetValue(parts[4]);
+            if (effect.Type == CameraEffectType.Vhs && parts.Length == 5 && parts[3] == "vhs")
+                return effect.Vhs.GetValue(parts[4]);
             if (effect.Type == CameraEffectType.CinematicBars && parts[3] == "cinematic_bars")
                 return effect.CinematicBars.GetValue(string.Join('.', parts.Skip(4)));
             if (effect.Type == CameraEffectType.Outline && parts[3] == "outline")
@@ -4681,6 +4690,15 @@ public partial class Timeline : UiPanel
                     effect.HeatDistort.SetValue(parts[4], value);
                 break;
             }
+            case 5 when parts[0] == "camera" && parts[1] == "effect" && parts[3] == "vhs" && obj is CameraSceneObject camVhs:
+            {
+                if (!int.TryParse(parts[2], out int effectIndex) || effectIndex < 0 || effectIndex >= camVhs.Effects.Count)
+                    break;
+                var effect = camVhs.Effects[effectIndex];
+                if (effect.Type == CameraEffectType.Vhs)
+                    effect.Vhs.SetValue(parts[4], value);
+                break;
+            }
             case 5 when parts[0] == "camera" && parts[1] == "effect" && parts[3] == "pixelate" && obj is CameraSceneObject camPixelate:
             {
                 if (!int.TryParse(parts[2], out int effectIndex) || effectIndex < 0 || effectIndex >= camPixelate.Effects.Count)
@@ -5118,6 +5136,17 @@ public partial class Timeline : UiPanel
                                     newRows.Add(MakeSingle(obj, control.Label, $"{heatPath}.{control.Key}", 1));
                             continue;
                         }
+                        if (effect.Type == CameraEffectType.Vhs)
+                        {
+                            string vhsPath = $"camera.effect.{i}.vhs";
+                            string[] paths = VhsSettings.Controls.Select(c => $"{vhsPath}.{c.Key}").ToArray();
+                            if (!paths.Any(propsWithKeyframes.Contains)) continue;
+                            newRows.Add(MakeGroup(obj, Localization.Format("text.panel.timeline.effect_vhs", i + 1), paths, $"camera.effect.{i}"));
+                            foreach (var control in VhsSettings.Controls)
+                                if (propsWithKeyframes.Contains($"{vhsPath}.{control.Key}"))
+                                    newRows.Add(MakeSingle(obj, Localization.T($"text.panel.properties.vhs_{control.Key}"), $"{vhsPath}.{control.Key}", 1));
+                            continue;
+                        }
                         if (effect.Type == CameraEffectType.CinematicBars)
                         {
                             string barsPath = $"camera.effect.{i}.cinematic_bars";
@@ -5444,6 +5473,15 @@ public partial class Timeline : UiPanel
                     _displayRows.Add(MakeGroup(obj, $"Effect {i + 1}: Heat Distort", paths, $"camera.effect.{i}"));
                     foreach (var control in HeatDistortSettings.Controls)
                         _displayRows.Add(MakeSingle(obj, control.Label, $"{heatPath}.{control.Key}", 1));
+                    continue;
+                }
+                if (effect.Type == CameraEffectType.Vhs)
+                {
+                    string vhsPath = $"camera.effect.{i}.vhs";
+                    string[] paths = VhsSettings.Controls.Select(c => $"{vhsPath}.{c.Key}").ToArray();
+                    _displayRows.Add(MakeGroup(obj, Localization.Format("text.panel.timeline.effect_vhs", i + 1), paths, $"camera.effect.{i}"));
+                    foreach (var control in VhsSettings.Controls)
+                        _displayRows.Add(MakeSingle(obj, Localization.T($"text.panel.properties.vhs_{control.Key}"), $"{vhsPath}.{control.Key}", 1));
                     continue;
                 }
                 if (effect.Type == CameraEffectType.DepthOfField)

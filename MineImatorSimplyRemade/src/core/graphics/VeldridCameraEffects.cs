@@ -470,6 +470,28 @@ internal static class VeldridCameraEffects
         return effects;
     }
 
+    /// <summary>VHS tape artifacts driven by timeline time (see <c>ApplyVhsPass</c>).</summary>
+    public static List<IVeldridPostEffect> Vhs(CameraSceneObject? camera, float timeSeconds)
+    {
+        var effects = new List<IVeldridPostEffect>();
+        foreach (var effect in Enabled(camera, CameraEffectType.Vhs))
+        {
+            var settings = effect.Vhs;
+            RequireFinite("VHS", VhsSettings.Controls.Select(control => control.Key), settings.GetValue);
+            if (VhsSettings.Controls.All(control => settings.GetValue(control.Key) == 0f)) continue;
+            effects.Add(new PassEffect("vhs.frag", (pass, context) =>
+            {
+                pass.Set("uResolution", Resolution(context));
+                pass.Set("uTime", timeSeconds);
+                pass.Set("uDistortion", settings.Distortion / 100f);
+                pass.Set("uNoise", settings.Noise / 100f);
+                pass.Set("uScanlines", settings.Scanlines / 100f);
+                pass.Set("uChromaShift", settings.ChromaShift / 100f);
+            }));
+        }
+        return effects;
+    }
+
     /// <summary>FXAA with the project's quality settings (see <c>ApplyAntiAliasingPass</c>). Null when disabled.</summary>
     public static IVeldridPostEffect? AntiAliasing(bool enabled, float subpixel, float edgeThreshold, float minimumThreshold)
     {

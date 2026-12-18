@@ -614,6 +614,8 @@ internal static class SceneObjectFingerprint
                 hash.Add(effect.HeatDistort.Strength);
                 hash.Add(effect.HeatDistort.Speed);
                 hash.Add(effect.HeatDistort.Scale);
+                foreach (var control in VhsSettings.Controls)
+                    hash.Add(effect.Vhs.GetValue(control.Key));
                 foreach (var control in CinematicBarsSettings.Controls)
                     hash.Add(effect.CinematicBars.GetValue(control.Key));
                 foreach (var control in OutlineSettings.Controls)

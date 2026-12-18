@@ -9,6 +9,7 @@ using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
+using Veldrid;
 using GL = Silk.NET.OpenGL.GL;
 using GLEnum = Silk.NET.OpenGL.GLEnum;
 using PanelViewport = MineImatorSimplyRemade.core.ui.Panels.Viewport;
@@ -825,6 +826,8 @@ internal static partial class Program
         distort.ZoomAmount = 80f; distort.DistortAmount = 30f;
         var heat = Add(CameraEffectType.HeatDistort).HeatDistort;
         heat.Strength = 30f; heat.Speed = 50f; heat.Scale = 60f;
+        var vhs = Add(CameraEffectType.Vhs).Vhs;
+        vhs.Distortion = 35f; vhs.Noise = 45f; vhs.Scanlines = 55f; vhs.ChromaShift = 65f;
         var grain = Add(CameraEffectType.FilmGrain).FilmGrain;
         grain.Strength = 0.3f; grain.Saturation = 0.5f; grain.Size = 2f;
         var pixelate = Add(CameraEffectType.Pixelate).Pixelate;
@@ -851,6 +854,7 @@ internal static partial class Program
                 oracle.Call("ApplyChromaticAberrationPass", t.Fbo, t.GlowFbo, t.GlowTexture, width, height, camera);
                 oracle.Call("ApplyDistortPass", t.Fbo, t.GlowFbo, t.GlowTexture, width, height, camera);
                 oracle.Call("ApplyHeatDistortPass", t.Fbo, t.GlowFbo, t.GlowTexture, width, height, camera);
+                oracle.Call("ApplyVhsPass", t.Fbo, t.GlowFbo, t.GlowTexture, width, height, camera);
                 oracle.Call("ApplyAntiAliasingPass", t.Fbo, t.GlowFbo, t.GlowTexture, width, height, panel);
                 oracle.Call("ApplyFilmGrainPass", t.Fbo, t.ColorTexture, t.GlowFbo, t.GlowTexture, width, height, camera);
                 oracle.Call("ApplyPixelatePass", t.Fbo, t.GlowFbo, t.GlowTexture, width, height, camera);
@@ -863,9 +867,9 @@ internal static partial class Program
             var effects = (List<IVeldridPostEffect>)oracle.Call("BuildVeldridEffects", arguments)!;
             Check(!(bool)arguments[^1]!, $"Chain ({label}): no OpenGL tail without a watermark");
             // Colour management, colour correction, camera material, vignette, chromatic aberration, distort, heat
-            // distort, FXAA, film grain, pixelate, Glow, Depth of Field, Bloom, Lens Dirt, Watermark and cinematic
+            // distort, VHS, FXAA, film grain, pixelate, Glow, Depth of Field, Bloom, Lens Dirt, Watermark and cinematic
             // bars, plus the alpha resolve on a transparent background.
-            Check(effects.Count == (transparent ? 12 : 11),
+            Check(effects.Count == (transparent ? 13 : 12),
                 $"Chain ({label}): every effect is assembled (got {effects.Count} Veldrid effects)");
             byte[] actual = harness.Run(input, width, height, effects);
             var (max, mean, differing, outliers) = ComparePixels(expected, actual, 6);
@@ -881,6 +885,42 @@ internal static partial class Program
         panel.TransparentBackground = false;
         panel.ColorManagementEnabled = false;
         panel.AntiAliasingEnabled = false;
+    }
+
+    private static void VeldridVhsParity(Fixture fixture)
+    {
+        using var oracle = new GlPostOracle(96, 64);
+        uint width = oracle.Width, height = oracle.Height;
+        byte[] input = MakeParityImage(width, height);
+        var camera = CameraWithEffect(CameraEffectType.Vhs, effect =>
+        {
+            effect.Vhs.Distortion = 35f;
+            effect.Vhs.Noise = 45f;
+            effect.Vhs.Scanlines = 55f;
+            effect.Vhs.ChromaShift = 65f;
+        });
+        float time = Convert.ToSingle(oracle.Call("GetTimelineEffectTimeSeconds"));
+        byte[] expected = oracle.Run(input, targets => oracle.Call("ApplyVhsPass", targets.Fbo,
+            targets.GlowFbo, targets.GlowTexture, width, height, camera));
+        Check(!expected.SequenceEqual(input), "VHS OpenGL pass changes the image");
+
+        int backendsRun = 0;
+        foreach (var backend in new[] { GraphicsBackend.Direct3D11, GraphicsBackend.Vulkan })
+        {
+            if (!GraphicsDevice.IsBackendSupported(backend))
+            {
+                Console.WriteLine($"  {backend}: not supported on this machine, skipped");
+                continue;
+            }
+            using var harness = new VeldridPostHarness(backend);
+            byte[] actual = harness.Run(input, width, height, VeldridCameraEffects.Vhs(camera, time));
+            var (max, mean, differing, outliers) = ComparePixels(expected, actual, 3);
+            Check(outliers == 0,
+                $"VHS {backend}: {outliers} pixels differ from OpenGL by more than 3 levels (max {max}, mean {mean:F3})");
+            Console.WriteLine($"  VHS {backend}: max {max}, mean {mean:F3}, {differing} differing pixels, {outliers} outliers");
+            backendsRun++;
+        }
+        Check(backendsRun > 0, "At least one native graphics backend must be available for VHS parity");
     }
 
     /// <summary>Every ported effect must match the production OpenGL pass on the same image.</summary>
@@ -946,6 +986,15 @@ internal static partial class Program
         Case("Heat distort", 3,
             () => oracle.Run(input, t => oracle.Call("ApplyHeatDistortPass", t.Fbo, t.GlowFbo, t.GlowTexture, width, height, heat)),
             () => VeldridCameraEffects.HeatDistort(heat, heatTime));
+
+        var vhs = CameraWithEffect(CameraEffectType.Vhs, e =>
+        {
+            e.Vhs.Distortion = 35f; e.Vhs.Noise = 45f; e.Vhs.Scanlines = 55f; e.Vhs.ChromaShift = 65f;
+        });
+        float vhsTime = Convert.ToSingle(oracle.Call("GetTimelineEffectTimeSeconds"));
+        Case("VHS", 3,
+            () => oracle.Run(input, t => oracle.Call("ApplyVhsPass", t.Fbo, t.GlowFbo, t.GlowTexture, width, height, vhs)),
+            () => VeldridCameraEffects.Vhs(vhs, vhsTime));
 
         var bars = CameraWithEffect(CameraEffectType.CinematicBars, e =>
         {
