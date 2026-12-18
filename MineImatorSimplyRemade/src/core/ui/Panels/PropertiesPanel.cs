@@ -4432,9 +4432,11 @@ public partial class PropertiesPanel : UiPanel
             float outlineThickness = _currentObject.TextMeshOutlineThickness;
             Vector4 outlineColor = new(_currentObject.TextMeshOutlineColor.x, _currentObject.TextMeshOutlineColor.y,
                 _currentObject.TextMeshOutlineColor.z, _currentObject.TextMeshOutlineColor.w);
-            bool baseTextChanged = ImGui.InputText(Localization.Label("text.panel.properties.base_string", "Base String"), ref baseText, 4096);
+            bool baseTextChanged = ImGui.InputTextMultiline(Localization.Label("text.panel.properties.base_string", "Base String"),
+                ref baseText, 4096, new Vector2(-1f, ImGui.GetTextLineHeight() * 4f));
             if (baseTextChanged) _currentObject.TextMeshBaseString = baseText;
-            bool overrideChanged = ImGui.InputText(Localization.Label("text.panel.properties.string_override", "String Override"), ref textOverride, 4096);
+            bool overrideChanged = ImGui.InputTextMultiline(Localization.Label("text.panel.properties.string_override", "String Override"),
+                ref textOverride, 4096, new Vector2(-1f, ImGui.GetTextLineHeight() * 4f));
             if (overrideChanged)
             {
                 _currentObject.TextMeshStringOverride = textOverride;

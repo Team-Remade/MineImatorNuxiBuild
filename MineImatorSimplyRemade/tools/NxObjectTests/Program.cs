@@ -992,6 +992,8 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Camera material", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--camera-material-graphics", StringComparer.Ordinal))
             tests = [("Camera material GPU blend/mix, alpha, preview and export", CameraMaterialGraphics)];
+        if (args.Contains("--text-mesh-graphics", StringComparer.Ordinal))
+            tests = [("Text Mesh glyph size, multiline layout, alignment and dimensions", TextMeshGraphics)];
         if (args.Contains("--enchantment-glint", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Enchantment glint", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--enchantment-glint-graphics", StringComparer.Ordinal))

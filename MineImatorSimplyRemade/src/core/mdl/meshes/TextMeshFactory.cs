@@ -39,6 +39,7 @@ public static class TextMeshFactory
         };
         replacement.TextureId = externalTexture;
         float sizeScale = Math.Clamp(obj.TextMeshFontSize, 1f, 512f) / 64f;
+        float vertexScale = sizeScale * Math.Max(width, height) / RasterHeight;
         float shiftX = obj.TextMeshHorizontalAlignment switch
         {
             0 => width / (2f * RasterHeight) * sizeScale, 2 => -width / (2f * RasterHeight) * sizeScale, _ => 0f
@@ -47,13 +48,13 @@ public static class TextMeshFactory
         {
             0 => -height / (2f * RasterHeight) * sizeScale, 2 => height / (2f * RasterHeight) * sizeScale, _ => 0f
         };
-        if (shiftX != 0f || shiftY != 0f || sizeScale != 1f)
+        if (shiftX != 0f || shiftY != 0f || vertexScale != 1f)
         {
             for (int i = 0; i < replacement.Vertices.Count; i++)
             {
                 GlmSharp.vec3 vertex = replacement.Vertices[i];
-                vertex.x = vertex.x * sizeScale + shiftX;
-                vertex.y = vertex.y * sizeScale + shiftY;
+                vertex.x = vertex.x * vertexScale + shiftX;
+                vertex.y = vertex.y * vertexScale + shiftY;
                 replacement.Vertices[i] = vertex;
             }
             replacement.Upload();
@@ -96,7 +97,9 @@ public static class TextMeshFactory
     private static unsafe (byte[] pixels, int width, int height) Rasterize(SceneObject obj)
     {
         string text = obj.GetEffectiveTextMeshString();
+        text = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         text = string.IsNullOrEmpty(text) ? " " : text;
+        string[] lines = text.Split('\n');
         string resolvedFont = ResolveFontPath(obj.TextMeshFontPath);
         byte[] fontBytes = File.ReadAllBytes(resolvedFont);
         var info = new StbTrueType.stbtt_fontinfo();
@@ -114,33 +117,51 @@ public static class TextMeshFactory
             ? Math.Clamp((int)MathF.Round(obj.TextMeshOutlineThickness * RasterHeight / 64f), 1,
                 (int)RasterHeight) : 0;
         int padding = 8 + outlineRadius;
-        int baseline = (int)MathF.Ceiling(ascent * scale) + padding;
-        int width = padding * 2;
-        foreach (Rune rune in text.EnumerateRunes())
+        int[] lineWidths = new int[lines.Length];
+        int maxLineWidth = 0;
+        for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
         {
-            int advance, bearing;
-            StbTrueType.stbtt_GetCodepointHMetrics(info, rune.Value, &advance, &bearing);
-            width += (int)MathF.Ceiling(advance * scale);
-        }
-        width = Math.Clamp(width, 16, 16384);
-        int height = Math.Clamp((int)MathF.Ceiling((ascent - descent + lineGap) * scale) + padding * 2, 16, 8192);
-        var alpha = new byte[width * height];
-        int penX = padding;
-        foreach (Rune rune in text.EnumerateRunes())
-        {
-            int x0, y0, x1, y1, advance, bearing;
-            StbTrueType.stbtt_GetCodepointBitmapBox(info, rune.Value, scale, scale, &x0, &y0, &x1, &y1);
-            int glyphWidth = x1 - x0, glyphHeight = y1 - y0;
-            int targetX = penX + x0, targetY = baseline + y0;
-            if (glyphWidth > 0 && glyphHeight > 0 && targetX >= 0 && targetY >= 0 &&
-                targetX + glyphWidth <= width && targetY + glyphHeight <= height)
+            int lineWidth = 0;
+            foreach (Rune rune in lines[lineIndex].EnumerateRunes())
             {
-                fixed (byte* dst = &alpha[targetY * width + targetX])
-                    StbTrueType.stbtt_MakeCodepointBitmap(info, dst, glyphWidth, glyphHeight, width,
-                        scale, scale, rune.Value);
+                int advance, bearing;
+                StbTrueType.stbtt_GetCodepointHMetrics(info, rune.Value, &advance, &bearing);
+                lineWidth += (int)MathF.Ceiling(advance * scale);
             }
-            StbTrueType.stbtt_GetCodepointHMetrics(info, rune.Value, &advance, &bearing);
-            penX += (int)MathF.Ceiling(advance * scale);
+            lineWidths[lineIndex] = lineWidth;
+            maxLineWidth = Math.Max(maxLineWidth, lineWidth);
+        }
+        int width = Math.Clamp(maxLineWidth + padding * 2, 16, 16384);
+        int lineHeight = Math.Max(1, (int)MathF.Ceiling((ascent - descent + lineGap) * scale));
+        int height = Math.Clamp(lineHeight * lines.Length + padding * 2, 16, 8192);
+        var alpha = new byte[width * height];
+        int firstBaseline = (int)MathF.Ceiling(ascent * scale) + padding;
+        for (int lineIndex = 0; lineIndex < lines.Length; lineIndex++)
+        {
+            int lineOffset = obj.TextMeshHorizontalAlignment switch
+            {
+                0 => 0,
+                2 => maxLineWidth - lineWidths[lineIndex],
+                _ => (maxLineWidth - lineWidths[lineIndex]) / 2
+            };
+            int penX = padding + lineOffset;
+            int baseline = firstBaseline + lineIndex * lineHeight;
+            foreach (Rune rune in lines[lineIndex].EnumerateRunes())
+            {
+                int x0, y0, x1, y1, advance, bearing;
+                StbTrueType.stbtt_GetCodepointBitmapBox(info, rune.Value, scale, scale, &x0, &y0, &x1, &y1);
+                int glyphWidth = x1 - x0, glyphHeight = y1 - y0;
+                int targetX = penX + x0, targetY = baseline + y0;
+                if (glyphWidth > 0 && glyphHeight > 0 && targetX >= 0 && targetY >= 0 &&
+                    targetX + glyphWidth <= width && targetY + glyphHeight <= height)
+                {
+                    fixed (byte* dst = &alpha[targetY * width + targetX])
+                        StbTrueType.stbtt_MakeCodepointBitmap(info, dst, glyphWidth, glyphHeight, width,
+                            scale, scale, rune.Value);
+                }
+                StbTrueType.stbtt_GetCodepointHMetrics(info, rune.Value, &advance, &bearing);
+                penX += (int)MathF.Ceiling(advance * scale);
+            }
         }
 
         if (!obj.TextMeshAntialiasing)
