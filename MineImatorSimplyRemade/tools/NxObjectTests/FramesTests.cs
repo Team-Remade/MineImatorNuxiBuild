@@ -480,6 +480,204 @@ internal static partial class Program
         }
     }
 
+    private static unsafe void FramesPlaybackRegionResize(Fixture f)
+    {
+        var previous = ImGui.GetCurrentContext();
+        var context = ImGui.CreateContext();
+        var bindings = Keybinds.Overrides;
+        Services.Initialize();
+        try
+        {
+            Keybinds.Reset();
+            var io = ImGui.GetIO();
+            io.IniFilename = null;
+            io.LogFilename = null;
+            io.DisplaySize = new System.Numerics.Vector2(1800, 900);
+            io.DeltaTime = 1f / 60f;
+            io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures;
+            io.ConfigInputTrickleEventQueue = false;
+            var timeline = FramesTimeline();
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var regionStart = typeof(Timeline).GetField("_playbackRegionStart", flags)!;
+            var regionEnd = typeof(Timeline).GetField("_playbackRegionEnd", flags)!;
+            var pixelsPerFrame = typeof(Timeline).GetField("_pixelsPerFrame", flags)!;
+            var scrollOffset = typeof(Timeline).GetField("_hScrollOffset", flags)!;
+            var pendingScroll = typeof(Timeline).GetField("_pendingHScrollOffset", flags)!;
+            var maxFrames = typeof(Timeline).GetField("_maxFrames", flags)!;
+            var trackViewportWidth = typeof(Timeline).GetField("_trackViewportWidth", flags)!;
+            var rulerTop = typeof(Timeline).GetField("_timelineAreaTop", flags)!;
+            float leftColumnWidth = 0f;
+            void SetRegion(int? start, int? end)
+            {
+                regionStart.SetValue(timeline, start);
+                regionEnd.SetValue(timeline, end);
+            }
+            (int Start, int End) Region() => ((int?)regionStart.GetValue(timeline) ?? -1, (int?)regionEnd.GetValue(timeline) ?? -1);
+            float RulerX(int frame) => timeline.WindowPos.X + ImGui.GetStyle().WindowPadding.X + leftColumnWidth +
+                                       frame * (float)pixelsPerFrame.GetValue(timeline)! - (float)scrollOffset.GetValue(timeline)!;
+            float RulerLeft() => timeline.WindowPos.X + ImGui.GetStyle().WindowPadding.X + leftColumnWidth;
+            float RulerY() => (float)rulerTop.GetValue(timeline)! + 10f * UiTheme.Scale;
+            void Draw(float x = -100, float y = -100, bool left = false, bool right = false)
+            {
+                io.AddMousePosEvent(x, y);
+                io.AddMouseButtonEvent((int)ImGuiMouseButton.Left, left);
+                io.AddMouseButtonEvent((int)ImGuiMouseButton.Right, right);
+                ImGui.NewFrame();
+                ImGui.SetNextWindowPos(new(0, 0));
+                ImGui.SetNextWindowSize(new(1400, 700));
+                timeline.Render();
+                ImGui.Render();
+            }
+
+            SetRegion(10, 20);
+            timeline.SetCurrentFrame(73);
+            pixelsPerFrame.SetValue(timeline, 10f);
+            pendingScroll.SetValue(timeline, 80f);
+            Draw();
+            Draw();
+            Draw();
+            Near(80f, (float)scrollOffset.GetValue(timeline)!, "Ruler scroll is applied before endpoint dragging");
+            leftColumnWidth = (float)typeof(Timeline).GetProperty("LeftColumnWidth",
+                BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            float y = RulerY();
+            float startX = RulerX(10);
+            Draw(startX, y, left: true);
+            Equal(0, (int)typeof(Timeline).GetField("_draggedPlaybackRegionHandle", flags)!.GetValue(timeline)!,
+                "Left endpoint captures the drag");
+            io.AddKeyEvent(ImGuiKey.ModAlt, true);
+            io.AddKeyEvent(ImGuiKey.S, true);
+            Draw(startX + 50f, y, left: true);
+            Check(!timeline.IsRetimingKeyframes, "Scale shortcut is blocked while dragging a region handle");
+            io.AddKeyEvent(ImGuiKey.S, false);
+            io.AddKeyEvent(ImGuiKey.ModAlt, false);
+            Draw(startX + 50f, y + 100f, left: true);
+            Draw(startX + 50f, y + 100f);
+            Equal((15, 20), Region(), "Left handle resizes with the current zoom and scroll after leaving the ruler");
+            Equal(73, timeline.CurrentFrame, "Resizing the left handle preserves the playhead");
+
+            float endX = RulerX(20);
+            Draw(endX, y, left: true);
+            Draw(endX + 40f, y, left: true);
+            Draw(endX + 40f, y + 100f, left: true);
+            Draw(endX + 40f, y + 100f);
+            Equal((15, 24), Region(), "Right handle resizes independently");
+            Equal(73, timeline.CurrentFrame, "Resizing the right handle preserves the playhead");
+
+            pendingScroll.SetValue(timeline, 0f);
+            Draw();
+            Draw();
+            Draw();
+            float rulerLeft = timeline.WindowPos.X + ImGui.GetStyle().WindowPadding.X + leftColumnWidth;
+            float leftHandleX = RulerX(15);
+            Draw(leftHandleX, y, left: true);
+            Draw(rulerLeft - 100f, y, left: true);
+            Draw(rulerLeft - 100f, y + 100f, left: true);
+            Draw(rulerLeft - 100f, y + 100f);
+            Equal((0, 24), Region(), "Left endpoint clamps at frame zero");
+
+            endX = RulerX(24);
+            Draw(endX, y, left: true);
+            Draw(rulerLeft - 100f, y, left: true);
+            Draw(rulerLeft - 100f, y + 100f, left: true);
+            Draw(rulerLeft - 100f, y + 100f);
+            Equal((0, 1), Region(), "Right endpoint stays at least one frame after the start");
+
+            SetRegion(10, 11);
+            pixelsPerFrame.SetValue(timeline, 2f);
+            pendingScroll.SetValue(timeline, 0f);
+            Draw();
+            Draw();
+            Draw();
+            y = RulerY();
+            startX = RulerX(10);
+            Draw(startX + 0.25f, y, left: true);
+            Draw(startX - 20f, y, left: true);
+            Draw(startX - 20f, y + 100f, left: true);
+            Draw(startX - 20f, y + 100f);
+            Equal((0, 11), Region(), "Nearest endpoint wins when handle hit areas overlap");
+            Equal(73, timeline.CurrentFrame, "Overlapping handle drag still preserves the playhead");
+
+            float seekX = RulerX(40);
+            Draw(seekX, y, left: true);
+            Draw(seekX, y);
+            Equal(40, timeline.CurrentFrame, "Left click away from handles still seeks");
+
+            SetRegion(null, null);
+            timeline.SetCurrentFrame(73);
+            float regionAnchorX = RulerX(50);
+            Draw(regionAnchorX, y, right: true);
+            Draw(RulerX(55), y, right: true);
+            Draw(RulerX(55), y);
+            Equal((50, 55), Region(), "Right drag still creates a playback region");
+            Equal(73, timeline.CurrentFrame, "Right-drag region creation preserves the playhead");
+
+            maxFrames.SetValue(timeline, 10000);
+            pixelsPerFrame.SetValue(timeline, 2f);
+            pendingScroll.SetValue(timeline, 5000f);
+            Draw();
+            Draw();
+            Draw();
+            y = RulerY();
+            float rulerRight = RulerLeft() + (float)trackViewportWidth.GetValue(timeline)!;
+            float creationAnchorX = RulerX(2520);
+            Draw(creationAnchorX, y, right: true);
+            Draw(rulerRight + 80f, y, right: true);
+            float creationScroll = (float)scrollOffset.GetValue(timeline)!;
+            int creationEnd = Region().End;
+            Draw(rulerRight + 80f, y, right: true);
+            Draw(rulerRight + 80f, y, right: true);
+            Check((float)scrollOffset.GetValue(timeline)! > creationScroll,
+                "Creating a region scrolls right while held beyond the ruler edge");
+            Check(Region().End > creationEnd, "A stationary right-edge drag continues moving the new endpoint");
+            Equal(73, timeline.CurrentFrame, "Edge scrolling during region creation preserves the playhead");
+            Draw(rulerRight + 80f, y);
+            float releasedCreationScroll = (float)scrollOffset.GetValue(timeline)!;
+            Draw(rulerRight + 80f, y);
+            Near(releasedCreationScroll, (float)scrollOffset.GetValue(timeline)!,
+                "Creation edge scrolling stops after releasing the drag");
+
+            SetRegion(2520, 2530);
+            pendingScroll.SetValue(timeline, 5000f);
+            Draw();
+            Draw();
+            Draw();
+            y = RulerY();
+            float edgeScrollHandleX = RulerX(2520);
+            Draw(edgeScrollHandleX, y, left: true);
+            Draw(RulerLeft() - 80f, y, left: true);
+            float resizeScroll = (float)scrollOffset.GetValue(timeline)!;
+            int resizedStart = Region().Start;
+            Draw(RulerLeft() - 80f, y, left: true);
+            Draw(RulerLeft() - 80f, y, left: true);
+            Check((float)scrollOffset.GetValue(timeline)! < resizeScroll,
+                "Resizing a region scrolls left while held beyond the ruler edge");
+            Check(Region().Start < resizedStart, "A stationary left-edge drag continues moving the existing endpoint");
+            Equal(73, timeline.CurrentFrame, "Edge scrolling during region resizing preserves the playhead");
+            Draw(RulerLeft() - 80f, y);
+            float releasedResizeScroll = (float)scrollOffset.GetValue(timeline)!;
+            Draw(RulerLeft() - 80f, y);
+            Near(releasedResizeScroll, (float)scrollOffset.GetValue(timeline)!,
+                "Resize edge scrolling stops after releasing the drag");
+
+            pendingScroll.SetValue(timeline, 0f);
+            Draw();
+            Draw();
+            Draw();
+            float contextX = RulerX(40);
+            Draw(contextX, y, right: true);
+            Draw(contextX, y);
+            Check(ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopupId | ImGuiPopupFlags.AnyPopupLevel),
+                "Right-click without dragging still opens the ruler context menu");
+        }
+        finally
+        {
+            Services.Shutdown();
+            Keybinds.LoadOverrides(bindings);
+            ImGui.DestroyContext(context);
+            ImGui.SetCurrentContext(previous);
+        }
+    }
+
     private static void FramesBackwardSeekBeforeFirstKey(Fixture f)
     {
         var obj = Node("Animated object");

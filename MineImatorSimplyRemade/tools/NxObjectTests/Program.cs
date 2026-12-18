@@ -667,6 +667,7 @@ internal static partial class Program
             ("Frames backward seeking before first keys matches export", FramesBackwardSeekBeforeFirstKey),
             ("Frames timeline maximum accepts typed edits without losing focus", FramesTimelineMaxInput),
             ("Frames timeline hover navigation and wheel zoom", FramesTimelineShortcuts),
+            ("Frames playback region handles resize without seeking", FramesPlaybackRegionResize),
             ("Frames retiming pivots, bounds, collisions, cancellation and undo", FramesRetiming),
             ("Frames retiming ImGui scale and stretch gestures", FramesRetimingInput),
             ("Visibility appearance right-click manual keys and multi-selection auto keys", VisibilityControls),

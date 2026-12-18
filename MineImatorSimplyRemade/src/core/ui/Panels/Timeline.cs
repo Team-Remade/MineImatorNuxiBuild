@@ -112,6 +112,7 @@ public partial class Timeline : UiPanel
     private float _hScrollOffset = 0f;
     private float _vScrollOffset = 0f;
     private float _trackViewportWidth = 0f;
+    private float _trackMaxScrollX = 0f;
     private float? _pendingHScrollOffset;
 
     // ── Keyframe data ─────────────────────────────────────────────────────────
@@ -222,6 +223,8 @@ public partial class Timeline : UiPanel
     private bool  _isDraggingPlaybackRegion;
     private bool  _playbackRegionDragged;
     private int   _playbackRegionAnchorFrame;
+    private int   _draggedPlaybackRegionHandle = -1;
+    private float _playbackRegionHandleMouseOffset;
 
     // ── Drag-select ───────────────────────────────────────────────────────────
 
@@ -1419,8 +1422,62 @@ public partial class Timeline : UiPanel
             wPos with { X = phX + 5f * UiTheme.Scale },
             new Vector2(phX, wPos.Y + 10f * UiTheme.Scale), 0xFF3377FF);
 
+        bool rulerHovered = ImGui.IsWindowHovered();
+        float mouseX = ImGui.GetMousePos().X;
+        int hoveredHandle = -1;
+        float handleDistance = float.PositiveInfinity;
+        float handleHitRadius = 7f * UiTheme.Scale;
+        if (_playbackRegionStart is int startFrame && _playbackRegionEnd is int endFrame && endFrame > startFrame)
+        {
+            float startDistance = MathF.Abs(mouseX - (wPos.X + startFrame * _pixelsPerFrame - scrollX));
+            float endDistance = MathF.Abs(mouseX - (wPos.X + endFrame * _pixelsPerFrame - scrollX));
+            if (startDistance <= handleHitRadius)
+            {
+                hoveredHandle = 0;
+                handleDistance = startDistance;
+            }
+            if (endDistance <= handleHitRadius && endDistance < handleDistance)
+                hoveredHandle = 1;
+        }
+
+        if (rulerHovered && hoveredHandle >= 0 && _draggedPlaybackRegionHandle < 0)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeEw);
+            if (!RetimingBlocksInput && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            {
+                _draggedPlaybackRegionHandle = hoveredHandle;
+                float handleX = wPos.X + (hoveredHandle == 0 ? _playbackRegionStart!.Value : _playbackRegionEnd!.Value) *
+                    _pixelsPerFrame - scrollX;
+                _playbackRegionHandleMouseOffset = handleX - mouseX;
+                _rulerScreenLeftAtDrag = wPos.X;
+                _isDraggingPlayhead = false;
+            }
+        }
+
+        if (_draggedPlaybackRegionHandle >= 0)
+        {
+            if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeEw);
+                float dragX = ImGui.GetMousePos().X + _playbackRegionHandleMouseOffset;
+                float dragScrollX = ScrollPlaybackRegionAtRulerEdge(dragX, _rulerScreenLeftAtDrag);
+                dragX = Math.Clamp(dragX, _rulerScreenLeftAtDrag, _rulerScreenLeftAtDrag + wSize.X);
+                double framePosition = (dragX - _rulerScreenLeftAtDrag + dragScrollX) / _pixelsPerFrame;
+                int frame = (int)Math.Clamp(Math.Round(framePosition), 0, int.MaxValue);
+                if (_draggedPlaybackRegionHandle == 0 && _playbackRegionEnd is int end)
+                    _playbackRegionStart = Math.Min(frame, end - 1);
+                else if (_draggedPlaybackRegionHandle == 1 && _playbackRegionStart is int start)
+                    _playbackRegionEnd = Math.Max(frame, start + 1);
+            }
+            else
+            {
+                _draggedPlaybackRegionHandle = -1;
+            }
+        }
+
         // Start playhead drag on click (global drag handled in Render() outside this child)
-        if (!RetimingBlocksInput && ImGui.IsWindowHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (!RetimingBlocksInput && _draggedPlaybackRegionHandle < 0 && rulerHovered &&
+            ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
             _isDraggingPlayhead      = true;
             _rulerScreenLeftAtDrag   = wPos.X;
@@ -1442,7 +1499,10 @@ public partial class Timeline : UiPanel
 
         if (_isDraggingPlaybackRegion && ImGui.IsMouseDown(ImGuiMouseButton.Right))
         {
-            int frame = Math.Max(0, (int)MathF.Round((ImGui.GetMousePos().X - wPos.X + scrollX) / _pixelsPerFrame));
+            float regionDragX = ImGui.GetMousePos().X;
+            float dragScrollX = ScrollPlaybackRegionAtRulerEdge(regionDragX, wPos.X);
+            regionDragX = Math.Clamp(regionDragX, wPos.X, wPos.X + wSize.X);
+            int frame = Math.Max(0, (int)MathF.Round((regionDragX - wPos.X + dragScrollX) / _pixelsPerFrame));
             _playbackRegionStart = Math.Min(_playbackRegionAnchorFrame, frame);
             _playbackRegionEnd = Math.Max(_playbackRegionAnchorFrame, frame);
             _playbackRegionDragged |= Math.Abs(frame - _playbackRegionAnchorFrame) > 0;
@@ -1606,9 +1666,24 @@ public partial class Timeline : UiPanel
         _vScrollOffset = ImGui.GetScrollY();
 
         RenderKeyframeTracks();
+        _trackMaxScrollX = ImGui.GetScrollMaxX();
 
         ImGui.EndChild();
         ImGui.PopStyleVar();
+    }
+
+    private float ScrollPlaybackRegionAtRulerEdge(float dragX, float rulerLeft)
+    {
+        float currentScroll = _pendingHScrollOffset ?? _hScrollOffset;
+        float rulerRight = rulerLeft + _trackViewportWidth;
+        float distance = dragX < rulerLeft ? rulerLeft - dragX : dragX > rulerRight ? dragX - rulerRight : 0f;
+        if (distance <= 0f || _trackMaxScrollX <= 0f) return currentScroll;
+
+        float direction = dragX < rulerLeft ? -1f : 1f;
+        float speed = Math.Clamp(250f + distance * 20f, 250f, 1600f);
+        float nextScroll = Math.Clamp(currentScroll + direction * speed * ImGui.GetIO().DeltaTime, 0f, _trackMaxScrollX);
+        _pendingHScrollOffset = nextScroll;
+        return nextScroll;
     }
 
     // ── Left labels ───────────────────────────────────────────────────────────
