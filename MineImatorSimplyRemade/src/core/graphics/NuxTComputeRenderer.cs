@@ -26,9 +26,12 @@ public sealed class NuxTComputeRenderer : IDisposable
     private const int TlasDataTexture = 11;
     private const int TlasInstanceIndexTexture = 12;
     private const int InstanceTransformTexture = 13;
+
     private const int InstanceInfoTexture = 14;
+
     // Rows of compiled shader graphs, then rows of path polylines; see shader_graph.glsl.
     private const int ShaderGraphTexture = 15;
+
     // 11 surface texels, then graph info, bounds minimum and frame, bounds size, and path rows (nuxt.comp).
     private const int MaterialStride = 17;
     private readonly uint[] _sceneTextures = new uint[16];
@@ -45,6 +48,8 @@ public sealed class NuxTComputeRenderer : IDisposable
     private uint _outputTexture;
     private int _width;
     private int _height;
+    private int _emitterCount, _emitterRow;
+    private float _emitterWeight;
     private int _completedSamples;
     private NuxTScene? _scene;
     private NuxTScene? _failedScene;
@@ -125,9 +130,11 @@ public sealed class NuxTComputeRenderer : IDisposable
                         packagedCachePath: _packagedCachePath);
                     _programVariant = scene.ComputeVariant;
                 }
+
                 _scene = scene;
             }
-            catch (Exception exception) when (exception is InvalidOperationException or OverflowException or OutOfMemoryException)
+            catch (Exception exception) when (exception is InvalidOperationException or OverflowException
+                                                  or OutOfMemoryException)
             {
                 ReleaseSceneTextures();
                 _scene = null;
@@ -169,6 +176,7 @@ public sealed class NuxTComputeRenderer : IDisposable
                 completeImmediately, ref queuedTileDispatches);
             _completedSamples++;
         } while (completeImmediately && _completedSamples < settings.Samples);
+
         if (_completedSamples >= settings.Samples)
             CompleteDenoising(completeImmediately);
         else
@@ -213,9 +221,15 @@ public sealed class NuxTComputeRenderer : IDisposable
 
             if (completeImmediately)
             {
-                try { task.GetAwaiter().GetResult(); }
-                catch (Exception) { }
+                try
+                {
+                    task.GetAwaiter().GetResult();
+                }
+                catch (Exception)
+                {
+                }
             }
+
             PollDenoising();
             if (_denoisingTask is not null && _denoisingTaskGeneration == _denoiserGeneration)
                 return;
@@ -239,6 +253,7 @@ public sealed class NuxTComputeRenderer : IDisposable
                 linearRgb[colorOffset + 1] = accumulation[accumulationOffset + 1] / coveredSamples;
                 linearRgb[colorOffset + 2] = accumulation[accumulationOffset + 2] / coveredSamples;
             }
+
             alpha[i] = _transparentBackground
                 ? accumulation[accumulationOffset + 3] / _completedSamples
                 : 1f;
@@ -275,6 +290,7 @@ public sealed class NuxTComputeRenderer : IDisposable
         {
             error = exception.Message;
         }
+
         _denoisingTask = null;
         if (generation != _denoiserGeneration)
             return;
@@ -332,6 +348,23 @@ public sealed class NuxTComputeRenderer : IDisposable
 
     private unsafe void UploadDenoisedOutput(float[] linearRgb, float[] alpha, float exposure)
     {
+        if (_native != null)
+        {
+            float[] output = new float[checked(_width * _height * 4)];
+            for (int i = 0; i < alpha.Length; i++)
+            {
+                int sourceOffset = i * 3;
+                int outputOffset = i * 4;
+                output[outputOffset] = Math.Max(0f, linearRgb[sourceOffset] * exposure);
+                output[outputOffset + 1] = Math.Max(0f, linearRgb[sourceOffset + 1] * exposure);
+                output[outputOffset + 2] = Math.Max(0f, linearRgb[sourceOffset + 2] * exposure);
+                output[outputOffset + 3] = alpha[i];
+            }
+
+            _native.WriteOutput(output);
+            return;
+        }
+
         byte[] rgba = new byte[checked(_width * _height * 4)];
         for (int i = 0; i < alpha.Length; i++)
         {
@@ -342,7 +375,6 @@ public sealed class NuxTComputeRenderer : IDisposable
             rgba[pixelOffset + 3] = (byte)Math.Clamp((int)MathF.Round(alpha[i] * 255f), 0, 255);
         }
 
-        if (_native != null) { _native.WriteOutput(rgba); return; }
         int previousTexture = _gl.GetInteger(GLEnum.TextureBinding2D);
         int previousUnpackBuffer = _gl.GetInteger(GLEnum.PixelUnpackBufferBinding);
         int previousUnpackAlignment = _gl.GetInteger(GLEnum.UnpackAlignment);
@@ -383,6 +415,7 @@ public sealed class NuxTComputeRenderer : IDisposable
             _sceneGeometryUploadCount++;
             return;
         }
+
         int previousActiveTexture = _gl.GetInteger(GLEnum.ActiveTexture);
         int previousTexture = _gl.GetInteger(GLEnum.TextureBinding2D);
         bool previousBindingWasSceneTexture = Array.IndexOf(_sceneTextures, (uint)previousTexture) >= 0;
@@ -455,11 +488,14 @@ public sealed class NuxTComputeRenderer : IDisposable
                 if (path is { Length: NuxTShaderGraph.PathSamples } && pathRows.TryAdd(path, pathPolylines.Count))
                     pathPolylines.Add(path);
         }
+
         var graphTexels = new Vector4[materials.Count * 4];
         for (int i = 0; i < materials.Count; i++)
             GetGraphMaterialTexels(materials[i], graphRows, pathRows, graphPrograms.Count).CopyTo(graphTexels, i * 4);
         _hasVolumes = scene.ComputeVariant == NuxTShaderVariant.Volumes;
-        _nativeVariant = _hasVolumes && graphPrograms.All(p => p.Count == 0) ? "ConstantVolumes" : scene.ComputeVariant.ToString();
+        _nativeVariant = _hasVolumes && graphPrograms.All(p => p.Count == 0)
+            ? "ConstantVolumes"
+            : scene.ComputeVariant.ToString();
         _graphOpcodes = 0;
         if (_native != null)
             foreach (var program in graphPrograms)
@@ -499,11 +535,14 @@ public sealed class NuxTComputeRenderer : IDisposable
             int material = index / MaterialStride, field = index % MaterialStride;
             SetVector(row, offset, field < 11
                 ? GetMaterialValue(materials[material], field)
-                : field < 15 ? graphTexels[material * 4 + field - 11]
-                : field == 15 ? materials[material].WaterWaves : new Vector4(materials[material].WaterTransmissionTint, 0f));
+                : field < 15
+                    ? graphTexels[material * 4 + field - 11]
+                    : field == 15
+                        ? materials[material].WaterWaves
+                        : new Vector4(materials[material].WaterTransmissionTint, 0f));
         });
         CheckUploadError("materials");
-        UploadGraphTexture(graphPrograms, pathPolylines, textureOffsets);
+        UploadGraphTexture(graphPrograms, pathPolylines, textureOffsets, scene.GpuEmitters, scene.GpuEmitterWeight);
         CheckUploadError("shader graphs");
         UploadIntTexture(MaterialTextureReferences, checked(materials.Count * 3), 4, (index, row, offset) =>
             Array.Copy(materialTextureReferences, index * 4, row, offset, 4));
@@ -543,6 +582,7 @@ public sealed class NuxTComputeRenderer : IDisposable
         _triangleCount = triangles.Length;
         _tlasNodeCount = scene.GpuTlasNodeCount;
         _instanceCount = scene.GpuInstanceCount;
+
         void RegisterTexture(NuxTTexture? texture)
         {
             if (texture is null || textureOffsets.ContainsKey(texture))
@@ -583,6 +623,7 @@ public sealed class NuxTComputeRenderer : IDisposable
                 next[node.Right] = node.Left;
                 next[node.Left] = next[i];
             }
+
             row[offset] = node.Start;
             row[offset + 1] = node.Count;
             row[offset + 2] = next[i];
@@ -592,7 +633,12 @@ public sealed class NuxTComputeRenderer : IDisposable
 
     private void UploadLighting(NuxTScene scene)
     {
-        if (_native != null) { UploadLightingData(scene); return; }
+        if (_native != null)
+        {
+            UploadLightingData(scene);
+            return;
+        }
+
         int previousActiveTexture = _gl.GetInteger(GLEnum.ActiveTexture);
         int previousTexture = _gl.GetInteger(GLEnum.TextureBinding2D);
         bool previousBindingWasSceneTexture = Array.IndexOf(_sceneTextures, (uint)previousTexture) >= 0;
@@ -642,6 +688,7 @@ public sealed class NuxTComputeRenderer : IDisposable
         _directionalLightCount = directionalLights.Length;
         _lightingTextureUploadCount++;
     }
+
     private int _nodeCount;
     private int _triangleCount;
     private int _tlasNodeCount;
@@ -685,7 +732,8 @@ public sealed class NuxTComputeRenderer : IDisposable
 
     // Texels 11 to 14 of a material: (graph row + 1, fog volume, translucent, time), (bounds minimum, frame),
     // (bounds size), and the absolute graph-texture row + 1 of each path slot.
-    private static Vector4[] GetGraphMaterialTexels(NuxTMaterial material, Dictionary<ShaderGraphProgram, int> graphRows,
+    private static Vector4[] GetGraphMaterialTexels(NuxTMaterial material,
+        Dictionary<ShaderGraphProgram, int> graphRows,
         Dictionary<Vector3[], int> pathRows, int graphCount)
     {
         if (material.ShaderGraph is not { } graph)
@@ -696,7 +744,8 @@ public sealed class NuxTComputeRenderer : IDisposable
                 paths[slot] = graphCount + row + 1;
         return
         [
-            new Vector4(graphRows[graph.Program] + 1, graph.IsVolume ? 1f : 0f, graph.Translucent ? 1f : 0f, graph.Time),
+            new Vector4(graphRows[graph.Program] + 1, graph.IsVolume ? 1f : 0f, graph.Translucent ? 1f : 0f,
+                graph.Time),
             new Vector4(graph.BoundsMin, graph.Frame),
             new Vector4(graph.BoundsSize, 0f),
             new Vector4(paths[0], paths[1], paths[2], paths[3])
@@ -704,10 +753,13 @@ public sealed class NuxTComputeRenderer : IDisposable
     }
 
     private unsafe void UploadGraphTexture(List<ShaderGraphProgram> programs, List<Vector3[]> paths,
-        Dictionary<NuxTTexture, int> textureOffsets)
+        Dictionary<NuxTTexture, int> textureOffsets, NuxTGpuEmitter[] emitters, float emitterWeight)
     {
         const int width = ShaderGraph.MaxDataTexels;
-        int rows = Math.Max(1, programs.Count + paths.Count);
+        _emitterRow = programs.Count + paths.Count;
+        _emitterCount = emitters.Length;
+        _emitterWeight = emitterWeight;
+        int rows = Math.Max(1, _emitterRow + (emitters.Length + width - 1) / width);
         if (rows > _maxTextureSize || width > _maxTextureSize)
             throw new InvalidOperationException("NuxT shader graphs exceed the GPU 2D texture dimensions.");
         float[] texels = new float[checked(width * rows * 4)];
@@ -724,12 +776,21 @@ public sealed class NuxTComputeRenderer : IDisposable
                 SetVector(texels, reference, new Vector4(pixel & 65535, texture.Width, texture.Height, pixel >> 16));
             }
         }
+
         for (int path = 0; path < paths.Count; path++)
         {
             int offset = (programs.Count + path) * width * 4;
             for (int i = 0; i < paths[path].Length; i++)
                 SetVector(texels, offset + i * 4, paths[path][i], 0f);
         }
+
+        for (int i = 0; i < emitters.Length; i++)
+        {
+            int offset = (_emitterRow * width + i) * 4;
+            SetVector(texels, offset, new Vector4(emitters[i].TriangleIndex, emitters[i].InstanceIndex,
+                emitters[i].CumulativeWeight, 0f));
+        }
+
         _textureWidths[ShaderGraphTexture] = width;
         if (_native != null)
         {
@@ -737,6 +798,7 @@ public sealed class NuxTComputeRenderer : IDisposable
             _native.Upload(ShaderGraphTexture, 0, width, rows, texels);
             return;
         }
+
         _gl.GenTextures(1, out _sceneTextures[ShaderGraphTexture]);
         _gl.BindTexture(GLEnum.Texture2D, _sceneTextures[ShaderGraphTexture]);
         fixed (float* pointer = texels)
@@ -813,7 +875,8 @@ public sealed class NuxTComputeRenderer : IDisposable
             int texels = Math.Min(checked(width * rows), texelCount - texelStart);
             for (int i = 0; i < texels; i++)
                 writeTexel(texelStart + i, batch, i * components);
-            UploadRows(slot, y, width, rows, components == 1 ? GLEnum.RedInteger : GLEnum.RgbaInteger, GLEnum.Int, batch);
+            UploadRows(slot, y, width, rows, components == 1 ? GLEnum.RedInteger : GLEnum.RgbaInteger, GLEnum.Int,
+                batch);
         }
     }
 
@@ -845,13 +908,20 @@ public sealed class NuxTComputeRenderer : IDisposable
                     sourcePixel = 0;
                 }
             }
+
             UploadRows(TexturePixelsTexture, y, width, rows, GLEnum.Rgba, GLEnum.UnsignedByte, batch);
         }
     }
 
-    private unsafe void UploadRows<T>(int slot, int y, int width, int rows, GLEnum format, GLEnum type, T[] data) where T : unmanaged
+    private unsafe void UploadRows<T>(int slot, int y, int width, int rows, GLEnum format, GLEnum type, T[] data)
+        where T : unmanaged
     {
-        if (_native != null) { _native.Upload(slot, y, width, rows, data); return; }
+        if (_native != null)
+        {
+            _native.Upload(slot, y, width, rows, data);
+            return;
+        }
+
         _gl.BindTexture(GLEnum.Texture2D, _sceneTextures[slot]);
         fixed (T* pointer = data)
             _gl.TexSubImage2D(GLEnum.Texture2D, 0, 0, y, (uint)width, (uint)rows, format, type, pointer);
@@ -885,6 +955,7 @@ public sealed class NuxTComputeRenderer : IDisposable
             });
             return width;
         }
+
         _gl.GenTextures(1, out _sceneTextures[slot]);
         _gl.BindTexture(GLEnum.Texture2D, _sceneTextures[slot]);
         _gl.TexImage2D(GLEnum.Texture2D, 0, internalFormat, (uint)width, (uint)height, 0, format, type, null);
@@ -918,7 +989,12 @@ public sealed class NuxTComputeRenderer : IDisposable
 
     private void ReleaseSceneTexture(int slot)
     {
-        if (_native != null) { _native.Release(slot); return; }
+        if (_native != null)
+        {
+            _native.Release(slot);
+            return;
+        }
+
         if (_sceneTextures[slot] != 0)
             _gl.DeleteTexture(_sceneTextures[slot]);
         _sceneTextures[slot] = 0;
@@ -943,7 +1019,12 @@ public sealed class NuxTComputeRenderer : IDisposable
 
     private unsafe void EnsureOutputTextures(int width, int height)
     {
-        if (_native != null) { _native.Resize(width, height); return; }
+        if (_native != null)
+        {
+            _native.Resize(width, height);
+            return;
+        }
+
         if (_accumulationTexture != 0 && _width == width && _height == height)
             return;
 
@@ -960,8 +1041,8 @@ public sealed class NuxTComputeRenderer : IDisposable
             _gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba32f, (uint)width, (uint)height, 0,
                 GLEnum.Rgba, GLEnum.Float, null);
             _gl.BindTexture(GLEnum.Texture2D, _outputTexture);
-            _gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, (uint)width, (uint)height, 0,
-                GLEnum.Rgba, GLEnum.UnsignedByte, null);
+            _gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba32f, (uint)width, (uint)height, 0,
+                GLEnum.Rgba, GLEnum.Float, null);
             foreach (uint texture in new[] { _accumulationTexture, _outputTexture })
             {
                 _gl.BindTexture(GLEnum.Texture2D, texture);
@@ -984,24 +1065,33 @@ public sealed class NuxTComputeRenderer : IDisposable
         {
             _native.Dispatch(_nativeVariant, _graphOpcodes, new VeldridNuxTCompute.Parameters
             {
-                Width = width, Height = height, Sample = sampleIndex, Seed = settings.Seed, Bounces = settings.MaxBounces,
+                Width = width, Height = height, Sample = sampleIndex, Seed = settings.Seed,
+                Bounces = settings.MaxBounces,
                 Transparent = transparentBackground ? 1 : 0, Nodes = _nodeCount, Triangles = _triangleCount,
-                TlasNodes = _tlasNodeCount, Instances = _instanceCount, Points = _pointLightCount, Directions = _directionalLightCount,
-                Exposure = settings.Exposure, Fov = camera.VerticalFovRadians, Position = camera.Position, Forward = camera.Forward,
-                Right = camera.Right, Up = camera.Up, Far = camera.FarClip, Environment = scene.EnvironmentColor, Ambient = scene.AmbientLight,
-                HasVolumes = _hasVolumes ? 1 : 0, MaxSteps = settings.VolumeMaxSteps, LightSamples = settings.VolumeLightSamples,
-                VolumeShadows = settings.VolumeShadows ? 1 : 0, StepSize = settings.VolumeStepSize
+                TlasNodes = _tlasNodeCount, Instances = _instanceCount, Points = _pointLightCount,
+                Directions = _directionalLightCount,
+                Exposure = settings.Exposure, Fov = camera.VerticalFovRadians, Position = camera.Position,
+                Forward = camera.Forward,
+                Right = camera.Right, Up = camera.Up, Far = camera.FarClip, Environment = scene.EnvironmentColor,
+                Ambient = scene.AmbientLight,
+                HasVolumes = _hasVolumes ? 1 : 0, MaxSteps = settings.VolumeMaxSteps,
+                LightSamples = settings.VolumeLightSamples,
+                VolumeShadows = settings.VolumeShadows ? 1 : 0, StepSize = settings.VolumeStepSize,
+                EmitterCount = _emitterCount, EmitterRow = _emitterRow, EmitterWeight = _emitterWeight,
+                HdrOutput = 1
             }, _textureWidths, DispatchTileSize, MaxQueuedTileDispatches);
             return;
         }
+
         _gl.UseProgram(_program);
         for (int i = 0; i < _sceneTextures.Length; i++)
         {
             _gl.ActiveTexture((GLEnum)((int)GLEnum.Texture0 + i));
             _gl.BindTexture(GLEnum.Texture2D, _sceneTextures[i]);
         }
+
         _gl.BindImageTexture(0, _accumulationTexture, 0, false, 0, GLEnum.ReadWrite, InternalFormat.Rgba32f);
-        _gl.BindImageTexture(1, _outputTexture, 0, false, 0, GLEnum.WriteOnly, InternalFormat.Rgba8);
+        _gl.BindImageTexture(1, _outputTexture, 0, false, 0, GLEnum.WriteOnly, InternalFormat.Rgba32f);
         SetUniform("uNodeBounds", NodeBoundsTexture);
         SetUniform("uNodeData", NodeDataTexture);
         SetUniform("uTriangleIndices", TriangleIndexTexture);
@@ -1054,6 +1144,10 @@ public sealed class NuxTComputeRenderer : IDisposable
         SetUniform("uEnvironment", scene.EnvironmentColor);
         SetUniform("uAmbient", scene.AmbientLight);
         SetUniform("uShaderGraphData", ShaderGraphTexture);
+        SetUniform("uEmitterCount", _emitterCount);
+        SetUniform("uEmitterRow", _emitterRow);
+        SetUniform("uEmitterWeight", _emitterWeight);
+        SetUniform("uHdrOutput", 0);
         SetUniform("uHasVolumes", _hasVolumes ? 1 : 0);
         SetUniform("uVolumeStepSize", settings.VolumeStepSize);
         SetUniform("uVolumeMaxSteps", settings.VolumeMaxSteps);
@@ -1078,14 +1172,22 @@ public sealed class NuxTComputeRenderer : IDisposable
 
     private void SetUniform(string name, int value) => _gl.Uniform1(_gl.GetUniformLocation(_program, name), value);
     private void SetUniform(string name, float value) => _gl.Uniform1(_gl.GetUniformLocation(_program, name), value);
-    private void SetUniform(string name, Vector3 value) => _gl.Uniform3(_gl.GetUniformLocation(_program, name), value.X, value.Y, value.Z);
+
+    private void SetUniform(string name, Vector3 value) =>
+        _gl.Uniform3(_gl.GetUniformLocation(_program, name), value.X, value.Y, value.Z);
 
     public void Dispose()
     {
         if (_disposed)
             return;
         _disposed = true;
-        if (_native != null) { _native.Dispose(); _status = "Disposed"; return; }
+        if (_native != null)
+        {
+            _native.Dispose();
+            _status = "Disposed";
+            return;
+        }
+
         // The compute program is shared with startup warmup and retained for the OpenGL context lifetime.
         ReleaseSceneTextures();
         if (_accumulationTexture != 0)

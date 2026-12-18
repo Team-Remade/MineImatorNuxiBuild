@@ -275,8 +275,6 @@ public partial class Viewport
 
         if (finalOutput)
             EnsureNuxTSceneReady(owner, camera.Position);
-        if (_nuxtCapture is not null)
-            return default;
 
         if (_nuxtCachedScene is { } scene)
         {

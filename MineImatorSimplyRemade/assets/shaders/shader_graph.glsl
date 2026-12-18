@@ -13,7 +13,6 @@ uniform mat4 uShaderGraphView, uShaderGraphViewProj;
 uniform vec3 uShaderGraphBoundsMin, uShaderGraphBoundsSize;
 #else
 // Graph rows come first; path polylines follow in the same texture, addressed by absolute row.
-layout(binding = 15) uniform sampler2D uShaderGraphData;
 int gGraphRow = 0, gGraphCount = 0, gGraphOutputStart = 0, gGraphFlags = 0;
 float gGraphFrame = 0.0;
 ivec4 gGraphPaths = ivec4(-1);

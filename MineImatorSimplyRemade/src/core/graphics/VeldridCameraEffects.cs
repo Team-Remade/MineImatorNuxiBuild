@@ -340,6 +340,8 @@ internal static class VeldridCameraEffects
         });
     }
 
+    public static IVeldridPostEffect NuxTOutputTransform() => ColorManagement(true, 0, 0f, 2.2f, 0)!;
+
     /// <summary>Colour Correction effects followed by the camera material (see <c>ApplyColorCorrectionPass</c>).</summary>
     public static List<IVeldridPostEffect> ColorCorrection(CameraSceneObject? camera)
     {

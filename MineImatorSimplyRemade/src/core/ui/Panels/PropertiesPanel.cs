@@ -4432,8 +4432,16 @@ public partial class PropertiesPanel : UiPanel
             float outlineThickness = _currentObject.TextMeshOutlineThickness;
             Vector4 outlineColor = new(_currentObject.TextMeshOutlineColor.x, _currentObject.TextMeshOutlineColor.y,
                 _currentObject.TextMeshOutlineColor.z, _currentObject.TextMeshOutlineColor.w);
-            bool rebuild = ImGui.InputText(Localization.Label("text.panel.properties.base_string", "Base String"), ref baseText, 4096);
-            rebuild |= ImGui.InputText(Localization.Label("text.panel.properties.string_override", "String Override"), ref textOverride, 4096);
+            bool baseTextChanged = ImGui.InputText(Localization.Label("text.panel.properties.base_string", "Base String"), ref baseText, 4096);
+            if (baseTextChanged) _currentObject.TextMeshBaseString = baseText;
+            bool overrideChanged = ImGui.InputText(Localization.Label("text.panel.properties.string_override", "String Override"), ref textOverride, 4096);
+            if (overrideChanged)
+            {
+                _currentObject.TextMeshStringOverride = textOverride;
+                Timeline?.RecordAutoKeyframe(_currentObject, "text.string");
+            }
+            RegisterPropertyContext("text.string");
+            bool rebuild = baseTextChanged || overrideChanged;
             UiText.Disabled(Localization.T("text.panel.properties.leave_override_empty_to_use_the_base_string_animate_this_value_for_text_changes"));
 
             string fontLabel = string.Equals(_currentObject.TextMeshFontPath, "minecraftia", StringComparison.OrdinalIgnoreCase)
@@ -4451,7 +4459,7 @@ public partial class PropertiesPanel : UiPanel
                     rebuild = true;
                 }
             }
-            if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) { _ctxPropertyPath = "text.font"; _openPropContextMenu = true; }
+            RegisterPropertyContext("text.font");
             ImGui.SameLine();
             if (ImGui.Button("Minecraftia##textMeshFontMinecraftia"))
             {
@@ -4459,6 +4467,7 @@ public partial class PropertiesPanel : UiPanel
                 Timeline?.RecordAutoKeyframe(_currentObject, "text.font");
                 rebuild = true;
             }
+            RegisterPropertyContext("text.font");
             ImGui.SameLine();
             if (ImGui.Button(Localization.Label("text.panel.properties.system_default", "System Default##textMeshFontDefault")))
             {
@@ -4466,6 +4475,7 @@ public partial class PropertiesPanel : UiPanel
                 Timeline?.RecordAutoKeyframe(_currentObject, "text.font");
                 rebuild = true;
             }
+            RegisterPropertyContext("text.font");
 
             string[] horizontalOptions = [Localization.T("text.panel.properties.left"), Localization.T("text.panel.properties.center"), Localization.T("text.panel.properties.right")];
             if (ImGui.Combo(Localization.Label("text.panel.properties.horizontal_alignment", "Horizontal Alignment"), ref horizontalAlignment, horizontalOptions, horizontalOptions.Length))
@@ -4492,19 +4502,36 @@ public partial class PropertiesPanel : UiPanel
                     Timeline?.RecordAutoKeyframe(_currentObject, "text.outline.r"); Timeline?.RecordAutoKeyframe(_currentObject, "text.outline.g");
                     Timeline?.RecordAutoKeyframe(_currentObject, "text.outline.b"); Timeline?.RecordAutoKeyframe(_currentObject, "text.outline.a"); rebuild = true;
                 }
+                RegisterPropertyContext("text.outline.r", "text.outline.g", "text.outline.b", "text.outline.a");
                 if (ImGui.DragFloat(Localization.Label("text.panel.properties.outline_thickness", "Outline Thickness"), ref outlineThickness, 0.1f, 0f, 64f, "%.1f"))
                 { _currentObject.TextMeshOutlineThickness = Math.Clamp(outlineThickness, 0f, 64f); Timeline?.RecordAutoKeyframe(_currentObject, "text.outline_thickness"); rebuild = true; }
                 if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) { _ctxPropertyPath = "text.outline_thickness"; _openPropContextMenu = true; }
             }
 
-            rebuild |= ImGui.Checkbox(Localization.Label("text.panel.properties.3d_extruded", "3D (Extruded)"), ref extruded);
+            if (ImGui.Checkbox(Localization.Label("text.panel.properties.3d_extruded", "3D (Extruded)"), ref extruded))
+            {
+                _currentObject.TextMeshExtruded = extruded;
+                Timeline?.RecordAutoKeyframe(_currentObject, "text.extruded");
+                rebuild = true;
+            }
+            RegisterPropertyContext("text.extruded");
             if (extruded)
-                rebuild |= ImGui.DragFloat(Localization.Label("text.panel.properties.extrusion_depth", "Extrusion Depth"), ref extrusionDepth, 0.005f, 0.001f, 10f, "%.3f");
+            {
+                if (ImGui.DragFloat(Localization.Label("text.panel.properties.extrusion_depth", "Extrusion Depth"), ref extrusionDepth, 0.005f, 0.001f, 10f, "%.3f"))
+                {
+                    _currentObject.TextMeshExtrusionDepth = Math.Clamp(extrusionDepth, 0.001f, 10f);
+                    Timeline?.RecordAutoKeyframe(_currentObject, "text.extrusion_depth");
+                    rebuild = true;
+                }
+                RegisterPropertyContext("text.extrusion_depth");
+            }
             if (ImGui.Checkbox(Localization.Label("text.panel.properties.face_camera", "Face Camera"), ref faceCamera))
             {
                 _currentObject.TextMeshFaceCamera = faceCamera;
+                Timeline?.RecordAutoKeyframe(_currentObject, "text.face_camera");
                 ProjectManager.Instance.SetDirty(true);
             }
+            RegisterPropertyContext("text.face_camera");
             if (rebuild)
             {
                 _currentObject.TextMeshBaseString = baseText;

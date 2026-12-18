@@ -151,6 +151,34 @@ internal static partial class Program
                 return 1;
             }
         }
+        if (args.Contains("--nuxt-viewport", StringComparer.Ordinal))
+        {
+            try
+            {
+                RunNuxTViewportPreparationTests();
+                Console.WriteLine("PASS NuxT viewport scan lifecycle and cached-image invalidation");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        if (args.Contains("--nuxt-emission", StringComparer.Ordinal))
+        {
+            try
+            {
+                RunNuxTEmissionTests();
+                Console.WriteLine("PASS NuxT emissive triangle lighting and occlusion");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
         if (args.Contains("--nuxt", StringComparer.Ordinal))
         {
             try
@@ -635,6 +663,7 @@ internal static partial class Program
             ("Frames ImGui timeline context menu and localization", FramesContextMenu),
             ("Frames interpolation families, Bezier controls, selection and persistence", FramesInterpolation),
             ("Frames timeline length survives refresh and extends for real keys", FramesTimelineLength),
+            ("Frames Text Mesh properties key, interpolate, hold discrete values and seek backward", FramesTextMeshKeyframes),
             ("Frames backward seeking before first keys matches export", FramesBackwardSeekBeforeFirstKey),
             ("Frames timeline maximum accepts typed edits without losing focus", FramesTimelineMaxInput),
             ("Frames timeline hover navigation and wheel zoom", FramesTimelineShortcuts),

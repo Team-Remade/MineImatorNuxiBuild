@@ -23,6 +23,7 @@ internal static partial class Program
                    normalized.DenoiserEnabled,
             "NuxT settings must clamp invalid and out-of-range values.");
         NuxTVolumeSettingsChecks();
+        RunNuxTEmissionTests();
 
         var animatedTexture = new NuxTTexture([255, 0, 0, 255, 0, 0, 255, 255], 1, 2);
         var firstAnimatedFrame = new NuxTMaterial(Vector3.One, Vector3.Zero, AlbedoTexture: animatedTexture,
@@ -484,6 +485,12 @@ internal static partial class Program
         NuxTScene? initialScene = cachedSceneField.GetValue(viewport) as NuxTScene;
         NuxTAssert(initialScene is { TriangleCount: 1 }, "The viewport must accept the completed prepared scene.");
 
+        object mainOutput = InvokeNuxTViewportMethod(viewport, "GetNuxTViewOutput", viewport, false)!;
+        FieldInfo outputTextureField = mainOutput.GetType().GetField("Texture", flags)!;
+        FieldInfo outputCurrentField = mainOutput.GetType().GetField("IsCurrent", flags)!;
+        outputTextureField.SetValue(mainOutput, 123u);
+        outputCurrentField.SetValue(mainOutput, true);
+
         object scan = InvokeNuxTViewportMethod(viewport, "CreateNuxTScan", viewport, new vec3(0f), false)!;
         HashCode unchangedStamp = (HashCode)scan.GetType().GetField("Hash", flags)!.GetValue(scan)!;
         captureStampField.SetValue(viewport, unchangedStamp.ToHashCode());
@@ -497,6 +504,21 @@ internal static partial class Program
             "An unchanged scene check after camera movement must retain the prepared geometry.");
         NuxTAssert(sceneBuilder.Status == "Ready",
             "An unchanged scene check after camera movement must retain the prepared geometry and avoid another build.");
+
+        viewport.SceneObjects.AddRange(Enumerable.Range(0, 600)
+            .Select(index => new SceneObject { Name = $"NuxT scan slice {index}" }));
+        InvokeNuxTViewportMethod(viewport, "EnsureNuxTSceneScan", viewport, new vec3(3f, 2f, 1f));
+        InvokeNuxTViewportMethod(viewport, "ProcessNuxTCaptureSlice", viewport, new vec3(3f, 2f, 1f));
+        NuxTAssert(captureField.GetValue(viewport) is not null &&
+                   ReferenceEquals(cachedSceneField.GetValue(viewport), initialScene),
+            "A multi-slice scene check must keep the last completed NuxT scene available until the check finishes.");
+        object retainedImage = typeof(Viewport).GetMethod("CurrentNuxTImage", BindingFlags.Static | BindingFlags.NonPublic)!
+            .Invoke(null, [mainOutput])!;
+        uint retainedTexture = (uint)retainedImage.GetType().GetProperty("GlTexture", flags)!.GetValue(retainedImage)!;
+        NuxTAssert(retainedTexture == 123u && (bool)outputCurrentField.GetValue(mainOutput)!,
+            "A valid per-view NuxT image must remain available while an incremental scene check is pending.");
+        captureField.SetValue(viewport, null);
+        viewport.SceneObjects.Clear();
 
         var bentObject = new SceneObject { Name = "NuxT bend edit" };
         var bentMesh = new Mesh(null!)
@@ -516,6 +538,8 @@ internal static partial class Program
         InvokeNuxTViewportMethod(viewport, "ProcessNuxTCaptureSlice", viewport, new vec3(3f, 2f, 1f));
         NuxTAssert(cachedSceneField.GetValue(viewport) is null && captureField.GetValue(viewport) is not null,
             "Changing a paused mesh bend must invalidate the cached scene and begin a replacement capture.");
+        NuxTAssert(!(bool)outputCurrentField.GetValue(mainOutput)!,
+            "A detected scene edit must invalidate the previously traced per-view image.");
 
         deadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < deadline && cachedSceneField.GetValue(viewport) is null)
@@ -581,7 +605,6 @@ internal static partial class Program
             "Toggling fill shadows refreshes NuxT directional visibility without rebuilding geometry.");
 
         var previewViewport = new Viewport { IsPreviewViewport = true, MainViewport = viewport };
-        object mainOutput = InvokeNuxTViewportMethod(viewport, "GetNuxTViewOutput", viewport, false)!;
         object previewOutput = InvokeNuxTViewportMethod(viewport, "GetNuxTViewOutput", previewViewport, false)!;
         NuxTAssert(!ReferenceEquals(mainOutput, previewOutput),
             "The main viewport and camera preview must accumulate NuxT samples in independent output states.");
@@ -1252,6 +1275,65 @@ internal static partial class Program
         new Vector3(-2f, -2f, z), new Vector3(2f, -2f, z), new Vector3(0f, 2f, z),
         Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ,
         Vector2.Zero, Vector2.UnitX, Vector2.UnitY, material);
+
+    private static void RunNuxTEmissionTests()
+    {
+        NuxTTriangle sourceEmitter = NuxTTriangleAtZ(2f,
+            new NuxTMaterial(Vector3.Zero, new Vector3(4f)));
+        NuxTTriangle emissiveSurface = sourceEmitter with
+        {
+            A = sourceEmitter.B,
+            B = sourceEmitter.A,
+            NormalA = -Vector3.UnitZ,
+            NormalB = -Vector3.UnitZ,
+            NormalC = -Vector3.UnitZ
+        };
+        NuxTTriangle receiver = NuxTTriangleAtZ(0f, new NuxTMaterial(Vector3.One, Vector3.Zero));
+        var directEmissionScene = new NuxTScene(
+        [
+            receiver,
+            emissiveSurface
+        ], Vector3.Zero);
+        Vector3 directlyLit = directEmissionScene.TraceRay(new Vector3(0f, 0f, 0.5f), -Vector3.UnitZ, 0, 29);
+        NuxTAssert(directlyLit.LengthSquared() > 0.01f,
+            "An emissive triangle must directly light a visible diffuse surface even with no path bounces.");
+
+        Vector3 TraceEmitter(NuxTMaterial material) => new NuxTScene(
+            [receiver, emissiveSurface with { Material = material }], Vector3.Zero)
+            .TraceRay(new Vector3(0f, 0f, 0.5f), -Vector3.UnitZ, 0, 29);
+        Vector3 halfAlphaEmission = TraceEmitter(new NuxTMaterial(Vector3.Zero, new Vector3(4f), Alpha: 0.5f));
+        NuxTAssert(Vector3.Distance(halfAlphaEmission, directlyLit * 0.5f) < 1e-4f,
+            "Partially transparent emissive surfaces must contribute in proportion to their alpha.");
+        Vector3 clippedEmission = TraceEmitter(new NuxTMaterial(Vector3.Zero, new Vector3(4f), Alpha: 0.25f,
+            AlphaClipThreshold: 0.5f, AlphaClip: true));
+        NuxTAssert(clippedEmission.LengthSquared() < 1e-6f,
+            "Alpha-clipped emitter texels must not illuminate surfaces.");
+        Vector3 greenTextureEmission = TraceEmitter(new NuxTMaterial(Vector3.Zero, new Vector3(4f),
+            EmissionTexture: new NuxTTexture([0, 255, 0, 255], 1, 1)));
+        NuxTAssert(greenTextureEmission.Y > 0.01f && greenTextureEmission.X < 1e-6f &&
+                   greenTextureEmission.Z < 1e-6f,
+            "Emissive lighting must sample the emitter's emission texture at the chosen surface UV.");
+
+        var overrideScene = NuxTScene.CreateInstances(
+        [
+            new NuxTSceneInstance([receiver], Matrix4x4.Identity),
+            new NuxTSceneInstance([emissiveSurface with { Material = new NuxTMaterial(Vector3.Zero, Vector3.Zero) }],
+                Matrix4x4.Identity, MaterialOverride: new NuxTMaterial(Vector3.Zero, new Vector3(4f)))
+        ], Vector3.Zero);
+        Vector3 overrideEmission = overrideScene.TraceRay(new Vector3(0f, 0f, 0.5f), -Vector3.UnitZ, 0, 29);
+        NuxTAssert(Vector3.Distance(overrideEmission, directlyLit) < 1e-4f,
+            "Emitter sampling must honor instance material overrides.");
+
+        var occludedEmitterScene = new NuxTScene(
+        [
+            receiver,
+            NuxTTriangleAtZ(1f, new NuxTMaterial(Vector3.One, Vector3.Zero)),
+            emissiveSurface
+        ], Vector3.Zero);
+        Vector3 occludedLight = occludedEmitterScene.TraceRay(new Vector3(0f, 0f, 0.5f), -Vector3.UnitZ, 0, 29);
+        NuxTAssert(occludedLight.LengthSquared() < 1e-6f,
+            "Opaque surfaces must block directly sampled emissive-triangle lighting.");
+    }
 
     private static void NuxTAssert(bool condition, string message)
     {

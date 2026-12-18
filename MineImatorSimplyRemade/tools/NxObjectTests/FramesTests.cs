@@ -657,6 +657,179 @@ internal static partial class Program
         }
     }
 
+    private static unsafe void FramesTextMeshKeyframes(Fixture fixture)
+    {
+        var previous = ImGui.GetCurrentContext();
+        var context = ImGui.CreateContext();
+        SelectionManager.Instance.ClearSelection();
+        try
+        {
+            var io = ImGui.GetIO();
+            io.IniFilename = null;
+            io.LogFilename = null;
+            io.DisplaySize = new System.Numerics.Vector2(1000, 1800);
+            io.DeltaTime = 1f / 60f;
+            io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures;
+            var obj = Node("Text mesh");
+            obj.ObjectType = "Text Mesh";
+            obj.SpawnCategory = "Primitives";
+            obj.TextMeshBaseString = "Base text";
+            obj.TextMeshStringOverride = "";
+            var timeline = FramesTimeline(obj);
+            timeline.SetCurrentFrame(7);
+            var panel = new PropertiesPanel { Viewport = timeline.Viewport, Timeline = timeline };
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            typeof(PropertiesPanel).GetField("_currentObject", flags)!.SetValue(panel, obj);
+            var contextPath = typeof(PropertiesPanel).GetField("_ctxPropertyPath", flags)!;
+            var openContext = typeof(PropertiesPanel).GetField("_openPropContextMenu", flags)!;
+            var drawProperties = typeof(PropertiesPanel).GetMethod("RenderObjectProperties", flags)!;
+            var drawContext = typeof(PropertiesPanel).GetMethod("RenderPropertyContextMenu", flags)!;
+            string addKeyLabel = Localization.Label("text.panel.properties.add_keyframe_at_current_frame",
+                "Add Keyframe at Current Frame");
+            bool showContext = false;
+            uint hovered = 0, addKeyId = 0;
+            System.Numerics.Vector2 popupPosition = default, popupSize = default;
+            void Draw(float x = -100, float y = -100, bool left = false, bool right = false)
+            {
+                io.AddMousePosEvent(x, y);
+                io.AddMouseButtonEvent(0, left);
+                io.AddMouseButtonEvent(1, right);
+                ImGui.NewFrame();
+                ImGui.SetNextWindowPos(new System.Numerics.Vector2(10, 10), ImGuiCond.Always);
+                ImGui.SetNextWindowSize(new System.Numerics.Vector2(700, 1700), ImGuiCond.Always);
+                ImGui.Begin("Text mesh properties");
+                if (ImGui.BeginTabBar("Text mesh properties tabs") &&
+                    ImGui.BeginTabItem(Localization.Label("text.common.object", "Object")))
+                {
+                    ImGui.BeginChild("##ObjectProperties", System.Numerics.Vector2.Zero, ImGuiChildFlags.AlwaysUseWindowPadding);
+                    ImGui.GetStateStorage().SetInt(ImGui.GetID(Localization.Label("text.common.text_mesh", "Text Mesh")), 1);
+                    drawProperties.Invoke(panel, null);
+                    ImGui.EndChild();
+                    ImGui.EndTabItem();
+                    ImGui.EndTabBar();
+                }
+                if ((bool)openContext.GetValue(panel)!)
+                {
+                    openContext.SetValue(panel, false);
+                    if (showContext)
+                    {
+                        typeof(PropertiesPanel).GetField("_propertyContextObject", flags)!.SetValue(panel, obj);
+                        ImGui.OpenPopup("##prop_keyframe_ctx");
+                    }
+                }
+                if (showContext)
+                {
+                    drawContext.Invoke(panel, null);
+                    if (ImGui.BeginPopup("##prop_keyframe_ctx"))
+                    {
+                        popupPosition = ImGui.GetWindowPos();
+                        popupSize = ImGui.GetWindowSize();
+                        addKeyId = ImGui.GetID(addKeyLabel);
+                        ImGui.EndPopup();
+                    }
+                }
+                hovered = context.HoveredId;
+                ImGui.End();
+                ImGui.Render();
+            }
+
+            Draw();
+            Draw();
+            float overrideY = -1;
+            for (int y = 50; y < 1650; y += 3)
+            {
+                contextPath.SetValue(panel, null);
+                Draw(45, y, right: true);
+                bool found = (string?)contextPath.GetValue(panel) == "text.string";
+                Draw();
+                if (found) { overrideY = y; break; }
+            }
+            Check(overrideY >= 0, "String Override exposes a property context menu");
+            showContext = true;
+            Draw(45, overrideY, right: true);
+            Draw(45, overrideY);
+            Draw();
+            float addKeyY = -1;
+            for (int y = (int)popupPosition.Y + 4; y < popupPosition.Y + popupSize.Y - 4; y++)
+            {
+                Draw(popupPosition.X + 20, y);
+                if (hovered == addKeyId) { addKeyY = y; break; }
+            }
+            Check(addKeyY >= 0, "String Override menu offers manual keying");
+            Draw(popupPosition.X + 20, addKeyY, left: true);
+            Draw(popupPosition.X + 20, addKeyY);
+            Draw();
+            Equal("", obj.Keyframes["text.string"].Single(key => key.Frame == 7).Value,
+                "Manual key preserves an empty String Override instead of capturing Base String");
+
+            var propertyPaths = (IEnumerable<string>)typeof(Timeline).GetMethod("GetKeyframePropertyPaths",
+                BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [obj])!;
+            foreach (string path in new[] { "text.string", "text.font", "text.extruded", "text.extrusion_depth",
+                         "text.face_camera", "text.horizontal_alignment", "text.vertical_alignment", "text.antialiasing",
+                         "text.font_size", "text.outline_enabled", "text.outline_thickness", "text.outline.r",
+                         "text.outline.g", "text.outline.b", "text.outline.a" })
+                Check(propertyPaths.Contains(path), $"Text Mesh whole-object keying includes {path}");
+            Check(!propertyPaths.Contains("text.base_string"), "Base String is not a keyframe channel");
+
+            typeof(Timeline).GetField("_autoKeyframe", flags)!.SetValue(timeline, true);
+            timeline.SetCurrentFrame(10);
+            obj.TextMeshStringOverride = "Animated text";
+            timeline.RecordAutoKeyframe(obj, "text.string");
+            Equal("Animated text", obj.Keyframes["text.string"].Single(key => key.Frame == 10).Value,
+                "Auto-key records the String Override channel");
+
+            obj.TextMeshFontSize = 20f;
+            timeline.AddKeyframeForProperty(obj, "text.font_size", 0);
+            obj.TextMeshFontSize = 40f;
+            timeline.AddKeyframeForProperty(obj, "text.font_size", 10);
+            obj.TextMeshExtrusionDepth = 0.1f;
+            timeline.AddKeyframeForProperty(obj, "text.extrusion_depth", 0);
+            obj.TextMeshExtrusionDepth = 0.5f;
+            timeline.AddKeyframeForProperty(obj, "text.extrusion_depth", 10);
+            obj.TextMeshOutlineColor = GlmSharp.vec4.Zero;
+            foreach (string component in new[] { "r", "g", "b", "a" })
+                timeline.AddKeyframeForProperty(obj, $"text.outline.{component}", 0);
+            obj.TextMeshOutlineColor = new GlmSharp.vec4(0.2f, 0.4f, 0.6f, 0.8f);
+            foreach (string component in new[] { "r", "g", "b", "a" })
+                timeline.AddKeyframeForProperty(obj, $"text.outline.{component}", 10);
+            obj.TextMeshExtruded = false;
+            obj.TextMeshFaceCamera = false;
+            timeline.AddKeyframeForProperty(obj, "text.extruded", 0);
+            timeline.AddKeyframeForProperty(obj, "text.face_camera", 0);
+            obj.TextMeshExtruded = true;
+            obj.TextMeshFaceCamera = true;
+            timeline.AddKeyframeForProperty(obj, "text.extruded", 10);
+            timeline.AddKeyframeForProperty(obj, "text.face_camera", 10);
+
+            SelectionManager.Instance.SelectObject(obj);
+            typeof(Timeline).GetMethod("RebuildDisplayRows", flags)!.Invoke(timeline, null);
+            var rows = (List<TimelineProperty>)typeof(Timeline).GetField("_displayRows", flags)!.GetValue(timeline)!;
+            foreach (string path in new[] { "text.string", "text.extruded", "text.extrusion_depth", "text.face_camera" })
+                Check(rows.Any(row => row.Object == obj && row.PropertyPath == path), $"Timeline displays {path}");
+            Check(!rows.Any(row => row.PropertyPath == "text.base_string"), "Timeline has no Base String row");
+
+            timeline.SetCurrentFrame(5);
+            Equal("", timeline.GetPropertyValue(obj, "text.string"), "String Override holds the previous discrete value");
+            Equal("Base text", obj.GetEffectiveTextMeshString(), "Empty override falls back to Base String");
+            Near(30f, obj.TextMeshFontSize, "Font Size interpolates during playback");
+            Near(0.3f, obj.TextMeshExtrusionDepth, "Extrusion Depth interpolates during playback");
+            Near(0.1f, obj.TextMeshOutlineColor.x, "Outline Color interpolates during playback");
+            Check(!obj.TextMeshExtruded && !obj.TextMeshFaceCamera, "Text toggles hold their earlier values between keys");
+            timeline.SetCurrentFrame(10);
+            Equal("Animated text", timeline.GetPropertyValue(obj, "text.string"), "String Override applies at its key");
+            Check(obj.TextMeshExtruded && obj.TextMeshFaceCamera, "Extrusion and Face Camera apply at their keys");
+            timeline.SetCurrentFrame(0);
+            Equal("", timeline.GetPropertyValue(obj, "text.string"), "Backward seeking restores the empty override");
+            Equal("Base text", obj.TextMeshBaseString, "Timeline playback never animates Base String");
+        }
+        finally
+        {
+            SelectionManager.Instance.ClearSelection();
+            ImGui.DestroyContext(context);
+            ImGui.SetCurrentContext(previous);
+        }
+    }
+
     private static float FrameValue(SceneObject obj, string path, int frame) =>
         Convert.ToSingle(obj.Keyframes[path].Single(key => key.Frame == frame).Value is JsonElement json
             ? json.GetSingle() : obj.Keyframes[path].Single(key => key.Frame == frame).Value);

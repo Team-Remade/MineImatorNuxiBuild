@@ -30,13 +30,15 @@ def native_source(source, constant_graphs):
     if count != 16:
         raise ValueError(f"Expected 16 scene textures, found {count}")
     start = source.index("uniform int uWidth;")
-    end = source.index("#endif", source.index("uniform float uVolumeStepSize;", start)) + len("#endif")
-    fields = source[start:end].replace("#if NUXT_VOLUMES", "").replace("#endif", "").replace("uniform ", "")
+    end_marker = "uniform int uHdrOutput;"
+    end = source.index(end_marker, start) + len(end_marker)
+    fields = source[start:end].replace("uniform ", "")
     fields = fields.replace(" = 3.402823e+38", "")
     source = source[:start] + "layout(std140, set = 1, binding = 0) uniform Parameters {\n" + fields + "\n};" + source[end:]
     source = source.replace("layout(rgba32f, binding = 0) uniform image2D AccumulationImage;",
                             "layout(std430, set = 2, binding = 0) buffer Accumulation { vec4 sums[]; };")
-    source = source.replace("layout(rgba8, binding = 1)", "layout(rgba8, set = 2, binding = 1)")
+    source = re.sub(r"layout\((rgba(?:8|32f)), binding = 1\)",
+                    r"layout(\1, set = 2, binding = 1)", source)
     source = source.replace("imageLoad(AccumulationImage, pixel)", "sums[pixel.y * uWidth + pixel.x]")
     if constant_graphs:
         # A graph with no emitted instructions has only literals and implicit position/UV

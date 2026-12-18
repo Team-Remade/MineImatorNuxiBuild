@@ -161,6 +161,9 @@ public partial class Timeline : UiPanel
     {
         ("Text", "text.string"),
         ("Font", "text.font"),
+        ("3D (Extruded)", "text.extruded"),
+        ("Extrusion Depth", "text.extrusion_depth"),
+        ("Face Camera", "text.face_camera"),
         ("Horizontal Alignment", "text.horizontal_alignment"),
         ("Vertical Alignment", "text.vertical_alignment"),
         ("Antialiasing", "text.antialiasing"),
@@ -3104,6 +3107,7 @@ public partial class Timeline : UiPanel
         var rotatedObjects = new HashSet<string>();
         var animatedModifiers = new Dictionary<(SceneObject Owner, string Id), SceneModifier>();
         var sampleFrames = new Dictionary<SceneObject, int>();
+        var textMeshesToRebuild = new HashSet<SceneObject>();
         // Each bend axis is its own channel; refresh a bone's bend visuals once, after all of them are applied.
         using var bendRefresh = MiBoneSceneObject.BeginBendRefreshBatch();
         // Resolving each track's owner by searching the scene made every playback frame cost tracks x objects.
@@ -3159,13 +3163,15 @@ public partial class Timeline : UiPanel
 
             object? value = InterpolateKeyframes(keyframes, propertyPath, sampleFrame);
             if (value != null)
-                SetPropertyValue(target, propertyPath, value);
+                SetPropertyValue(target, propertyPath, value, textMeshesToRebuild);
         }
         foreach (var (key, modifier) in animatedModifiers)
         {
             key.Owner.Modifiers[key.Owner.Modifiers.FindIndex(entry => entry.Id == key.Id)] = modifier.Validated();
             if (modifier.Type == SceneModifierType.FollowPath) key.Owner.SetEvaluatedPathFrame(null);
         }
+        foreach (var obj in textMeshesToRebuild)
+            TextMeshFactory.Rebuild(obj);
     }
 
     /// <summary>
@@ -3199,6 +3205,7 @@ public partial class Timeline : UiPanel
         // previous keyframe's value with no blending.
         if (path == "visible" || path == "camera.active" || path == "camera.orbit_enabled" || path == "camera.orbit_look_at" ||
             path == "material.pbr_enabled" || path == "item.slot" || path == "item.custom_slot" ||
+            path == "text.extruded" || path == "text.face_camera" ||
             path == "text.horizontal_alignment" || path == "text.vertical_alignment" ||
             path == "text.antialiasing" || path == "text.outline_enabled" ||
             path == "particle.emitting" || path == "particle.freeze" || path == "particle.one_shot" || path == "particle.amount" ||
@@ -3495,7 +3502,7 @@ public partial class Timeline : UiPanel
 
     internal object GetPropertyValue(SceneObject obj, string path)
     {
-        if (path == "text.string") return obj.GetEffectiveTextMeshString();
+        if (path == "text.string") return obj.TextMeshStringOverride;
         if (path == "material.normal_texture") return obj.NormalTexturePath;
         if (TryGetCameraEffectChannel(obj, path, "enabled", out var toggleEffect)) return toggleEffect.Enabled ? 1f : 0f;
         if (TryGetCameraEffectChannel(obj, path, "lens_dirt.texture", out var textureEffect)) return textureEffect.LensDirt.TexturePath;
@@ -3647,6 +3654,9 @@ public partial class Timeline : UiPanel
                 case "text":
                     return comp switch
                     {
+                        "extruded" => obj.TextMeshExtruded ? 1f : 0f,
+                        "extrusion_depth" => obj.TextMeshExtrusionDepth,
+                        "face_camera" => obj.TextMeshFaceCamera ? 1f : 0f,
                         "horizontal_alignment" => obj.TextMeshHorizontalAlignment,
                         "vertical_alignment" => obj.TextMeshVerticalAlignment,
                         "antialiasing" => obj.TextMeshAntialiasing ? 1f : 0f,
@@ -3901,7 +3911,16 @@ public partial class Timeline : UiPanel
         return (angles - previous).LengthSqr <= (alternative - previous).LengthSqr ? angles : alternative;
     }
 
-    internal void SetPropertyValue(SceneObject obj, string path, object rawValue)
+    private static void RequestTextMeshRebuild(SceneObject obj, HashSet<SceneObject>? textMeshesToRebuild)
+    {
+        if (textMeshesToRebuild != null)
+            textMeshesToRebuild.Add(obj);
+        else
+            TextMeshFactory.Rebuild(obj);
+    }
+
+    internal void SetPropertyValue(SceneObject obj, string path, object rawValue,
+        HashSet<SceneObject>? textMeshesToRebuild = null)
     {
         if (TryGetCameraEffectChannel(obj, path, "lens_dirt.texture", out var textureEffect))
         {
@@ -3919,7 +3938,7 @@ public partial class Timeline : UiPanel
                 if (obj.TextMeshStringOverride != text)
                 {
                     obj.TextMeshStringOverride = text;
-                    TextMeshFactory.Rebuild(obj);
+                    RequestTextMeshRebuild(obj, textMeshesToRebuild);
                 }
             }
             else
@@ -4087,7 +4106,11 @@ public partial class Timeline : UiPanel
         {
             string font = rawValue is JsonElement json && json.ValueKind == JsonValueKind.String
                 ? json.GetString() ?? "" : Convert.ToString(rawValue, CultureInfo.InvariantCulture) ?? "";
-            if (obj.TextMeshFontPath != font) { obj.TextMeshFontPath = font; TextMeshFactory.Rebuild(obj); }
+            if (obj.TextMeshFontPath != font)
+            {
+                obj.TextMeshFontPath = font;
+                RequestTextMeshRebuild(obj, textMeshesToRebuild);
+            }
             return;
         }
         if (!TryConvertKeyframeValue(rawValue, out float value) || !float.IsFinite(value)) return;
@@ -4203,6 +4226,9 @@ public partial class Timeline : UiPanel
                         bool changed = false;
                         switch (comp)
                         {
+                            case "extruded": changed = obj.TextMeshExtruded != (value >= .5f); obj.TextMeshExtruded = value >= .5f; break;
+                            case "extrusion_depth": changed = MathF.Abs(obj.TextMeshExtrusionDepth - value) > .001f; obj.TextMeshExtrusionDepth = Math.Clamp(value, 0.001f, 10f); break;
+                            case "face_camera": obj.TextMeshFaceCamera = value >= .5f; break;
                             case "horizontal_alignment": changed = obj.TextMeshHorizontalAlignment != (int)value; obj.TextMeshHorizontalAlignment = Math.Clamp((int)value, 0, 2); break;
                             case "vertical_alignment": changed = obj.TextMeshVerticalAlignment != (int)value; obj.TextMeshVerticalAlignment = Math.Clamp((int)value, 0, 2); break;
                             case "antialiasing": changed = obj.TextMeshAntialiasing != (value >= .5f); obj.TextMeshAntialiasing = value >= .5f; break;
@@ -4210,7 +4236,7 @@ public partial class Timeline : UiPanel
                             case "outline_enabled": changed = obj.TextMeshOutlineEnabled != (value >= .5f); obj.TextMeshOutlineEnabled = value >= .5f; break;
                             case "outline_thickness": changed = MathF.Abs(obj.TextMeshOutlineThickness - value) > .001f; obj.TextMeshOutlineThickness = Math.Clamp(value, 0f, 64f); break;
                         }
-                        if (changed) TextMeshFactory.Rebuild(obj);
+                        if (changed) RequestTextMeshRebuild(obj, textMeshesToRebuild);
                         break;
                     }
                     case "position":
@@ -4510,7 +4536,11 @@ public partial class Timeline : UiPanel
                 vec4 c = obj.TextMeshOutlineColor;
                 switch (parts[2]) { case "r": c.x = value; break; case "g": c.y = value; break;
                     case "b": c.z = value; break; case "a": c.w = value; break; }
-                if (c != obj.TextMeshOutlineColor) { obj.TextMeshOutlineColor = c; TextMeshFactory.Rebuild(obj); }
+                if (c != obj.TextMeshOutlineColor)
+                {
+                    obj.TextMeshOutlineColor = c;
+                    RequestTextMeshRebuild(obj, textMeshesToRebuild);
+                }
                 break;
             }
             case 5 when parts[0] == "camera" && parts[1] == "effect" && parts[3] == "depth_of_field" && obj is CameraSceneObject camDof:

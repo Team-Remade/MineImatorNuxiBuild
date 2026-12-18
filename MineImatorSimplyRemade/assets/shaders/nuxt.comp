@@ -10,7 +10,7 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(rgba32f, binding = 0) uniform image2D AccumulationImage;
-layout(rgba8, binding = 1) writeonly uniform image2D OutputImage;
+layout(rgba32f, binding = 1) writeonly uniform image2D OutputImage;
 
 struct Triangle
 {
@@ -69,6 +69,7 @@ layout(binding = 11) uniform isampler2D uTlasData;
 layout(binding = 12) uniform isampler2D uTlasInstanceIndices;
 layout(binding = 13) uniform sampler2D uInstanceTransforms;
 layout(binding = 14) uniform isampler2D uInstanceInfo;
+layout(binding = 15) uniform sampler2D uShaderGraphData;
 
 uniform int uWidth;
 uniform int uHeight;
@@ -107,13 +108,15 @@ uniform vec3 uCameraUp;
 uniform float uCameraFarClip = 3.402823e+38;
 uniform vec3 uEnvironment;
 uniform vec3 uAmbient;
-#if NUXT_VOLUMES
 uniform int uHasVolumes;
 uniform int uVolumeMaxSteps;
 uniform int uVolumeLightSamples;
 uniform int uVolumeShadows;
 uniform float uVolumeStepSize;
-#endif
+uniform int uEmitterCount;
+uniform int uEmitterRow;
+uniform float uEmitterWeight;
+uniform int uHdrOutput;
 
 const float Pi = 3.14159265358979323846;
 const float RayEpsilon = 0.0005;
@@ -931,6 +934,80 @@ void AccumulateVolume(vec3 origin, vec3 direction, float segmentLength, int inst
 }
 #endif
 
+vec3 SampleEmissiveLighting(vec3 position, vec3 normal)
+{
+    if (uEmitterCount <= 0 || uEmitterWeight <= 0.0)
+        return vec3(0.0);
+
+    float target = RandomFloat() * uEmitterWeight;
+    int low = 0;
+    int high = uEmitterCount - 1;
+    for (int step = 0; step < 32 && low < high; step++)
+    {
+        int middle = (low + high) / 2;
+        vec4 middleEmitter = texelFetch(uShaderGraphData,
+            ivec2(middle % 1024, uEmitterRow + middle / 1024), 0);
+        if (middleEmitter.z < target)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+
+    vec4 emitter = texelFetch(uShaderGraphData, ivec2(low % 1024, uEmitterRow + low / 1024), 0);
+    float previousWeight = 0.0;
+    if (low > 0)
+    {
+        vec4 previous = texelFetch(uShaderGraphData,
+            ivec2((low - 1) % 1024, uEmitterRow + (low - 1) / 1024), 0);
+        previousWeight = previous.z;
+    }
+    float selectionProbability = (emitter.z - previousWeight) / uEmitterWeight;
+    if (selectionProbability <= 0.0)
+        return vec3(0.0);
+
+    int triangleIndex = int(emitter.x + 0.5);
+    int instanceIndex = int(emitter.y + 0.5);
+    Triangle triangle = LoadTriangle(triangleIndex, instanceIndex);
+    float root = sqrt(RandomFloat());
+    float second = RandomFloat();
+    vec3 barycentric = vec3(1.0 - root, root * (1.0 - second), root * second);
+    vec3 localPosition = triangle.A.xyz * barycentric.x + triangle.B.xyz * barycentric.y +
+                         triangle.C.xyz * barycentric.z;
+    vec3 lightPosition = TransformInstancePoint(instanceIndex, localPosition, false);
+    vec3 lightNormal = TransformInstanceNormal(instanceIndex,
+        InterpolatedNormal(triangle, barycentric));
+    vec2 uv = triangle.UvAB.xy * barycentric.x + triangle.UvAB.zw * barycentric.y +
+              triangle.UvC.xy * barycentric.z;
+    float area = 0.5 * length(cross(
+        TransformInstancePoint(instanceIndex, triangle.B.xyz, false) -
+            TransformInstancePoint(instanceIndex, triangle.A.xyz, false),
+        TransformInstancePoint(instanceIndex, triangle.C.xyz, false) -
+            TransformInstancePoint(instanceIndex, triangle.A.xyz, false)));
+    vec3 toLight = lightPosition - position;
+    float distanceSquared = dot(toLight, toLight);
+    if (area <= 1e-12 || distanceSquared <= RayEpsilon * RayEpsilon)
+        return vec3(0.0);
+    float distance = sqrt(distanceSquared);
+    vec3 direction = toLight / distance;
+    float surfaceCosine = max(0.0, dot(normal, direction));
+    float emitterCosine = abs(dot(lightNormal, -direction));
+    if (surfaceCosine <= 0.0 || emitterCosine <= 0.0)
+        return vec3(0.0);
+
+    vec4 surface = SampleAlbedo(triangle, uv);
+    if (triangle.Flags.x > 0.5 && surface.a < triangle.Material.z)
+        return vec3(0.0);
+    float opacity = triangle.Flags.x > 0.5 ? 1.0 : surface.a;
+    vec3 emission = SampleEmission(triangle, uv) * opacity;
+    if (max(emission.r, max(emission.g, emission.b)) <= 0.0)
+        return vec3(0.0);
+    vec3 visibility = ShadowTransmittance(position + normal * RayEpsilon, direction,
+        distance - 2.0 * RayEpsilon);
+    float geometryTerm = surfaceCosine * emitterCosine * area /
+                         (distanceSquared * selectionProbability * Pi);
+    return emission * geometryTerm * visibility;
+}
+
 vec3 EvaluateDirectLighting(vec3 position, vec3 normal)
 {
     vec3 result = vec3(0.0);
@@ -1011,7 +1088,7 @@ vec3 EvaluateDirectLighting(vec3 position, vec3 normal)
         }
         result += light.ColorEnergy.rgb * (light.ColorEnergy.w * cosine * spot * attenuation / Pi) * shadow;
     }
-    return result;
+    return result + SampleEmissiveLighting(position, normal);
 }
 
 vec3 CosineHemisphere(vec3 normal)
@@ -1051,6 +1128,7 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
     vec3 radiance = vec3(0.0);
     vec3 throughput = vec3(1.0);
     int transparentLayers = 0;
+    bool previousDiffuseBounce = false;
     float primaryRayLimit = min(uCameraFarClip / dot(direction, uCameraForward), 3.402823e+38);
 #if NUXT_VOLUMES
     int insideInstance = -1;
@@ -1076,8 +1154,12 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
             return TraceMiss(radiance, throughput, primaryHit, coverage);
 
         Triangle triangle = LoadTriangle(triangleIndex, instanceIndex);
+        bool hasGraph = false;
 #if NUXT_SURFACE_GRAPHS || NUXT_VOLUMES
         GraphMaterial graph = LoadGraphMaterial(triangle.MaterialIndex);
+#if NUXT_SURFACE_GRAPHS
+        hasGraph = graph.row >= 0;
+#endif
 #endif
         vec3 normal = TransformInstanceNormal(instanceIndex, InterpolatedNormal(triangle, barycentric));
 
@@ -1128,9 +1210,6 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
 
         vec2 uv = triangle.UvAB.xy * barycentric.x + triangle.UvAB.zw * barycentric.y + triangle.UvC.xy * barycentric.z;
         vec4 surface = SampleAlbedo(triangle, uv);
-#if NUXT_SURFACE_GRAPHS
-        bool hasGraph = graph.row >= 0;
-#endif
         bool backfacing = dot(normal, direction) > 0.0;
         vec3 facingNormal = backfacing ? -normal : normal;
         vec3 shadingNormal = facingNormal;
@@ -1195,6 +1274,8 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
             emission = triangle.Flags.z > 0.5 && bounce == 0 ? vec3(0.0) : GraphEmissionToLinear(graphSurface.emission);
         }
 #endif
+        if (previousDiffuseBounce && !hasGraph)
+            emission = vec3(0.0);
         float cosine = clamp(dot(-direction, normal), 0.0, 1.0);
         float f0 = water ? 0.02 : pow((ior - 1.0) / (ior + 1.0), 2.0) * specular * 2.0;
         float fresnel = f0 + (1.0 - f0) * pow(1.0 - cosine, 5.0);
@@ -1209,6 +1290,7 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
 
         vec3 nextDirection;
         bool refracted = false;
+        bool diffuseBounce = false;
         if (transmission > 0.0 && RandomFloat() < transmission)
         {
             // Glass: reflect with the Fresnel probability, otherwise refract through the surface.
@@ -1239,7 +1321,9 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
         {
             nextDirection = CosineHemisphere(normal);
             throughput *= albedo;
+            diffuseBounce = true;
         }
+        previousDiffuseBounce = diffuseBounce;
         if (bounce >= 3)
         {
             float survival = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 0.95);
@@ -1285,9 +1369,9 @@ void main()
     imageStore(AccumulationImage, pixel, accumulated);
     float coveredSamples = uTransparentBackground != 0 ? accumulated.a : float(uSampleIndex + 1);
     vec3 averageRadiance = coveredSamples > 0.0 ? accumulated.rgb / coveredSamples : vec3(0.0);
-    vec3 linearColor = max(vec3(0.0), averageRadiance * uExposure);
-    linearColor = linearColor / (vec3(1.0) + linearColor);
-    vec3 displayColor = vec3(LinearToSrgb(linearColor.r), LinearToSrgb(linearColor.g), LinearToSrgb(linearColor.b));
+    vec3 hdrColor = max(vec3(0.0), averageRadiance * uExposure);
+    vec3 mappedColor = hdrColor / (vec3(1.0) + hdrColor);
+    vec3 displayColor = vec3(LinearToSrgb(mappedColor.r), LinearToSrgb(mappedColor.g), LinearToSrgb(mappedColor.b));
     float alpha = uTransparentBackground != 0 ? accumulated.a / float(uSampleIndex + 1) : 1.0;
-    imageStore(OutputImage, pixel, vec4(displayColor, alpha));
+    imageStore(OutputImage, pixel, uHdrOutput != 0 ? vec4(hdrColor, alpha) : vec4(displayColor, alpha));
 }

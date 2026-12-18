@@ -3700,6 +3700,8 @@ public partial class Viewport : UiPanel
             if (VeldridCameraEffects.ColorManagement(colorManagement.Enabled, colorManagement.ToneMapper,
                     colorManagement.Exposure, colorManagement.Gamma, colorManagement.Look) is { } toneMap)
                 effects.Add(toneMap);
+            else if (UseNuxTRenderer && view != VeldridSceneRenderer.View.Feed)
+                effects.Add(VeldridCameraEffects.NuxTOutputTransform());
             effects.AddRange(VeldridCameraEffects.ColorCorrection(camera));
             effects.AddRange(VeldridCameraEffects.Vignette(camera));
             effects.AddRange(VeldridCameraEffects.ChromaticAberration(camera));
@@ -3808,12 +3810,14 @@ public partial class Viewport : UiPanel
             _cachedRenderItems, _cachedRenderItemsNoAo, _cachedOverlays);
         bool needsAuxiliaryAttachments = rendered || !forceUnshaded &&
             (_cachedRenderItems.Any(item => item.mesh.UsesScreenSpaceOptics) ||
-             _cachedRenderItemsNoAo.Any(item => item.mesh.UsesScreenSpaceOptics));
+             _cachedRenderItemsNoAo.Any(item => item.mesh.UsesScreenSpaceOptics)) ||
+            activeCamObj?.Effects.Any(effect => effect.Enabled && effect.Type == CameraEffectType.Outline) == true;
         renderer.BeginFrame(destination, width, height, view, projection,
             PropertiesPanel?.TransparentBackground == true ? Vector4.Zero :
                 new Vector4(background[0], background[1], background[2], background[3]), wireframe,
             fills, shadows ? () => RecordVeldridShadows(renderer, camera.Position, fills, shadowIndices) : null,
-            hdr: (renderedCombined || feed != null && combinedPass) && ResolveColorManagementSettings(PropertiesPanel, activeCamObj).Enabled,
+            hdr: (renderedCombined || feed != null && combinedPass) &&
+                 (ResolveColorManagementSettings(PropertiesPanel, activeCamObj).Enabled || trace),
             auxiliaryAttachments: needsAuxiliaryAttachments,
             fastPreview: !rendered && !forceUnshaded && !trace && !needsAuxiliaryAttachments);
         _cachedAllPointLights.Clear();

@@ -64,6 +64,37 @@ internal static partial class Program
                     byte[] expected = scene.RenderSample(camera, w, h, 0, settings.Seed, settings);
                     Check(ComparePixels(expected, first, 1).Outliers == 0 && ComparePixels(expected, pixels, 1).Outliers == 0,
                         "Textured odd-size multi-tile first and accumulated samples match CPU");
+                    NuxTTriangle receiver = NuxTTriangleAtZ(0f,
+                        new NuxTMaterial(Vector3.One, Vector3.Zero));
+                    NuxTTriangle emitter = NuxTTriangleAtZ(2f,
+                        new NuxTMaterial(Vector3.Zero, new Vector3(4f))) with
+                    {
+                        NormalA = -Vector3.UnitZ,
+                        NormalB = -Vector3.UnitZ,
+                        NormalC = -Vector3.UnitZ
+                    };
+                    var emissionCamera = camera with { Position = new Vector3(0f, 0f, 0.5f) };
+                    var emissionSettings = settings with { Samples = 1, MaxBounces = 0 };
+                    var emissiveScene = new NuxTScene([receiver, emitter], Vector3.Zero);
+                    Check(tracer.Render(emissiveScene, emissionCamera, 1, 1, emissionSettings,
+                        completeImmediately: true), tracer.Status);
+                    byte[] emissivePixel = ReadNativeRgba(harness.Device, tracer.NativeOutput.Target);
+                    float[] emissiveHdr = ReadNativeFloatRgba(harness.Device, tracer.NativeOutput.Target);
+                    byte[] emissiveReference = emissiveScene.RenderSample(emissionCamera, 1, 1, 0,
+                        emissionSettings.Seed, emissionSettings);
+                    Check(emissivePixel.Take(3).Any(channel => channel > 0) &&
+                          ComparePixels(emissiveReference, emissivePixel, 1).Outliers == 0,
+                        "Directly sampled emitter surfaces match the CPU reference with zero path bounces");
+                    Check(emissiveHdr.Take(3).Any(channel => channel > 1f),
+                        "Native NuxT output preserves unclipped HDR radiance for camera post-processing");
+                    var blockedEmitterScene = new NuxTScene(
+                        [receiver, NuxTTriangleAtZ(1f, new NuxTMaterial(Vector3.One, Vector3.Zero)), emitter],
+                        Vector3.Zero);
+                    Check(tracer.Render(blockedEmitterScene, emissionCamera, 1, 1, emissionSettings,
+                        completeImmediately: true), tracer.Status);
+                    byte[] blockedPixel = ReadNativeRgba(harness.Device, tracer.NativeOutput.Target);
+                    Check(blockedPixel.Take(3).All(channel => channel == 0),
+                        "Opaque scene geometry blocks directly sampled emitter surfaces");
                     Check(tracer.Render(scene, camera with { FarClip = 0.2f }, w, h, settings, transparentBackground: true),
                         "A clipped camera starts a fresh transparent request");
                     Equal(1, tracer.CompletedSamples, "Camera change resets accumulation");
@@ -119,7 +150,7 @@ internal static partial class Program
     private static byte[] ReadNativeRgba(GraphicsDevice device, Texture texture)
     {
         using var staging = device.ResourceFactory.CreateTexture(TextureDescription.Texture2D(texture.Width, texture.Height,
-            1, 1, PixelFormat.R8_G8_B8_A8_UNorm, TextureUsage.Staging));
+            1, 1, texture.Format, TextureUsage.Staging));
         using var commands = device.ResourceFactory.CreateCommandList();
         commands.Begin();
         commands.CopyTexture(texture, staging);
@@ -127,14 +158,58 @@ internal static partial class Program
         device.SubmitCommands(commands);
         device.WaitForIdle();
         var mapped = device.Map(staging, MapMode.Read);
-        int stride = (int)texture.Width * 4;
-        byte[] bytes = new byte[checked(stride * (int)texture.Height)];
+        int width = (int)texture.Width, height = (int)texture.Height;
+        byte[] bytes = new byte[checked(width * height * 4)];
         try
         {
-            for (int y = 0; y < texture.Height; y++)
-                Marshal.Copy(mapped.Data + (int)(y * mapped.RowPitch), bytes, y * stride, stride);
+            if (texture.Format == PixelFormat.R32_G32_B32_A32_Float)
+            {
+                float[] pixels = new float[checked(width * height * 4)];
+                for (int y = 0; y < height; y++)
+                    Marshal.Copy(mapped.Data + (int)(y * mapped.RowPitch), pixels, y * width * 4, width * 4);
+                for (int i = 0; i < width * height; i++)
+                {
+                    int offset = i * 4;
+                    NuxTScene.WriteRgba(bytes, offset,
+                        new Vector3(pixels[offset], pixels[offset + 1], pixels[offset + 2]), 1f);
+                    bytes[offset + 3] = (byte)Math.Clamp((int)MathF.Round(pixels[offset + 3] * 255f), 0, 255);
+                }
+            }
+            else
+            {
+                int stride = width * 4;
+                for (int y = 0; y < height; y++)
+                    Marshal.Copy(mapped.Data + (int)(y * mapped.RowPitch), bytes, y * stride, stride);
+            }
         }
         finally { device.Unmap(staging); }
         return bytes;
+    }
+
+    private static float[] ReadNativeFloatRgba(GraphicsDevice device, Texture texture)
+    {
+        if (texture.Format != PixelFormat.R32_G32_B32_A32_Float)
+            throw new InvalidOperationException($"Expected floating-point NuxT output, found {texture.Format}.");
+        using var staging = device.ResourceFactory.CreateTexture(TextureDescription.Texture2D(texture.Width, texture.Height,
+            1, 1, texture.Format, TextureUsage.Staging));
+        using var commands = device.ResourceFactory.CreateCommandList();
+        commands.Begin();
+        commands.CopyTexture(texture, staging);
+        commands.End();
+        device.SubmitCommands(commands);
+        device.WaitForIdle();
+        var mapped = device.Map(staging, MapMode.Read);
+        int width = (int)texture.Width, height = (int)texture.Height;
+        float[] pixels = new float[checked(width * height * 4)];
+        try
+        {
+            for (int y = 0; y < height; y++)
+                Marshal.Copy(mapped.Data + (int)(y * mapped.RowPitch), pixels, y * width * 4, width * 4);
+        }
+        finally
+        {
+            device.Unmap(staging);
+        }
+        return pixels;
     }
 }

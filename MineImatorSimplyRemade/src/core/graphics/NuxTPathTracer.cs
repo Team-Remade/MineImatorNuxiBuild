@@ -39,6 +39,7 @@ public sealed class NuxTTexture(byte[] pixels, int width, int height)
     public byte[] Pixels { get; } = pixels.Length == checked(width * height * 4)
         ? pixels
         : throw new ArgumentException("NuxT textures must contain RGBA8 pixels.", nameof(pixels));
+
     public int Width { get; } = width > 0 ? width : throw new ArgumentOutOfRangeException(nameof(width));
     public int Height { get; } = height > 0 ? height : throw new ArgumentOutOfRangeException(nameof(height));
 
@@ -130,6 +131,7 @@ public readonly record struct NuxTMaterial(
             Vector4 texel = texture.Sample(TransformUv(uv));
             color *= new Vector3(SrgbToLinear(texel.X), SrgbToLinear(texel.Y), SrgbToLinear(texel.Z));
         }
+
         return color;
     }
 
@@ -157,9 +159,13 @@ public readonly record struct NuxTMaterial(
         float maximum = Math.Max(color.X, Math.Max(color.Y, color.Z));
         float minimum = Math.Min(color.X, Math.Min(color.Y, color.Z));
         float chroma = maximum - minimum;
-        float hue = chroma <= 0f ? 0f : maximum == color.X
-            ? (color.Y - color.Z) / chroma
-            : maximum == color.Y ? (color.Z - color.X) / chroma + 2f : (color.X - color.Y) / chroma + 4f;
+        float hue = chroma <= 0f
+            ? 0f
+            : maximum == color.X
+                ? (color.Y - color.Z) / chroma
+                : maximum == color.Y
+                    ? (color.Z - color.X) / chroma + 2f
+                    : (color.X - color.Y) / chroma + 4f;
         hue = hue / 6f - MathF.Floor(hue / 6f);
         return new Vector3(hue, maximum > 0f ? chroma / maximum : 0f, maximum);
     }
@@ -196,6 +202,8 @@ public readonly record struct NuxTTriangle(
     Vector2 UvC,
     NuxTMaterial Material);
 
+internal readonly record struct NuxTGpuEmitter(int TriangleIndex, int InstanceIndex, float CumulativeWeight);
+
 public readonly record struct NuxTLight(
     Vector3 Position,
     Vector3 Direction,
@@ -213,10 +221,17 @@ public readonly record struct NuxTRay(Vector3 Origin, Vector3 Direction);
 
 internal readonly record struct NuxTBvhNode(Vector3 Min, Vector3 Max, int Start, int Count, int Left, int Right);
 
-public readonly record struct NuxTSceneInstance(NuxTTriangle[] Triangles, Matrix4x4 Transform,
-    object? GeometryKey = null, NuxTMaterial? MaterialOverride = null, bool CacheAcceleration = true);
+public readonly record struct NuxTSceneInstance(
+    NuxTTriangle[] Triangles,
+    Matrix4x4 Transform,
+    object? GeometryKey = null,
+    NuxTMaterial? MaterialOverride = null,
+    bool CacheAcceleration = true);
 
-internal readonly record struct NuxTGpuInstance(Matrix4x4 Transform, Matrix4x4 InverseTransform, int RootNode,
+internal readonly record struct NuxTGpuInstance(
+    Matrix4x4 Transform,
+    Matrix4x4 InverseTransform,
+    int RootNode,
     int MaterialIndex);
 
 internal sealed class NuxTGeometryBuildCache
@@ -247,12 +262,24 @@ internal sealed class NuxTGeometryBuildCache
 
     internal NuxTScene? PreviousScene
     {
-        get { lock (_gate) return _previousScene; }
-        set { lock (_gate) _previousScene = value; }
+        get
+        {
+            lock (_gate) return _previousScene;
+        }
+        set
+        {
+            lock (_gate) _previousScene = value;
+        }
     }
 
-    internal sealed record Entry(NuxTTriangle[] InputTriangles, NuxTTriangle[] Triangles, NuxTBvhNode[] Nodes,
-        int[] Order, Vector3 Min, Vector3 Max, int Fingerprint)
+    internal sealed record Entry(
+        NuxTTriangle[] InputTriangles,
+        NuxTTriangle[] Triangles,
+        NuxTBvhNode[] Nodes,
+        int[] Order,
+        Vector3 Min,
+        Vector3 Max,
+        int Fingerprint)
     {
         internal NuxTShaderVariant? ComputeVariant { get; init; }
     }
@@ -263,7 +290,8 @@ public readonly record struct NuxTCamera(Vector3 Position, Vector3 Forward, Vect
     public float FarClip { get; init; } = float.MaxValue;
     public Vector3 Right => Vector3.Normalize(Vector3.Cross(Forward, Up));
 
-    internal float PrimaryRayLimit(NuxTRay ray) => MathF.Min(FarClip / Vector3.Dot(ray.Direction, Forward), float.MaxValue);
+    internal float PrimaryRayLimit(NuxTRay ray) =>
+        MathF.Min(FarClip / Vector3.Dot(ray.Direction, Forward), float.MaxValue);
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
@@ -301,6 +329,7 @@ public sealed class NuxTScene
     private readonly object[] _geometryKeys;
     private readonly NuxTTriangle[][] _geometryTriangles;
     private readonly SceneInstance[] _instances;
+    private readonly EmissiveTriangle[] _emissiveTriangles;
     private readonly int _triangleCount;
 
     public Vector3 EnvironmentColor { get; }
@@ -314,10 +343,13 @@ public sealed class NuxTScene
     internal int[] GpuTriangleIndices => _triangleIndices;
     internal NuxTLight[] GpuLights => _lights;
     internal NuxTDirectionalLight[] GpuDirectionalLights => _directionalLights;
+    internal NuxTGpuEmitter[] GpuEmitters { get; }
+    internal float GpuEmitterWeight { get; }
     internal int GpuNodeCount => _blasNodes.Length;
     internal int GpuTlasNodeCount => _tlasNodes.Length;
     internal int[] GpuInstanceIndices => _instanceIndices;
     internal int GpuInstanceCount => _instances.Length;
+
     internal NuxTGpuInstance GetGpuInstance(int index, int materialIndex)
     {
         SceneInstance instance = _instances[index];
@@ -334,11 +366,14 @@ public sealed class NuxTScene
 
     internal NuxTBvhNode GetGpuTlasNode(int index) => _tlasNodes[index];
 
-    public NuxTScene(IEnumerable<NuxTTriangle> triangles, Vector3 environmentColor, IEnumerable<NuxTLight>? lights = null,
+    public NuxTScene(IEnumerable<NuxTTriangle> triangles, Vector3 environmentColor,
+        IEnumerable<NuxTLight>? lights = null,
         IEnumerable<NuxTDirectionalLight>? directionalLights = null, Vector3 ambientLight = default,
         CancellationToken cancellationToken = default)
-        : this([new NuxTSceneInstance(triangles?.ToArray() ?? throw new ArgumentNullException(nameof(triangles)),
-                Matrix4x4.Identity)], environmentColor, lights, directionalLights, ambientLight, cancellationToken, null)
+        : this([
+            new NuxTSceneInstance(triangles?.ToArray() ?? throw new ArgumentNullException(nameof(triangles)),
+                Matrix4x4.Identity)
+        ], environmentColor, lights, directionalLights, ambientLight, cancellationToken, null)
     {
     }
 
@@ -358,10 +393,13 @@ public sealed class NuxTScene
     {
         ArgumentNullException.ThrowIfNull(instances);
         _lights = Filter(lights ?? [], light => IsFinite(light.Position) && IsFinite(light.Color) &&
-            float.IsFinite(light.Energy) && light.Energy > 0f && float.IsFinite(light.Range) && light.Range > 0f,
+                                                float.IsFinite(light.Energy) && light.Energy > 0f &&
+                                                float.IsFinite(light.Range) && light.Range > 0f,
             cancellationToken);
         _directionalLights = Filter(directionalLights ?? [], light => IsFinite(light.DirectionToLight) &&
-            IsFinite(light.Radiance) && light.DirectionToLight.LengthSquared() > 1e-12f, cancellationToken);
+                                                                      IsFinite(light.Radiance) &&
+                                                                      light.DirectionToLight.LengthSquared() > 1e-12f,
+            cancellationToken);
         EnvironmentColor = IsFinite(environmentColor) ? Vector3.Max(Vector3.Zero, environmentColor) : Vector3.Zero;
         AmbientLight = IsFinite(ambientLight) ? Vector3.Max(Vector3.Zero, ambientLight) : Vector3.Zero;
         cancellationToken.ThrowIfCancellationRequested();
@@ -407,10 +445,12 @@ public sealed class NuxTScene
             }
 
             NuxTGeometryBuildCache.Entry? cachedGeometry = source.CacheAcceleration && geometryCache != null &&
-                geometryCache.TryGet(geometryKey, source.Triangles, out NuxTGeometryBuildCache.Entry foundGeometry)
+                                                           geometryCache.TryGet(geometryKey, source.Triangles,
+                                                               out NuxTGeometryBuildCache.Entry foundGeometry)
                 ? foundGeometry
                 : null;
-            NuxTTriangle[] validGeometry = cachedGeometry?.Triangles ?? FilterTriangles(source.Triangles, cancellationToken);
+            NuxTTriangle[] validGeometry =
+                cachedGeometry?.Triangles ?? FilterTriangles(source.Triangles, cancellationToken);
             if (validGeometry.Length == 0)
                 continue;
             geometryIndex = geometryTriangles.Count;
@@ -469,6 +509,7 @@ public sealed class NuxTScene
                                 computeVariant = materialVariant;
                         }
                     }
+
                     (NuxTBvhNode[] buildNodes, int[] buildOrder) = NuxTBvhBuilder.Build(minimums, maximums,
                         cancellationToken);
                     blasBuildCount++;
@@ -478,7 +519,8 @@ public sealed class NuxTScene
                         ComputeVariant = computeVariant
                     };
                     if (accelerationKeys[geometryIndex] is { } cacheKey)
-                        geometryCache?.Store(cacheKey.Key, acceleration with { InputTriangles = cacheKey.InputTriangles });
+                        geometryCache?.Store(cacheKey.Key,
+                            acceleration with { InputTriangles = cacheKey.InputTriangles });
                 }
 
                 NuxTBvhNode[] nodes = acceleration.Nodes;
@@ -504,6 +546,10 @@ public sealed class NuxTScene
         }
 
         _instances = BuildInstances(pendingInstances, cancellationToken);
+        var emitters = BuildEmitters(cancellationToken);
+        _emissiveTriangles = emitters.Cpu;
+        GpuEmitters = emitters.Gpu;
+        GpuEmitterWeight = emitters.TotalWeight;
         _triangleCount = _instances.Sum(instance => _geometries[instance.GeometryIndex].TriangleCount);
         ComputeVariant = CalculateComputeVariant(cancellationToken);
 
@@ -515,6 +561,7 @@ public sealed class NuxTScene
                 _instances[i].Transform);
             _instances[i] = _instances[i] with { Min = instanceMinimums[i], Max = instanceMaximums[i] };
         }
+
         (NuxTBvhNode[] tlasNodes, int[] tlasOrder) = NuxTBvhBuilder.Build(instanceMinimums, instanceMaximums,
             cancellationToken);
         _tlasNodes = tlasNodes;
@@ -546,13 +593,19 @@ public sealed class NuxTScene
         _geometryKeys = source._geometryKeys;
         _geometryTriangles = source._geometryTriangles;
         _instances = source._instances;
+        _emissiveTriangles = source._emissiveTriangles;
+        GpuEmitters = source.GpuEmitters;
+        GpuEmitterWeight = source.GpuEmitterWeight;
         _triangleCount = source._triangleCount;
         ComputeVariant = source.ComputeVariant;
         _lights = Filter(lights ?? [], light => IsFinite(light.Position) && IsFinite(light.Color) &&
-            float.IsFinite(light.Energy) && light.Energy > 0f && float.IsFinite(light.Range) && light.Range > 0f,
+                                                float.IsFinite(light.Energy) && light.Energy > 0f &&
+                                                float.IsFinite(light.Range) && light.Range > 0f,
             CancellationToken.None);
         _directionalLights = Filter(directionalLights ?? [], light => IsFinite(light.DirectionToLight) &&
-            IsFinite(light.Radiance) && light.DirectionToLight.LengthSquared() > 1e-12f, CancellationToken.None);
+                                                                      IsFinite(light.Radiance) &&
+                                                                      light.DirectionToLight.LengthSquared() > 1e-12f,
+            CancellationToken.None);
         EnvironmentColor = IsFinite(environmentColor) ? Vector3.Max(Vector3.Zero, environmentColor) : Vector3.Zero;
         AmbientLight = IsFinite(ambientLight) ? Vector3.Max(Vector3.Zero, ambientLight) : Vector3.Zero;
         GpuGeometryIdentity = source.GpuGeometryIdentity;
@@ -585,6 +638,7 @@ public sealed class NuxTScene
             result[i] = new SceneInstance(pending.GeometryIndex, pending.Transform, inverse,
                 pending.MaterialOverride, Vector3.Zero, Vector3.Zero);
         }
+
         return result;
     }
 
@@ -606,12 +660,68 @@ public sealed class NuxTScene
             if (variant == NuxTShaderVariant.Volumes)
                 break;
         }
+
         return variant;
     }
 
     private static NuxTShaderVariant GetMaterialComputeVariant(NuxTMaterial material) =>
         material.IsFogVolume ? NuxTShaderVariant.Volumes :
         material.ShaderGraph is not null ? NuxTShaderVariant.SurfaceGraphs : NuxTShaderVariant.Basic;
+
+    private (EmissiveTriangle[] Cpu, NuxTGpuEmitter[] Gpu, float TotalWeight) BuildEmitters(
+        CancellationToken cancellationToken)
+    {
+        var candidates = new List<(int Triangle, int Instance, float Area, double Weight)>();
+        double totalWeight = 0d;
+        for (int instanceIndex = 0; instanceIndex < _instances.Length; instanceIndex++)
+        {
+            if ((instanceIndex & 255) == 0)
+                cancellationToken.ThrowIfCancellationRequested();
+            SceneInstance instance = _instances[instanceIndex];
+            Geometry geometry = _geometries[instance.GeometryIndex];
+            for (int triangleIndex = geometry.TriangleStart;
+                 triangleIndex < geometry.TriangleStart + geometry.TriangleCount;
+                 triangleIndex++)
+            {
+                NuxTTriangle triangle = _triangles[triangleIndex];
+                NuxTMaterial material = instance.MaterialOverride ?? triangle.Material;
+                if (material.IsFogVolume || material.ShaderGraph is not null || !IsFinite(material.Emission))
+                    continue;
+                Vector3 emission = Vector3.Max(Vector3.Zero, material.Emission);
+                float strength = Math.Max(emission.X, Math.Max(emission.Y, emission.Z));
+                if (strength <= 0f)
+                    continue;
+
+                Vector3 worldA = Vector3.Transform(triangle.A, instance.Transform);
+                Vector3 worldB = Vector3.Transform(triangle.B, instance.Transform);
+                Vector3 worldC = Vector3.Transform(triangle.C, instance.Transform);
+                float area = Vector3.Cross(worldB - worldA, worldC - worldA).Length() * 0.5f;
+                double weight = (double)area * strength;
+                if (!float.IsFinite(area) || area <= 1e-12f || !double.IsFinite(weight) || weight <= 0d)
+                    continue;
+                candidates.Add((triangleIndex, instanceIndex, area, weight));
+                totalWeight += weight;
+            }
+        }
+
+        if (candidates.Count == 0 || !double.IsFinite(totalWeight) || totalWeight <= 0d)
+            return ([], [], 0f);
+
+        double weightScale = Math.Min(1d, (float.MaxValue / 4d) / totalWeight);
+        var cpuEmitters = new EmissiveTriangle[candidates.Count];
+        var gpuEmitters = new NuxTGpuEmitter[candidates.Count];
+        double cumulativeWeight = 0d;
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var candidate = candidates[i];
+            cumulativeWeight += candidate.Weight;
+            float cumulative = (float)(cumulativeWeight * weightScale);
+            cpuEmitters[i] = new EmissiveTriangle(candidate.Triangle, candidate.Instance, candidate.Area, cumulative);
+            gpuEmitters[i] = new NuxTGpuEmitter(candidate.Triangle, candidate.Instance, cumulative);
+        }
+
+        return (cpuEmitters, gpuEmitters, (float)(totalWeight * weightScale));
+    }
 
     private static (Vector3 Min, Vector3 Max) GetTransformedBounds(Geometry geometry, Matrix4x4 transform)
     {
@@ -626,6 +736,7 @@ public sealed class NuxTScene
             minimum = Vector3.Min(minimum, point);
             maximum = Vector3.Max(maximum, point);
         }
+
         return (minimum, maximum);
     }
 
@@ -647,6 +758,7 @@ public sealed class NuxTScene
             if (predicate(item))
                 result.Add(item);
         }
+
         cancellationToken.ThrowIfCancellationRequested();
         return result.ToArray();
     }
@@ -696,6 +808,7 @@ public sealed class NuxTScene
         Vector3 radiance = Vector3.Zero;
         Vector3 throughput = Vector3.One;
         int transparentLayers = 0;
+        bool previousDiffuseBounce = false;
         primaryHit = false;
         for (int bounce = 0; bounce <= maxBounces;)
         {
@@ -716,6 +829,7 @@ public sealed class NuxTScene
                 ray = ray with { Origin = hit.Position + ray.Direction * RayEpsilon };
                 continue;
             }
+
             transparentLayers = 0;
             if (bounce == 0)
                 primaryHit = true;
@@ -725,7 +839,8 @@ public sealed class NuxTScene
                 hit.Triangle.NormalB * hit.Barycentric.Y +
                 hit.Triangle.NormalC * hit.Barycentric.Z;
             if (!IsFinite(normal) || normal.LengthSquared() < 1e-12f)
-                normal = Vector3.Normalize(Vector3.Cross(hit.Triangle.B - hit.Triangle.A, hit.Triangle.C - hit.Triangle.A));
+                normal = Vector3.Normalize(Vector3.Cross(hit.Triangle.B - hit.Triangle.A,
+                    hit.Triangle.C - hit.Triangle.A));
             else
                 normal = Vector3.Normalize(normal);
             bool backfacing = Vector3.Dot(normal, ray.Direction) > 0f;
@@ -734,7 +849,8 @@ public sealed class NuxTScene
             bool water = material.WaterWaves.W > 0f;
             if (water && !material.Unlit)
             {
-                Vector3 waveNormal = mdl.WaterSurfaceSettings.WaveNormal(backfacing ? -normal : normal, hit.Position, material.WaterWaves);
+                Vector3 waveNormal = mdl.WaterSurfaceSettings.WaveNormal(backfacing ? -normal : normal, hit.Position,
+                    material.WaterWaves);
                 if (backfacing) waveNormal = -waveNormal;
                 if (Vector3.Dot(ray.Direction, waveNormal) < 0f) normal = waveNormal;
             }
@@ -744,11 +860,16 @@ public sealed class NuxTScene
             float reflection = Math.Clamp(material.Reflection, 0f, 1f);
             float ior = Math.Clamp(float.IsFinite(material.Ior) ? material.Ior : 1.45f, 1f, 4f);
             Vector3 albedo = new(surface.X, surface.Y, surface.Z);
-            Vector3 emission = material.EmissionIndirectOnly && bounce == 0 ? Vector3.Zero : material.SampleEmission(uv);
+            Vector3 emission = material.EmissionIndirectOnly && bounce == 0 ||
+                               previousDiffuseBounce && material.ShaderGraph is null
+                ? Vector3.Zero
+                : material.SampleEmission(uv);
             if (material.Unlit)
                 return radiance + throughput * (emission + albedo);
             float cosine = Math.Clamp(Vector3.Dot(-ray.Direction, normal), 0f, 1f);
-            float f0 = water ? 0.02f : MathF.Pow((ior - 1f) / (ior + 1f), 2f) * Math.Clamp(material.Specular, 0f, 1f) * 2f;
+            float f0 = water
+                ? 0.02f
+                : MathF.Pow((ior - 1f) / (ior + 1f), 2f) * Math.Clamp(material.Specular, 0f, 1f) * 2f;
             float fresnel = f0 + (1f - f0) * MathF.Pow(1f - cosine, 5f);
             float specularReflection = water ? fresnel : reflection > 0f ? float.Lerp(fresnel, 1f, reflection) : 0f;
             float reflectionProbability = Math.Clamp(metallic + (1f - metallic) * specularReflection, 0f, 1f);
@@ -759,6 +880,7 @@ public sealed class NuxTScene
                 return radiance;
 
             Vector3 nextDirection;
+            bool diffuseBounce = false;
             float branch = transmission > 0f || reflectionProbability > 0f ? random.NextFloat() : 1f;
             if (transmission > 0f && branch < transmission)
             {
@@ -767,7 +889,9 @@ public sealed class NuxTScene
                 bool refracted = refractedDirection.LengthSquared() >= 1e-12f && random.NextFloat() >= fresnel;
                 nextDirection = refracted ? refractedDirection : Vector3.Reflect(ray.Direction, normal);
                 if (material.Roughness > 0.001f)
-                    nextDirection = Vector3.Normalize(nextDirection + RandomInUnitSphere(ref random) * material.Roughness * material.Roughness);
+                    nextDirection = Vector3.Normalize(nextDirection +
+                                                      RandomInUnitSphere(ref random) * material.Roughness *
+                                                      material.Roughness);
                 if (!material.IsRtxWater) throughput *= albedo;
                 else if (refracted) throughput *= material.WaterTransmissionTint;
             }
@@ -775,7 +899,9 @@ public sealed class NuxTScene
             {
                 nextDirection = Vector3.Reflect(ray.Direction, normal);
                 if (material.Roughness > 0.001f)
-                    nextDirection = Vector3.Normalize(nextDirection + RandomInUnitSphere(ref random) * material.Roughness * material.Roughness);
+                    nextDirection = Vector3.Normalize(nextDirection +
+                                                      RandomInUnitSphere(ref random) * material.Roughness *
+                                                      material.Roughness);
                 if (metallic > 0f)
                     throughput *= albedo;
             }
@@ -783,8 +909,10 @@ public sealed class NuxTScene
             {
                 nextDirection = CosineHemisphere(normal, ref random);
                 throughput *= albedo;
+                diffuseBounce = true;
             }
 
+            previousDiffuseBounce = diffuseBounce;
             if (bounce >= 3)
             {
                 float survival = Math.Clamp(Math.Max(throughput.X, Math.Max(throughput.Y, throughput.Z)), 0.05f, 0.95f);
@@ -793,9 +921,11 @@ public sealed class NuxTScene
                 throughput /= survival;
             }
 
-            ray = new NuxTRay(hit.Position + Vector3.Normalize(nextDirection) * RayEpsilon, Vector3.Normalize(nextDirection));
+            ray = new NuxTRay(hit.Position + Vector3.Normalize(nextDirection) * RayEpsilon,
+                Vector3.Normalize(nextDirection));
             bounce++;
         }
+
         return radiance;
     }
 
@@ -813,6 +943,7 @@ public sealed class NuxTScene
                 continue;
             result += light.Radiance * (cosine / MathF.PI);
         }
+
         foreach (NuxTLight light in _lights)
         {
             Vector3 toLight = light.Position - position;
@@ -834,7 +965,7 @@ public sealed class NuxTScene
                 if (light.SpotInnerCosine > light.SpotOuterCosine)
                 {
                     float t = Math.Clamp((alignment - light.SpotOuterCosine) /
-                        (light.SpotInnerCosine - light.SpotOuterCosine), 0f, 1f);
+                                         (light.SpotInnerCosine - light.SpotOuterCosine), 0f, 1f);
                     spot = t * t * (3f - 2f * t);
                 }
             }
@@ -856,9 +987,82 @@ public sealed class NuxTScene
                 float rangeFalloff = Math.Clamp(1f - distanceRatio, 0f, 1f);
                 attenuation = rangeFalloff * rangeFalloff;
             }
+
             result += light.Color * (light.Energy * cosine * spot * attenuation / MathF.PI);
         }
+
+        result += EvaluateEmissiveLighting(position, normal, ref random);
         return result;
+    }
+
+    private Vector3 EvaluateEmissiveLighting(Vector3 position, Vector3 normal, ref NuxTRandom random)
+    {
+        if (_emissiveTriangles.Length == 0 || GpuEmitterWeight <= 0f)
+            return Vector3.Zero;
+
+        float target = random.NextFloat() * GpuEmitterWeight;
+        int low = 0, high = _emissiveTriangles.Length - 1;
+        while (low < high)
+        {
+            int middle = (low + high) / 2;
+            if (_emissiveTriangles[middle].CumulativeWeight < target)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+
+        EmissiveTriangle emitter = _emissiveTriangles[low];
+        float previousWeight = low == 0 ? 0f : _emissiveTriangles[low - 1].CumulativeWeight;
+        float selectionProbability = (emitter.CumulativeWeight - previousWeight) / GpuEmitterWeight;
+        if (selectionProbability <= 0f)
+            return Vector3.Zero;
+
+        float root = MathF.Sqrt(random.NextFloat());
+        float second = random.NextFloat();
+        Vector3 barycentric = new(1f - root, root * (1f - second), root * second);
+        SceneInstance instance = _instances[emitter.InstanceIndex];
+        NuxTTriangle localTriangle = _triangles[emitter.TriangleIndex];
+        Matrix4x4 normalTransform = Matrix4x4.Transpose(instance.InverseTransform);
+        NuxTTriangle triangle = TransformTriangle(localTriangle, instance.Transform) with
+        {
+            NormalA = TransformNormal(localTriangle.NormalA, normalTransform),
+            NormalB = TransformNormal(localTriangle.NormalB, normalTransform),
+            NormalC = TransformNormal(localTriangle.NormalC, normalTransform),
+            Material = instance.MaterialOverride ?? localTriangle.Material
+        };
+        Vector3 lightPosition = triangle.A * barycentric.X + triangle.B * barycentric.Y + triangle.C * barycentric.Z;
+        Vector2 uv = triangle.UvA * barycentric.X + triangle.UvB * barycentric.Y + triangle.UvC * barycentric.Z;
+        Vector3 lightNormal = triangle.NormalA * barycentric.X + triangle.NormalB * barycentric.Y +
+                              triangle.NormalC * barycentric.Z;
+        if (!IsFinite(lightNormal) || lightNormal.LengthSquared() < 1e-12f)
+            lightNormal = Vector3.Cross(triangle.B - triangle.A, triangle.C - triangle.A);
+        if (lightNormal.LengthSquared() < 1e-12f)
+            return Vector3.Zero;
+        lightNormal = Vector3.Normalize(lightNormal);
+
+        Vector3 toLight = lightPosition - position;
+        float distanceSquared = toLight.LengthSquared();
+        if (distanceSquared <= RayEpsilon * RayEpsilon)
+            return Vector3.Zero;
+        float distance = MathF.Sqrt(distanceSquared);
+        Vector3 direction = toLight / distance;
+        float surfaceCosine = Math.Max(0f, Vector3.Dot(normal, direction));
+        float emitterCosine = Math.Abs(Vector3.Dot(lightNormal, -direction));
+        if (surfaceCosine <= 0f || emitterCosine <= 0f)
+            return Vector3.Zero;
+
+        NuxTMaterial material = triangle.Material;
+        Vector4 surface = material.SampleAlbedo(uv);
+        if (material.AlphaClip && surface.W < material.AlphaClipThreshold)
+            return Vector3.Zero;
+        Vector3 emittedRadiance = material.SampleEmission(uv) * (material.AlphaClip ? 1f : surface.W);
+        if (emittedRadiance.LengthSquared() <= 0f ||
+            IsOccluded(new NuxTRay(position + normal * RayEpsilon, direction), distance - 2f * RayEpsilon, ref random))
+            return Vector3.Zero;
+
+        float geometryTerm = surfaceCosine * emitterCosine * emitter.Area /
+                             (distanceSquared * selectionProbability * MathF.PI);
+        return emittedRadiance * geometryTerm;
     }
 
     private bool IsOccluded(NuxTRay ray, float maxDistance, ref NuxTRandom random)
@@ -880,6 +1084,7 @@ public sealed class NuxTScene
                 return true;
             ray = ray with { Origin = hit.Position + ray.Direction * RayEpsilon };
         }
+
         return true;
     }
 
@@ -923,6 +1128,7 @@ public sealed class NuxTScene
                 stack[stackCount++] = node.Right;
             }
         }
+
         return found;
     }
 
@@ -972,6 +1178,7 @@ public sealed class NuxTScene
                 stack[stackCount++] = node.Right;
             }
         }
+
         return found;
     }
 
@@ -987,7 +1194,8 @@ public sealed class NuxTScene
         IsFinite(triangle.A) && IsFinite(triangle.B) && IsFinite(triangle.C) &&
         Vector3.Cross(triangle.B - triangle.A, triangle.C - triangle.A).LengthSquared() > 1e-16f;
 
-    private static bool IsFinite(Vector3 value) => float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
 
     private static bool IntersectsBounds(Vector3 min, Vector3 max, NuxTRay ray, float near, float far)
     {
@@ -1002,6 +1210,7 @@ public sealed class NuxTScene
                 if (origin < low || origin > high) return false;
                 continue;
             }
+
             float inverse = 1f / direction;
             float first = (low - origin) * inverse;
             float second = (high - origin) * inverse;
@@ -1010,6 +1219,7 @@ public sealed class NuxTScene
             far = Math.Min(far, second);
             if (far < near) return false;
         }
+
         return true;
     }
 
@@ -1026,6 +1236,7 @@ public sealed class NuxTScene
             barycentric = default;
             return false;
         }
+
         float inverse = 1f / determinant;
         Vector3 fromA = ray.Origin - triangle.A;
         float u = Vector3.Dot(fromA, p) * inverse;
@@ -1035,6 +1246,7 @@ public sealed class NuxTScene
             barycentric = default;
             return false;
         }
+
         Vector3 q = Vector3.Cross(fromA, edge1);
         float v = Vector3.Dot(ray.Direction, q) * inverse;
         if (v < 0f || u + v > 1f)
@@ -1043,12 +1255,14 @@ public sealed class NuxTScene
             barycentric = default;
             return false;
         }
+
         distance = Vector3.Dot(edge2, q) * inverse;
         barycentric = new Vector3(1f - u - v, u, v);
         return distance >= minDistance && distance <= maxDistance;
     }
 
-    internal static NuxTRay CreateCameraRay(NuxTCamera camera, int width, int height, int x, int y, ref NuxTRandom random)
+    internal static NuxTRay CreateCameraRay(NuxTCamera camera, int width, int height, int x, int y,
+        ref NuxTRandom random)
     {
         float aspect = width / (float)height;
         float halfHeight = MathF.Tan(camera.VerticalFovRadians * 0.5f);
@@ -1106,7 +1320,8 @@ public sealed class NuxTScene
         return (byte)Math.Clamp((int)MathF.Round(srgb * 255f), 0, 255);
     }
 
-    private static float Component(Vector3 vector, int axis) => axis switch { 0 => vector.X, 1 => vector.Y, _ => vector.Z };
+    private static float Component(Vector3 vector, int axis) =>
+        axis switch { 0 => vector.X, 1 => vector.Y, _ => vector.Z };
 
     private static int CalculateFingerprint(SceneInstance[] instances, Geometry[] geometries, NuxTLight[] lights,
         NuxTDirectionalLight[] directionalLights, Vector3 environment,
@@ -1122,6 +1337,7 @@ public sealed class NuxTScene
             hash.Add(geometry.TriangleCount);
             hash.Add(geometry.Fingerprint);
         }
+
         foreach (SceneInstance instance in instances)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -1129,16 +1345,19 @@ public sealed class NuxTScene
             hash.Add(instance.Transform);
             hash.Add(instance.MaterialOverride);
         }
+
         foreach (NuxTLight light in lights)
         {
             cancellationToken.ThrowIfCancellationRequested();
             hash.Add(light);
         }
+
         foreach (NuxTDirectionalLight light in directionalLights)
         {
             cancellationToken.ThrowIfCancellationRequested();
             hash.Add(light);
         }
+
         return hash.ToHashCode();
     }
 
@@ -1151,11 +1370,18 @@ public sealed class NuxTScene
             if ((i & 1023) == 0)
                 cancellationToken.ThrowIfCancellationRequested();
             NuxTTriangle triangle = triangles[i];
-            hash.Add(triangle.A); hash.Add(triangle.B); hash.Add(triangle.C);
-            hash.Add(triangle.NormalA); hash.Add(triangle.NormalB); hash.Add(triangle.NormalC);
-            hash.Add(triangle.UvA); hash.Add(triangle.UvB); hash.Add(triangle.UvC);
+            hash.Add(triangle.A);
+            hash.Add(triangle.B);
+            hash.Add(triangle.C);
+            hash.Add(triangle.NormalA);
+            hash.Add(triangle.NormalB);
+            hash.Add(triangle.NormalC);
+            hash.Add(triangle.UvA);
+            hash.Add(triangle.UvB);
+            hash.Add(triangle.UvC);
             hash.Add(triangle.Material);
         }
+
         return hash.ToHashCode();
     }
 
@@ -1169,6 +1395,7 @@ public sealed class NuxTScene
             if (!IsValid(triangles[i]))
                 invalidCount++;
         }
+
         if (invalidCount == 0)
             return triangles;
 
@@ -1181,21 +1408,46 @@ public sealed class NuxTScene
     }
 
     private static bool IsFinite(Matrix4x4 matrix) =>
-        float.IsFinite(matrix.M11) && float.IsFinite(matrix.M12) && float.IsFinite(matrix.M13) && float.IsFinite(matrix.M14) &&
-        float.IsFinite(matrix.M21) && float.IsFinite(matrix.M22) && float.IsFinite(matrix.M23) && float.IsFinite(matrix.M24) &&
-        float.IsFinite(matrix.M31) && float.IsFinite(matrix.M32) && float.IsFinite(matrix.M33) && float.IsFinite(matrix.M34) &&
-        float.IsFinite(matrix.M41) && float.IsFinite(matrix.M42) && float.IsFinite(matrix.M43) && float.IsFinite(matrix.M44);
+        float.IsFinite(matrix.M11) && float.IsFinite(matrix.M12) && float.IsFinite(matrix.M13) &&
+        float.IsFinite(matrix.M14) &&
+        float.IsFinite(matrix.M21) && float.IsFinite(matrix.M22) && float.IsFinite(matrix.M23) &&
+        float.IsFinite(matrix.M24) &&
+        float.IsFinite(matrix.M31) && float.IsFinite(matrix.M32) && float.IsFinite(matrix.M33) &&
+        float.IsFinite(matrix.M34) &&
+        float.IsFinite(matrix.M41) && float.IsFinite(matrix.M42) && float.IsFinite(matrix.M43) &&
+        float.IsFinite(matrix.M44);
 
-    private readonly record struct Geometry(int TriangleStart, int TriangleCount, int NodeStart, int RootNode,
-        Vector3 Min, Vector3 Max, int Fingerprint)
+    private readonly record struct Geometry(
+        int TriangleStart,
+        int TriangleCount,
+        int NodeStart,
+        int RootNode,
+        Vector3 Min,
+        Vector3 Max,
+        int Fingerprint)
     {
         public NuxTShaderVariant? ComputeVariant { get; init; }
     }
 
-    private readonly record struct SceneInstance(int GeometryIndex, Matrix4x4 Transform, Matrix4x4 InverseTransform,
-        NuxTMaterial? MaterialOverride, Vector3 Min, Vector3 Max);
+    private readonly record struct SceneInstance(
+        int GeometryIndex,
+        Matrix4x4 Transform,
+        Matrix4x4 InverseTransform,
+        NuxTMaterial? MaterialOverride,
+        Vector3 Min,
+        Vector3 Max);
 
-    private readonly record struct NuxTHit(NuxTTriangle Triangle, float Distance, Vector3 Position, Vector3 Barycentric);
+    private readonly record struct EmissiveTriangle(
+        int TriangleIndex,
+        int InstanceIndex,
+        float Area,
+        float CumulativeWeight);
+
+    private readonly record struct NuxTHit(
+        NuxTTriangle Triangle,
+        float Distance,
+        Vector3 Position,
+        Vector3 Barycentric);
 }
 
 public sealed class NuxTProgressiveRenderer : IDisposable
@@ -1213,8 +1465,21 @@ public sealed class NuxTProgressiveRenderer : IDisposable
     private string _status = "Idle";
     private bool _disposed;
 
-    public int CompletedSamples { get { lock (_gate) return _completedSamples; } }
-    public string Status { get { lock (_gate) return _status; } }
+    public int CompletedSamples
+    {
+        get
+        {
+            lock (_gate) return _completedSamples;
+        }
+    }
+
+    public string Status
+    {
+        get
+        {
+            lock (_gate) return _status;
+        }
+    }
 
     public void StartOrUpdate(NuxTScene scene, NuxTCamera camera, int width, int height, NuxTSettings settings,
         bool transparentBackground = false)
@@ -1229,6 +1494,7 @@ public sealed class NuxTProgressiveRenderer : IDisposable
             width = Math.Max(1, (int)(width * scale));
             height = Math.Max(1, (int)(height * scale));
         }
+
         settings = settings.Normalized();
         camera = camera.Normalized();
         int key = HashCode.Combine(scene.Fingerprint, camera, width, height, settings, transparentBackground);
@@ -1263,6 +1529,7 @@ public sealed class NuxTProgressiveRenderer : IDisposable
                 return completed;
             worker = _worker;
         }
+
         worker?.GetAwaiter().GetResult();
         lock (_gate)
         {
@@ -1281,6 +1548,7 @@ public sealed class NuxTProgressiveRenderer : IDisposable
                 frame = default;
                 return false;
             }
+
             frame = _latestFrame.Value;
             _latestFrame = null;
             return true;
@@ -1310,7 +1578,7 @@ public sealed class NuxTProgressiveRenderer : IDisposable
                     {
                         int index = y * width + x;
                         uint pixelSeed = unchecked((uint)((long)settings.Seed * 747796405L +
-                            (long)sample * 2891336453L + (long)y * 277803737L + x));
+                                                          (long)sample * 2891336453L + (long)y * 277803737L + x));
                         var random = new NuxTRandom(pixelSeed);
                         NuxTRay ray = NuxTScene.CreateCameraRay(camera, width, height, x, y, ref random);
                         Vector3 radiance = scene.Trace(ray, settings.MaxBounces, ref random, out bool primaryHit,
@@ -1326,6 +1594,7 @@ public sealed class NuxTProgressiveRenderer : IDisposable
                     if (token.IsCancellationRequested || generation != _generation) return;
                     _completedSamples = completed;
                 }
+
                 if (completed % publishInterval != 0 && completed != settings.Samples)
                     continue;
 
@@ -1379,6 +1648,7 @@ public sealed class NuxTProgressiveRenderer : IDisposable
                     if (transparentBackground)
                         rgba[offset + 3] = (byte)Math.Clamp((int)MathF.Round(accumulated.W / completed * 255f), 0, 255);
                 }
+
                 lock (_gate)
                 {
                     if (token.IsCancellationRequested || generation != _generation) return;
@@ -1391,11 +1661,14 @@ public sealed class NuxTProgressiveRenderer : IDisposable
                     }
                 }
             }
+
             lock (_gate)
                 if (!token.IsCancellationRequested && generation == _generation)
                     _status = denoiserStatus ?? "Complete";
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+        }
         catch (Exception exception)
         {
             lock (_gate)
@@ -1431,7 +1704,13 @@ public sealed class NuxTSceneBuildCoordinator : IDisposable
     private string _status = "Idle";
     private bool _disposed;
 
-    public string Status { get { lock (_gate) return _status; } }
+    public string Status
+    {
+        get
+        {
+            lock (_gate) return _status;
+        }
+    }
 
     public void Start(IEnumerable<NuxTTriangle> triangles, Vector3 environmentColor,
         IEnumerable<NuxTLight>? lights = null, IEnumerable<NuxTDirectionalLight>? directionalLights = null,
@@ -1484,6 +1763,7 @@ public sealed class NuxTSceneBuildCoordinator : IDisposable
                 scene = null!;
                 return false;
             }
+
             if (completed.IsFaulted)
             {
                 _status = $"Error: {completed.Exception?.GetBaseException().Message ?? "Scene build failed."}";
