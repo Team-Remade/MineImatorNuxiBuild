@@ -252,6 +252,7 @@ internal static partial class Program
         singleton.SetValue(null, timeline);
         ProjectManager.Instance.Manifest.Settings = new() { Wiggle = new() { Preroll = 0 } };
         var update = typeof(Viewport).GetMethod("UpdateWiggle", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var updateWithSamplingState = typeof(Viewport).GetMethod("UpdateWiggleWithSamplingState", BindingFlags.Instance | BindingFlags.NonPublic)!;
         void Seek(int frame)
         {
             typeof(Timeline).GetField("_currentFrame", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(timeline, frame);
@@ -277,7 +278,7 @@ internal static partial class Program
             {
                 Seek(frame);
                 InverseKinematicsSolver.Evaluate(viewport.SceneObjects);
-                update.Invoke(viewport, [true]);
+                update.Invoke(viewport, [false]);
             }
             At(10); var pose = bone.GetWorldMatrixNoPivot();
             var bendPose = bone.GetEvaluatedEditableBendAngle();
@@ -287,6 +288,15 @@ internal static partial class Program
             Near(bendPose, bone.GetEvaluatedEditableBendAngle(), "Backward seeking reproduces saved bend angles");
             Near(endpoint, bone.GetEndWorldPosition(), "Saved bend and world transform reproduce the actual endpoint");
             Check(MathF.Abs(bendPose.x - bone.GetEditableBendAngle().x) > 0.1f, "Baked bend contains secondary motion, not authored angles");
+            var bakedSettings = bone.Wiggle;
+            var savedBake = bone.WiggleBake;
+            bone.Wiggle = bone.Wiggle with { Tail = bone.Wiggle.Tail with { Damping = bone.Wiggle.Tail.Damping + 1 } };
+            update.Invoke(viewport, [false]);
+            Check(viewport.WiggleError == null, "Stale saved poses fall back to live simulation");
+            Check(ReferenceEquals(savedBake, bone.WiggleBake),
+                "Fallback does not alter stale saved settings or frames");
+            bone.Wiggle = bakedSettings;
+            At(10);
             var signature = typeof(Viewport).GetMethod("ComputeShadowCacheSignature", BindingFlags.Instance | BindingFlags.NonPublic)!;
             int before = (int)signature.Invoke(viewport, [viewport.SceneObjects, false])!;
             At(20);
@@ -344,9 +354,30 @@ internal static partial class Program
             Check(bone.EvaluatedWiggleWorld == null, "Wiggle uses the authored pose before start");
             viewport.ClearWiggleBake();
             Check(bone.WiggleBake == null, "Clear removes saved frames");
-            bool rejected = false;
-            try { At(0); } catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException) { rejected = true; }
-            Check(rejected, "Export/cloth sampling rejects unbaked wiggle rather than silently exporting a rigid pose");
+            var samplerType = typeof(Viewport).Assembly.GetType("MineImatorSimplyRemade.core.ui.Panels.WiggleSamplingState")!;
+            object NewSampler() => Activator.CreateInstance(samplerType, nonPublic: true)!;
+            void SampleJobFrame(int frame, object sampler)
+            {
+                Seek(frame);
+                InverseKinematicsSolver.Evaluate(viewport.SceneObjects);
+                updateWithSamplingState.Invoke(viewport, [true, sampler]);
+            }
+            var renderSampler = NewSampler();
+            for (int frame = 0; frame <= 20; frame++) SampleJobFrame(frame, renderSampler);
+            var renderBend = bone.GetEvaluatedEditableBendAngle();
+            Check(renderBend.x < bone.GetEditableBendAngle().x,
+                "Unbaked animation sampling simulates secondary bend motion");
+            var repeatedPose = bone.GetWorldMatrixNoPivot();
+            var simulationField = samplerType.GetField("Simulation", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var renderSimulation = simulationField.GetValue(renderSampler);
+            SampleJobFrame(20, renderSampler);
+            Equal(repeatedPose, bone.GetWorldMatrixNoPivot(), "Repeated progressive samples reuse the same frame pose");
+            Check(ReferenceEquals(renderSimulation, simulationField.GetValue(renderSampler)),
+                "Repeated progressive samples keep the same job-local simulation");
+            var repeatedSampler = NewSampler();
+            for (int frame = 0; frame <= 20; frame++) SampleJobFrame(frame, repeatedSampler);
+            Near(renderBend, bone.GetEvaluatedEditableBendAngle(), "Independent sampling sessions restart deterministically");
+            Check(viewport.WiggleError == null, "Successful unbaked job sampling clears earlier Wiggle errors");
             Seek(0);
             InverseKinematicsSolver.Evaluate(viewport.SceneObjects);
             update.Invoke(viewport, [false]);

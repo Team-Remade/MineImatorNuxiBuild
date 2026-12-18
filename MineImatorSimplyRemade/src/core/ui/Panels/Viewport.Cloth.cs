@@ -34,6 +34,7 @@ public partial class Viewport
         public required ClothSurface[] Surfaces { get; init; }
         public required ClothBake[] Bakes { get; init; }
         public required HashSet<Mesh> ActiveMeshes { get; init; }
+        public WiggleSamplingState WiggleSampler { get; } = new();
         public Timeline? Timeline { get; init; }
         public int TimelineEnd { get; init; }
         public bool Collisions { get; init; }
@@ -250,8 +251,13 @@ public partial class Viewport
                 pose = job.ClothObjects.ToDictionary(o => o.ObjectId, o => o.GetWorldMatrix(), StringComparer.Ordinal);
                 colliders = job.Collisions ? CollectClothColliders(job.Objects, job.ActiveMeshes) : [];
             }
-            if (job.Timeline != null) job.Timeline.SampleClothFrame(job.Frame, Sample);
-            else Sample();
+            if (job.Timeline != null) job.Timeline.SampleClothFrameWithWiggleSampler(job.Frame, Sample, job.WiggleSampler);
+            else
+            {
+                UpdateWiggleWithSamplingState(throwOnError: true, samplingState: job.WiggleSampler);
+                Sample();
+                UpdateWiggle();
+            }
             var sampledPose = pose ?? throw new InvalidOperationException("Cloth frame sampling did not produce a pose.");
             var previous = _clothColliders;
             // Start only after sampling restores the scene. Collider buffers are not

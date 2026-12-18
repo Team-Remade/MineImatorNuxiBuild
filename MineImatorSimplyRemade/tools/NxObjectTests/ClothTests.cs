@@ -826,7 +826,7 @@ internal static partial class Program
             timeline.AddKeyframeForProperty(obj, "bend.x", 10);
             typeof(Timeline).GetField("_currentFrame", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(timeline, 10);
             var build = typeof(MineImatorSimplyRemade.core.graphics.VeldridSceneRenderer)
-                .GetMethod("BuildVertices", BindingFlags.Static | BindingFlags.NonPublic)!;
+                .GetMethod("BuildVertices", BindingFlags.Static | BindingFlags.NonPublic, null, [typeof(Mesh)], null)!;
             vec3[] Evaluated() => ((MineImatorSimplyRemade.core.graphics.VeldridVertex[])build.Invoke(null, [mesh])!)
                 .Select(v => v.Position).ToArray();
             var bent = Evaluated();
@@ -891,13 +891,13 @@ internal static partial class Program
             var collect = typeof(Viewport).GetMethod("CollectClothColliders", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var sample = typeof(Timeline).GetMethod("SampleClothFrame", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var build = typeof(MineImatorSimplyRemade.core.graphics.VeldridSceneRenderer)
-                .GetMethod("BuildVertices", BindingFlags.Static | BindingFlags.NonPublic)!;
+                .GetMethod("BuildVertices", BindingFlags.Static | BindingFlags.NonPublic, null, [typeof(Mesh)], null)!;
             var objects = new SceneObject[] { bent, root, bone };
             foreach (int frame in new[] { 0, 10, 5, 10 })
             {
                 Action check = () =>
                 {
-                    var triangles = (List<ClothTriangle>)collect.Invoke(viewport, [objects, new HashSet<Mesh>()])!;
+                    var triangles = (List<ClothTriangle>)collect.Invoke(viewport, [objects, new HashSet<Mesh>(), null])!;
                     Equal(2, triangles.Count, "Animated collider collection preserves both meshes");
                     var vertices = (MineImatorSimplyRemade.core.graphics.VeldridVertex[])build.Invoke(null, [bentMesh])!;
                     var expectedBent = vertices.Select(v => (bent.GetWorldMatrix() * new vec4(v.Position, 1)).xyz).ToArray();

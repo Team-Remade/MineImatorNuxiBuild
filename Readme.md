@@ -234,15 +234,16 @@ play the timeline to preview secondary motion without changing authored keyframe
   Bones use their authored pose before the range and hold the last baked pose after it.
   A cancellable modal shows progress and
   prevents editing during sampling. Failed/cancelled bakes retain previous poses.
-  Saved bakes provide exact repeatable scrubbing, camera previews, shadows, picking,
-  and animation export, and survive project/object saves and undo.
+  A current saved bake provides exact repeatable scrubbing, camera previews, shadows
+  and picking, and survives project/object saves and undo.
 - Live simulation advances with timeline time, not every viewport redraw.
   Seeking resets unbaked motion; **Reset Live Simulation** restarts it.
-  **Clear All Bakes** returns to live preview. Rebake after animation, hierarchy,
-  wind, or collider edits. Changed physics settings or frame rate report an error
-  instead of silently exporting a different pose.
-  Animation export requires a complete bake. When cloth uses wiggle bones as
-  animated pins or colliders, bake wiggle first, then bake cloth.
+  **Clear All Bakes** returns to live preview. Animation exports and cloth or ragdoll
+  bakes simulate Wiggle sequentially in temporary, independent job state, so a manual
+  Wiggle bake is optional for those operations. A complete current saved bake is reused;
+  missing, stale or incomplete saved poses fall back to simulation. Job results do not
+  overwrite saved Wiggle bakes. Bake manually when you need exact repeatable scrubbing
+  or viewport poses; rebake after animation, hierarchy, wind or collider edits.
 
 Limits: 256 enabled wiggle bones, 200,000 mesh collision triangles and a 64 MiB scene pose cache.
 This is an original Blender-inspired implementation, not an addon port.

@@ -267,10 +267,12 @@ public sealed class RenderExporter
         try
         {
             bool rgba = _cameraViewport.TransparentBackground;
+            var wiggleSampler = new WiggleSamplingState();
             using VideoExportSession session = CreateVideoSession(width, height, fps, bitrate, format, finalPath, rgba);
             for (int frame = range.StartFrame; frame <= range.EndFrame; frame++)
             {
                 timeline.SetCurrentFrame(frame);
+                _cameraViewport.UpdateWiggleWithSamplingState(throwOnError: true, samplingState: wiggleSampler);
                 if (!_cameraViewport.CaptureCurrentView((uint)width, (uint)height, highQuality, out byte[] rgbFrame, showHiddenObjects: showHiddenObjects, rgba: rgba))
                     throw new InvalidOperationException($"Failed to capture frame {frame}.");
 
@@ -282,6 +284,7 @@ public sealed class RenderExporter
         finally
         {
             timeline.SetCurrentFrame(originalFrame);
+            _cameraViewport.UpdateWiggle();
         }
 
         return finalPath;

@@ -250,6 +250,7 @@ internal static partial class Program
             System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
         object? previous = instance.GetValue(null);
         var world = MineImatorSimplyRemade.core.project.ProjectManager.Instance.Manifest.Settings.RigidBodyWorld;
+        var wiggle = MineImatorSimplyRemade.core.project.ProjectManager.Instance.Manifest.Settings.Wiggle;
         try
         {
             var viewport = new MineImatorSimplyRemade.core.ui.Panels.Viewport();
@@ -271,6 +272,7 @@ internal static partial class Program
         {
             instance.SetValue(null, previous);
             MineImatorSimplyRemade.core.project.ProjectManager.Instance.Manifest.Settings.RigidBodyWorld = world;
+            MineImatorSimplyRemade.core.project.ProjectManager.Instance.Manifest.Settings.Wiggle = wiggle;
         }
     }
 
@@ -471,6 +473,8 @@ internal static partial class Program
     {
         WithRigidTimeline((viewport, timeline, At) =>
         {
+            var projectSettings = MineImatorSimplyRemade.core.project.ProjectManager.Instance.Manifest.Settings;
+            projectSettings.Wiggle = new WiggleSceneSettings { Enabled = true, Preroll = 0 };
             MineImatorSimplyRemade.core.project.ProjectManager.Instance.Manifest.Settings.RigidBodyWorld =
                 new RigidBodyWorldSettings { StartFrame = 10, EndFrame = 55 };
             var model = new CharacterSceneObject { Name = "Test rig" };
@@ -479,7 +483,6 @@ internal static partial class Program
             var torso = new BoneSceneObject { Name = "Torso", BoneName = "Torso", EndOffset = vec3.UnitX };
             var arm = WiggleMiBone();
             arm.Name = arm.BoneName = "Arm";
-            arm.Wiggle = arm.Wiggle with { Enabled = false };
             arm.EndOffset = vec3.UnitY * -0.75f;
             var bend = arm.BendParameters!.Value;
             bend.Part = BendPart.Lower;
@@ -512,6 +515,7 @@ internal static partial class Program
             var anchor = (torso.GetWorldMatrixNoPivot().Inverse * new vec4(initial, 1)).xyz;
             At(0);
             BakeRigidAndWait(viewport);
+            Check(arm.WiggleBake == null, "Ragdoll sampling simulates Wiggle without creating a saved Wiggle bake");
             At(9);
             Check(!arm.HasEvaluatedRigidBodyWorld, "Ragdoll does not override animation before the chosen start");
             At(10);

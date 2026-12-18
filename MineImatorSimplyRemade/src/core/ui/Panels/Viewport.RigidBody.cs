@@ -45,6 +45,7 @@ public partial class Viewport
         public required float[][]?[] BendFrames { get; init; }
         public required BendParams?[] BendParameters { get; init; }
         public required float[][][] FluidFrames { get; init; }
+        public WiggleSamplingState WiggleSampler { get; } = new();
         public Timeline? Timeline { get; init; }
         public int Frame { get; set; }
         public bool Cancelled { get; set; }
@@ -417,8 +418,15 @@ public partial class Viewport
             // Suspend saved bakes so animated and initial poses come from authored animation.
             using (RigidBodyEvaluation.Suspend())
             {
-                if (job.Timeline != null) job.Timeline.SamplePhysicsFrame(job.Frame, Sample, includeWiggle: true);
-                else Sample();
+                if (job.Timeline != null)
+                    job.Timeline.SamplePhysicsFrameWithWiggleSampler(job.Frame, Sample, includeWiggle: true,
+                        wiggleSampler: job.WiggleSampler);
+                else
+                {
+                    UpdateWiggleWithSamplingState(throwOnError: true, samplingState: job.WiggleSampler);
+                    Sample();
+                    UpdateWiggle();
+                }
             }
             var sampled = sample ?? throw new InvalidOperationException("Rigid body frame sampling did not produce a pose.");
             job.Work = Task.Run(() => job.Solve(sampled));

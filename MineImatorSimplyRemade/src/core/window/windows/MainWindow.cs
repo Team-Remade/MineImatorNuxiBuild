@@ -148,6 +148,7 @@ public class MainWindow : Window
     private bool _renderJobShowHiddenObjects;
     private int _renderTimelineRestoreFrame;
     private bool _renderVideoWarmupFrame;
+    private WiggleSamplingState? _renderWiggleSampler;
     private string _renderTempFramesDir = "";
     private Task<string>? _renderEncodeTask;
     private bool _closeRenderPopupRequested;
@@ -2039,7 +2040,11 @@ public class MainWindow : Window
         try
         {
             IsAnimationRenderExportActive = false;
+            _renderWiggleSampler = null;
+            _renderTempFramesDir = "";
             _renderJobMode = _renderPopupMode;
+            if (_renderJobMode == RenderMode.Video && _timeline != null)
+                _renderTimelineRestoreFrame = _timeline.CurrentFrame;
             _renderExporter = new RenderExporter(_cameraViewport);
             _renderJobActive = true;
             _renderJobFinished = false;
@@ -2062,11 +2067,12 @@ public class MainWindow : Window
                 if (_timeline == null)
                     throw new InvalidOperationException(Localization.T("text.window.main.timeline_is_not_initialized"));
 
-                _renderTimelineRestoreFrame = _timeline.CurrentFrame;
                 var range = _timeline.GetAnimationExportRange();
                 _renderFrameStart = range.StartFrame;
                 _renderFrameTotal = range.EndFrame - range.StartFrame + 1;
                 _timeline.SetCurrentFrameForRender(_renderFrameStart);
+                _renderWiggleSampler = new();
+                _cameraViewport.UpdateWiggleWithSamplingState(throwOnError: true, samplingState: _renderWiggleSampler);
                 _renderVideoWarmupFrame = true;
                 _renderTempFramesDir = "";
                 if (isPngSequence)
@@ -2094,9 +2100,13 @@ public class MainWindow : Window
         catch (Exception ex)
         {
             IsAnimationRenderExportActive = false;
+            _renderWiggleSampler = null;
+            if (_renderJobMode == RenderMode.Video && _timeline != null)
+                _timeline.SetCurrentFrame(_renderTimelineRestoreFrame);
             _renderJobActive = false;
             _renderJobFinished = true;
             _renderJobStatus = Localization.Format("text.window.main.render_failed", ex.Message);
+            CleanupRenderTempFrames();
             ShowErrorToast(_renderJobStatus);
         }
     }
@@ -2145,6 +2155,7 @@ public class MainWindow : Window
             {
                 int timelineFrame = _renderFrameStart + _renderFrameCurrent;
                 _timeline.SetCurrentFrameForRender(timelineFrame);
+                _cameraViewport.UpdateWiggleWithSamplingState(throwOnError: true, samplingState: _renderWiggleSampler);
                 bool rgba = _cameraViewport.TransparentBackground;
                 if (!_cameraViewport.CaptureCurrentView((uint)_renderJobWidth, (uint)_renderJobHeight,
                         _renderPopupHighQuality, out byte[] frame, out bool renderComplete, out int completedSamples,
@@ -2221,6 +2232,7 @@ public class MainWindow : Window
     private void CompleteRenderJobSuccess()
     {
         IsAnimationRenderExportActive = false;
+        _renderWiggleSampler = null;
         if (_renderJobMode == RenderMode.Video && _timeline != null)
             _timeline.SetCurrentFrame(_renderTimelineRestoreFrame);
         _cameraViewport?.CancelNuxTExportCapture();
@@ -2240,6 +2252,7 @@ public class MainWindow : Window
     private void CancelRenderJob(string message)
     {
         IsAnimationRenderExportActive = false;
+        _renderWiggleSampler = null;
         if (_renderJobMode == RenderMode.Video && _timeline != null)
             _timeline.SetCurrentFrame(_renderTimelineRestoreFrame);
         _cameraViewport?.CancelNuxTExportCapture();

@@ -2,23 +2,40 @@ using MineImatorSimplyRemade.core.mdl;
 using System.Numerics;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core.project;
-using MineImatorSimplyRemade.core.window.windows;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
 namespace MineImatorSimplyRemade.core.ui.Panels;
 
+internal sealed class WiggleSamplingState
+{
+    internal WiggleSimulation? Simulation;
+    internal SceneObject[] Objects = [];
+    internal ulong Configuration;
+    internal int Frame = -1;
+    internal float Framerate;
+    internal bool WasPlaying;
+    internal int PoseSignature;
+    internal readonly Dictionary<BoneSceneObject, GlmSharp.mat4> LastWorlds = [];
+    internal readonly Dictionary<MiBoneSceneObject, GlmSharp.vec3> LastBends = [];
+
+    internal void Reset()
+    {
+        Simulation = null;
+        Objects = [];
+        Configuration = 0;
+        Frame = -1;
+        Framerate = 0;
+        WasPlaying = false;
+        PoseSignature = 0;
+        LastWorlds.Clear();
+        LastBends.Clear();
+    }
+}
+
 public partial class Viewport
 {
-    private WiggleSimulation? _wiggleSimulation;
-    private SceneObject[] _wiggleObjects = [];
-    private ulong _wiggleConfiguration;
-    private int _wiggleFrame = -1;
-    private float _wiggleFps;
-    private bool _wiggleWasPlaying;
-    private int _wigglePoseSignature;
-    private readonly Dictionary<BoneSceneObject, GlmSharp.mat4> _wiggleLastWorlds = [];
-    private readonly Dictionary<MiBoneSceneObject, GlmSharp.vec3> _wiggleLastBends = [];
+    private readonly WiggleSamplingState _liveWiggle = new();
     private WiggleBakeJob? _wiggleJob;
     private bool _showWiggleBakePopup;
     private bool _wiggleBakeCancelled;
@@ -53,11 +70,7 @@ public partial class Viewport
     {
         var owner = MainViewport ?? this;
         if (owner != this) { owner.ResetWiggle(); return; }
-        _wiggleSimulation = null;
-        _wiggleFrame = -1;
-        _wiggleWasPlaying = false;
-        _wiggleLastWorlds.Clear();
-        _wiggleLastBends.Clear();
+        _liveWiggle.Reset();
         foreach (var obj in WiggleSimulation.Objects(SceneObjects).OfType<BoneSceneObject>())
             obj.SetEvaluatedWiggleWorld(null);
         foreach (var mi in WiggleSimulation.Objects(SceneObjects).OfType<MiBoneSceneObject>())
@@ -66,63 +79,66 @@ public partial class Viewport
         _wiggleBakeError = null;
     }
 
-    internal void UpdateWiggle(bool requireBake = false)
+    internal void UpdateWiggle(bool throwOnError = false) => UpdateWiggleWithSamplingState(throwOnError, null);
+
+    internal void UpdateWiggleWithSamplingState(bool throwOnError, WiggleSamplingState? samplingState)
     {
         var owner = MainViewport ?? this;
-        if (owner != this) { owner.UpdateWiggle(requireBake); return; }
-        requireBake |= MainWindow.IsAnimationRenderExportActive;
+        if (owner != this) { owner.UpdateWiggleWithSamplingState(throwOnError, samplingState); return; }
+        var state = samplingState ?? _liveWiggle;
         try
         {
             var scene = ProjectManager.Instance.Manifest.Settings.Wiggle;
             if (scene == null) throw new InvalidDataException("Wiggle scene settings are missing.");
-            if (!scene.Enabled) { _wiggleSimulation = null; _wiggleFrame = -1; return; }
+            if (!scene.Enabled) { state.Simulation = null; state.Frame = -1; return; }
             var objects = WiggleSimulation.Objects(SceneObjects).ToArray();
             var active = objects.OfType<BoneSceneObject>().Where(WiggleSimulation.Active).ToArray();
-            if (active.Length == 0) { _wiggleSimulation = null; _wiggleFrame = -1; return; }
+            if (active.Length == 0) { state.Simulation = null; state.Frame = -1; return; }
             scene.Validate();
             int frame = Timeline.Instance?.CurrentFrame ?? 0;
             float fps = Timeline.Instance?.Framerate ?? 30;
             ulong configuration = WiggleConfiguration.Compute(objects, scene);
-            bool allBaked = active.All(b => b.WiggleBake != null);
-            if (allBaked)
+            bool useSavedBakes = active.All(b =>
             {
+                if (b.WiggleBake is not { } bake || bake.Framerate != fps || bake.Configuration != configuration)
+                    return false;
+                try { bake.Validate(); }
+                catch (InvalidDataException) { return false; }
+                return true;
+            });
+            if (useSavedBakes)
+            {
+                state.Simulation = null;
+                state.Frame = -1;
                 foreach (var bone in active)
                 {
                     var bake = bone.WiggleBake!;
-                    if (bake.Framerate != fps || bake.Configuration != configuration)
-                        throw new InvalidDataException(Localization.T("text.wiggle.rebake_required"));
                     if (frame < bake.StartFrame)
                     {
                         bone.SetEvaluatedWiggleWorld(null);
-                        _wiggleLastWorlds.Remove(bone);
-                        if (bone is MiBoneSceneObject beforeBake) _wiggleLastBends.Remove(beforeBake);
+                        state.LastWorlds.Remove(bone);
+                        if (bone is MiBoneSceneObject beforeBake) state.LastBends.Remove(beforeBake);
                         continue;
                     }
                     int index = SimulationBakeRange.SampleIndex(frame, bake.StartFrame, bake.Frames.Length);
                     bool frozen = bone.Wiggle.Freeze || WiggleSimulation.RigFor(bone).WiggleRig.Freeze;
-                    var world = frozen && _wiggleLastWorlds.TryGetValue(bone, out var held)
+                    var world = frozen && state.LastWorlds.TryGetValue(bone, out var held)
                         ? held : WiggleBake.Matrix(bake.Frames[index]);
-                    _wiggleLastWorlds[bone] = world;
+                    state.LastWorlds[bone] = world;
                     bone.SetEvaluatedWiggleWorld(world);
                     if (bone is MiBoneSceneObject mi && bone.Wiggle.Bend.Enabled)
                     {
-                        if (bake.BendFrames.Length != bake.Frames.Length)
-                            throw new InvalidDataException("Wiggle bake is missing bend frames. Rebake all active bones.");
                         var values = bake.BendFrames[index];
-                        GlmSharp.vec3 bend = frozen && _wiggleLastBends.TryGetValue(mi, out var heldBend)
+                        GlmSharp.vec3 bend = frozen && state.LastBends.TryGetValue(mi, out var heldBend)
                             ? heldBend : new(values[0], values[1], values[2]);
                         mi.SetEvaluatedWiggleBend(bend);
-                        _wiggleLastBends[mi] = bend;
+                        state.LastBends[mi] = bend;
                     }
                 }
                 foreach (var mi in objects.OfType<MiBoneSceneObject>()) mi.RefreshInverseKinematicsVisuals();
                 WiggleError = _wiggleBakeError;
                 return;
             }
-            if (active.Any(b => b.WiggleBake != null))
-                throw new InvalidDataException(Localization.T("text.wiggle.rebake_required"));
-            if (requireBake)
-                throw new InvalidDataException(Localization.T("text.wiggle.export_requires_bake"));
             bool playing = Timeline.Instance?.IsPlaying ?? false;
             var poseHash = new HashCode();
             foreach (var bone in active)
@@ -139,42 +155,42 @@ public partial class Viewport
                     foreach (var mesh in obj.Visuals) poseHash.Add(ComputeClothMeshSignature(mesh));
                 }
             int poseSignature = poseHash.ToHashCode();
-            bool loop = scene.Loop && playing && _wiggleWasPlaying && frame < _wiggleFrame;
-            bool reset = _wiggleSimulation == null || configuration != _wiggleConfiguration || fps != _wiggleFps ||
-                !objects.SequenceEqual(_wiggleObjects) || (frame == _wiggleFrame && poseSignature != _wigglePoseSignature) ||
-                (!loop && (frame < _wiggleFrame || frame - _wiggleFrame > (playing ? fps : 1)));
+            bool loop = scene.Loop && playing && state.WasPlaying && frame < state.Frame;
+            bool reset = state.Simulation == null || configuration != state.Configuration || fps != state.Framerate ||
+                !objects.SequenceEqual(state.Objects) || (frame == state.Frame && poseSignature != state.PoseSignature) ||
+                (!loop && (frame < state.Frame || frame - state.Frame > (playing ? fps : 1)));
             if (reset)
             {
-                _wiggleSimulation = new(SceneObjects);
+                state.Simulation = new(SceneObjects);
                 foreach (var bone in active)
                     if ((bone.Wiggle.Freeze || WiggleSimulation.RigFor(bone).WiggleRig.Freeze) &&
-                        _wiggleLastWorlds.TryGetValue(bone, out var held))
+                        state.LastWorlds.TryGetValue(bone, out var held))
                     {
-                        _wiggleSimulation.HoldWorld(bone, held);
-                        if (bone is MiBoneSceneObject mi && _wiggleLastBends.TryGetValue(mi, out var bend))
-                            _wiggleSimulation.HoldBend(mi, bend);
+                        state.Simulation.HoldWorld(bone, held);
+                        if (bone is MiBoneSceneObject mi && state.LastBends.TryGetValue(mi, out var bend))
+                            state.Simulation.HoldBend(mi, bend);
                     }
-                _wiggleObjects = objects;
-                _wiggleConfiguration = configuration;
-                _wiggleFps = fps;
-                _wiggleSimulation.Step(0, scene, WiggleWind(frame / fps));
+                state.Objects = objects;
+                state.Configuration = configuration;
+                state.Framerate = fps;
+                state.Simulation.Step(0, scene, WiggleWind(frame / fps));
                 for (int i = 0; i < scene.Preroll; i++)
-                    _wiggleSimulation.Step(1 / fps, scene, WiggleWind(frame / fps));
-                _wiggleFrame = frame;
+                    state.Simulation.Step(1 / fps, scene, WiggleWind(frame / fps));
+                state.Frame = frame;
             }
-            else if (frame != _wiggleFrame)
+            else if (frame != state.Frame)
             {
-                _wiggleSimulation!.Step(loop ? 1 / fps : (frame - _wiggleFrame) / fps, scene, WiggleWind(frame / fps));
-                _wiggleFrame = frame;
+                state.Simulation!.Step(loop ? 1 / fps : (frame - state.Frame) / fps, scene, WiggleWind(frame / fps));
+                state.Frame = frame;
             }
-            _wiggleWasPlaying = playing;
-            _wigglePoseSignature = poseSignature;
-            _wiggleSimulation!.Apply();
+            state.WasPlaying = playing;
+            state.PoseSignature = poseSignature;
+            state.Simulation!.Apply();
             foreach (var bone in active)
             {
-                _wiggleLastWorlds[bone] = bone.GetWorldMatrixNoPivot();
+                state.LastWorlds[bone] = bone.GetWorldMatrixNoPivot();
                 if (bone is MiBoneSceneObject mi && bone.Wiggle.Bend.Enabled)
-                    _wiggleLastBends[mi] = mi.GetEvaluatedEditableBendAngle();
+                    state.LastBends[mi] = mi.GetEvaluatedEditableBendAngle();
             }
             WiggleError = _wiggleBakeError;
         }
@@ -185,8 +201,9 @@ public partial class Viewport
                 bone.SetEvaluatedWiggleWorld(null);
             foreach (var mi in WiggleSimulation.Objects(SceneObjects).OfType<MiBoneSceneObject>())
                 mi.RefreshInverseKinematicsVisuals();
-            _wiggleSimulation = null;
-            if (requireBake) throw;
+            state.Simulation = null;
+            state.Frame = -1;
+            if (throwOnError) throw;
         }
     }
 
