@@ -871,6 +871,12 @@ public class ProjectCameraEffectEntry
     public CinematicBarsSettings CinematicBars { get; set; } = new();
     public OutlineSettings Outline { get; set; } = new();
     public ColorCorrectionSettings ColorCorrection { get; set; } = new();
+    public ProjectMotionBlurSettings MotionBlur { get; set; } = new();
+}
+
+public class ProjectMotionBlurSettings
+{
+    public float ShutterAngle { get; set; } = 180f;
 }
 
 public class ProjectFilmGrainSettings

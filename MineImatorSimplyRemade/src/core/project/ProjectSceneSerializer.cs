@@ -1642,6 +1642,7 @@ public static class ProjectSceneSerializer
             CinematicBars = effect.CinematicBars.Clone(),
             Outline = effect.Outline.Clone(),
             ColorCorrection = effect.ColorCorrection.Clone(),
+            MotionBlur = new ProjectMotionBlurSettings { ShutterAngle = effect.MotionBlur.ShutterAngle },
             Shake = new ProjectCameraShakeSettings
             {
                 Mode = effect.Shake.Mode,
@@ -1679,6 +1680,7 @@ public static class ProjectSceneSerializer
             CinematicBars = effect.CinematicBars?.Clone() ?? new CinematicBarsSettings(),
             Outline = effect.Outline?.Clone() ?? new OutlineSettings(),
             ColorCorrection = effect.ColorCorrection?.Clone() ?? new ColorCorrectionSettings(),
+            MotionBlur = new MotionBlurSettings { ShutterAngle = effect.MotionBlur?.ShutterAngle ?? 180f },
             Shake = new CameraShakeSettings
             {
                 Mode = effect.Shake?.Mode ?? CameraShakeMode.Both,

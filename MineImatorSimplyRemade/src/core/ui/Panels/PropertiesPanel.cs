@@ -388,7 +388,7 @@ public partial class PropertiesPanel : UiPanel
 
     // Scale link toggle
     private bool _linkScale = true;
-    private static readonly string[] CameraEffectAddOptions = { "Camera Shake", "Film Grain", "Depth of Field", "Bloom", "Color Correction", "Lens Dirt", "Vignette", "Chromatic Aberration", "Distort", "Outline", "Pixelate", "Heat Distort", "Cinematic Bars", "VHS" };
+    private static readonly string[] CameraEffectAddOptions = { "Camera Shake", "Film Grain", "Depth of Field", "Bloom", "Color Correction", "Lens Dirt", "Vignette", "Chromatic Aberration", "Distort", "Outline", "Pixelate", "Heat Distort", "Cinematic Bars", "VHS", "Motion Blur" };
     private static readonly string[] CameraShakeModeOptions = { "Rotational", "Positional", "Both" };
     private static readonly string[] BloomBlendModeOptions =
         ["text.panel.properties.blend_normal", "text.panel.properties.blend_add", "text.panel.properties.blend_screen",
@@ -1417,6 +1417,7 @@ public partial class PropertiesPanel : UiPanel
                     CinematicBars = effect.CinematicBars.Clone(),
                     Outline = effect.Outline.Clone(),
                     ColorCorrection = effect.ColorCorrection.Clone(),
+                    MotionBlur = new ProjectMotionBlurSettings { ShutterAngle = effect.MotionBlur.ShutterAngle },
                     Shake = new ProjectCameraShakeSettings
                     {
                         Mode = effect.Shake.Mode,
@@ -5863,6 +5864,7 @@ public partial class PropertiesPanel : UiPanel
                             CameraEffectType.HeatDistort => Localization.T("text.panel.properties.heat_distort") + $"###HeatDistort##cameraEffect{i}",
                             CameraEffectType.Vhs => Localization.T("text.panel.properties.vhs") + $"###VHS##cameraEffect{i}",
                             CameraEffectType.CinematicBars => Localization.T("text.panel.properties.cinematic_bars") + $"###CinematicBars##cameraEffect{i}",
+                            CameraEffectType.MotionBlur => Localization.T("text.panel.properties.motion_blur") + $"###MotionBlur##cameraEffect{i}",
                             CameraEffectType.Outline => Localization.T("text.panel.properties.outline") + $"###Outline##cameraEffect{i}",
                             _ => Localization.Format("text.panel.properties.effect", i + 1) + $"###Effect {i + 1}##cameraEffect{i}"
                         };
@@ -6044,6 +6046,8 @@ public partial class PropertiesPanel : UiPanel
                                 DrawDistortControls(cameraObject, i);
                             if (effect.Type == CameraEffectType.Pixelate)
                                 DrawPixelateControls(cameraObject, i);
+                            if (effect.Type == CameraEffectType.MotionBlur)
+                                DrawMotionBlurControls(cameraObject, i);
                             if (effect.Type == CameraEffectType.HeatDistort)
                                 DrawHeatDistortControls(cameraObject, i);
                             if (effect.Type == CameraEffectType.Vhs)
@@ -7483,6 +7487,23 @@ public partial class PropertiesPanel : UiPanel
                 1f, 256f, "%.0f px", ImGuiSliderFlags.AlwaysClamp))
         {
             settings.SetValue("size", size);
+            Timeline?.RecordAutoKeyframe(camera, path);
+            ProjectManager.Instance.SetDirty(true);
+        }
+        RegisterPropertyContext(path);
+        ImGui.PopID();
+    }
+
+    private void DrawMotionBlurControls(CameraSceneObject camera, int index)
+    {
+        ImGui.PushID(index);
+        var settings = camera.Effects[index].MotionBlur;
+        string path = $"camera.effect.{index}.motion_blur.shutter_angle";
+        float angle = settings.ShutterAngle;
+        if (ImGui.SliderFloat(Localization.Label("text.panel.properties.motion_blur_shutter_angle", "Shutter Angle (degrees)"),
+                ref angle, 0f, 360f, "%.0f°", ImGuiSliderFlags.AlwaysClamp))
+        {
+            settings.SetValue("shutter_angle", angle);
             Timeline?.RecordAutoKeyframe(camera, path);
             ProjectManager.Instance.SetDirty(true);
         }

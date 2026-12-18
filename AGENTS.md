@@ -550,6 +550,19 @@ timeline interpolation and the ImGui pixel-size slider. The graphics selector
 requires OpenGL 3.3 and verifies exact block sizes, partial image-edge blocks,
 whole-pixel rounding, alpha, stacking, fast/high-quality previews and PNG export.
 
+### Motion blur camera regression checks
+
+```powershell
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --motion-blur
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --motion-blur-graphics
+```
+
+CPU checks cover shutter-angle persistence, copies, dirty detection, keyframes,
+neighboring-pose sampling/restoration, frame-zero forward sampling, camera cuts,
+and the ImGui slider. Graphics checks require OpenGL 3.3 and at least one of
+Direct3D 11 or Vulkan; they verify camera translation, rotation and zoom, static
+and zero-shutter no-ops, determinism, alpha, and native pixel parity.
+
 ### Cinematic bars camera regression checks
 
 ```powershell
@@ -1036,7 +1049,7 @@ What the Veldrid viewport covers:
 - Camera effects (`VeldridCameraEffects`, assembled by `Viewport.BuildVeldridEffects` in the
   OpenGL order): transparent-background alpha resolve, colour management, colour correction
   with the camera material, vignette, chromatic aberration, distort, heat distort, FXAA, film
-  grain, pixelate, Glow, Outline, Bloom, Depth of Field, Lens Dirt, watermark and cinematic bars.
+  grain, pixelate, Glow, Motion Blur, Outline, Bloom, Depth of Field, Lens Dirt, watermark and cinematic bars.
   Enabling colour management uses a half-float scene so highlights reach the
   display transform before clipping. Bloom and Depth of Field
   match their production OpenGL passes within two channel levels on the graphics regression;

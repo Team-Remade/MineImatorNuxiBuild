@@ -308,6 +308,7 @@ public partial class Viewport : UiPanel
     private bool _colorManagementHdr;
     private bool _previewColorManagementHdr;
     private Shader? _depthOfFieldShader;
+    private Shader? _motionBlurShader;
     private CameraSceneObject? _focusCamera;
     private CameraEffect? _focusEffect;
     private DepthOfFieldFocusTarget _focusTarget;
@@ -892,6 +893,8 @@ public partial class Viewport : UiPanel
         _colorCorrectionShader.CompileShader("edge.vert", "color_correction.frag");
         _depthOfFieldShader = new Shader(Gl);
         _depthOfFieldShader.CompileShader("edge.vert", "depth_of_field.frag");
+        _motionBlurShader = new Shader(Gl);
+        _motionBlurShader.CompileShader("edge.vert", "motion_blur.frag");
 
         // ── Background quad shader + geometry ───────────────────────────────
         InitBackgroundRenderer();
@@ -2130,6 +2133,8 @@ public partial class Viewport : UiPanel
         _pickRbo = _pickWidth = _pickHeight = 0;
         ReleaseTransparentShadowTargets(preview: false);
         ReleaseTransparentShadowTargets(preview: true);
+        _motionBlurShader?.Dispose();
+        _motionBlurShader = null;
         _outlineShader?.Dispose();
         _outlineShader = null;
         _watermarkShader?.Dispose();
@@ -3084,6 +3089,8 @@ public partial class Viewport : UiPanel
             ResolveDepthOfFieldFocus(_fbo, w, h, renderNear, renderFar, activeCamObj);
             if (renderMode == SceneRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined)
             {
+                ApplyMotionBlurPass(_fbo, _colorTex, _depthTex, _glowFbo, _glowTex, w, h,
+                    renderCamera, activeCamObj);
                 ApplyOutlinePass(_fbo, _depthTex, _outlineNormalTex, _glowFbo, _glowTex,
                     w, h, renderNear, renderFar, activeCamObj);
                 ApplyDepthOfFieldPass(_fbo, _colorTex, _depthTex, _glowFbo, _glowTex, w, h, renderNear, renderFar, activeCamObj);
@@ -3653,6 +3660,22 @@ public partial class Viewport : UiPanel
         settings?.WatermarkEnabled == true && !string.IsNullOrWhiteSpace(settings.WatermarkImagePath) &&
         settings.WatermarkOpacity > 0f;
 
+    private Camera? SampleMotionBlurCamera(CameraSceneObject? camera)
+    {
+        var timeline = Timeline.Instance;
+        if (camera == null || timeline == null || !camera.Effects.Any(effect => effect.Enabled &&
+                effect.Type == CameraEffectType.MotionBlur && float.IsFinite(effect.MotionBlur.ShutterAngle) &&
+                effect.MotionBlur.ShutterAngle > 0f))
+            return null;
+
+        bool followsSelectedCamera = ReferenceEquals(GetActiveRenderCamera().sceneObj, camera);
+        Func<CameraSceneObject?> resolveCamera = followsSelectedCamera
+            ? () => GetActiveRenderCamera().sceneObj
+            : () => camera;
+        return timeline.SampleMotionBlurCamera(camera, MainViewport?.SceneObjects ?? SceneObjects,
+            resolveCamera, sampled => BuildPreparedCamera(sampled.ViewCamera, sampled));
+    }
+
     /// <summary>
     /// Camera effects that run natively on Veldrid, in the order the OpenGL path applies them.
     /// <paramref name="openGlTail"/> is true only when the configured watermark image could not be
@@ -3660,7 +3683,7 @@ public partial class Viewport : UiPanel
     /// </summary>
     private List<IVeldridPostEffect> BuildVeldridEffects(CameraSceneObject? camera, Camera sceneCamera,
         VeldridSceneRenderer renderer, uint width, uint height, bool renderedCombined, bool combined,
-        VeldridSceneRenderer.View view, out bool openGlTail)
+        VeldridSceneRenderer.View view, Camera? previousMotionCamera, out bool openGlTail)
     {
         var effects = new List<IVeldridPostEffect>();
         if (TransparentBackground)
@@ -3681,6 +3704,9 @@ public partial class Viewport : UiPanel
             bool captureBloom = bloomActive && dirtEffects.Any(effect => effect.LensDirt.AffectedByBloom);
             if ((renderedCombined || captureGlow) && VeldridCameraEffects.Glow(PropertiesPanel, captureGlow, renderedCombined) is { } glow)
                 effects.Add(glow);
+            if (previousMotionCamera != null)
+                effects.AddRange(VeldridCameraEffects.MotionBlur(camera, sceneCamera, previousMotionCamera,
+                    (float)width / height));
             effects.AddRange(VeldridCameraEffects.Outline(camera, sceneCamera.Near, sceneCamera.Far));
             effects.AddRange(VeldridCameraEffects.DepthOfField(camera, sceneCamera.Near, sceneCamera.Far));
             effects.AddRange(VeldridCameraEffects.Bloom(camera, TransparentBackground, captureBloom));
@@ -3862,8 +3888,11 @@ public partial class Viewport : UiPanel
                 renderer.ApplyAmbientOcclusion(processor, PropertiesPanel, camera.Near, camera.Far, true);
         }
         if (interactive) output.ResolveDepthOfFieldFocus(0, width, height, camera.Near, camera.Far, activeCamObj, renderer);
+        Camera? previousMotionCamera = renderedCombined || feed != null && combinedPass
+            ? output.SampleMotionBlurCamera(activeCamObj)
+            : null;
         var nativeEffects = BuildVeldridEffects(activeCamObj, camera, renderer, width, height,
-            renderedCombined, combinedPass, destination, out bool openGlTail);
+            renderedCombined, combinedPass, destination, previousMotionCamera, out bool openGlTail);
         if (trace)
         {
             var traced = RenderNuxTImage(activeCamera, activeCamObj, width, height, export, output, progressiveExport, renderer);
@@ -7112,6 +7141,11 @@ public partial class Viewport : UiPanel
             _depthOfFieldShader = new Shader(Gl);
             _depthOfFieldShader.CompileShader("edge.vert", "depth_of_field.frag");
         }
+        if (_motionBlurShader == null)
+        {
+            _motionBlurShader = new Shader(Gl);
+            _motionBlurShader.CompileShader("edge.vert", "motion_blur.frag");
+        }
         if (_colorManagementShader == null)
         {
             _colorManagementShader = new Shader(Gl);
@@ -7500,6 +7534,75 @@ public partial class Viewport : UiPanel
             return result;
         }
         finally { Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)previous); }
+    }
+
+    private unsafe void ApplyMotionBlurPass(uint sceneFbo, uint sceneTexture, uint depthTexture,
+        uint scratchFbo, uint scratchTexture, uint width, uint height, Camera renderCamera,
+        CameraSceneObject? camera)
+    {
+        if (Gl == null || _motionBlurShader == null || camera == null || width == 0 || height == 0)
+            return;
+
+        Camera? previousCamera = null;
+        foreach (var effect in camera.Effects)
+        {
+            float shutterAngle = effect.MotionBlur.ShutterAngle;
+            if (!effect.Enabled || effect.Type != CameraEffectType.MotionBlur ||
+                !float.IsFinite(shutterAngle) || shutterAngle <= 0f)
+                continue;
+            previousCamera ??= SampleMotionBlurCamera(camera);
+            if (previousCamera == null)
+                return;
+            mat4 currentView = renderCamera.GetViewMatrix();
+            mat4 previousView = previousCamera.GetViewMatrix();
+            if (currentView.Equals(previousView) && MathF.Abs(renderCamera.FovY - previousCamera.FovY) < 0.000001f)
+                continue;
+
+            Gl.BindFramebuffer(GLEnum.ReadFramebuffer, sceneFbo);
+            Gl.BindFramebuffer(GLEnum.DrawFramebuffer, scratchFbo);
+            Gl.BlitFramebuffer(0, 0, (int)width, (int)height, 0, 0, (int)width, (int)height,
+                ClearBufferMask.ColorBufferBit, GLEnum.Nearest);
+            Gl.BindFramebuffer(GLEnum.Framebuffer, sceneFbo);
+            Gl.DrawBuffer(GLEnum.ColorAttachment0);
+            Gl.FramebufferTexture2D(GLEnum.Framebuffer, GLEnum.DepthAttachment, GLEnum.Texture2D, 0, 0);
+
+            bool depthTest = Gl.IsEnabled(GLEnum.DepthTest);
+            bool cullFace = Gl.IsEnabled(GLEnum.CullFace);
+            bool blend = Gl.IsEnabled(GLEnum.Blend);
+            Gl.Disable(GLEnum.DepthTest);
+            Gl.Disable(GLEnum.CullFace);
+            Gl.Disable(GLEnum.Blend);
+            Gl.Viewport(0, 0, width, height);
+            Gl.UseProgram(_motionBlurShader.ShaderProgram);
+            Gl.BindVertexArray(_edgeVao);
+            Gl.ActiveTexture(GLEnum.Texture0);
+            Gl.BindTexture(GLEnum.Texture2D, scratchTexture);
+            Gl.Uniform1(_motionBlurShader.GetUniformLocation("uScene"), 0);
+            Gl.ActiveTexture(GLEnum.Texture1);
+            Gl.BindTexture(GLEnum.Texture2D, depthTexture);
+            Gl.Uniform1(_motionBlurShader.GetUniformLocation("uDepth"), 1);
+            Gl.Uniform2(_motionBlurShader.GetUniformLocation("uResolution"), (float)width, (float)height);
+            Gl.Uniform2(_motionBlurShader.GetUniformLocation("uClip"), renderCamera.Near, renderCamera.Far);
+            Gl.Uniform4(_motionBlurShader.GetUniformLocation("uCameraLens"),
+                MathF.Tan(renderCamera.FovY * 0.5f), MathF.Tan(previousCamera.FovY * 0.5f),
+                (float)width / height, Math.Clamp(shutterAngle / 360f, 0f, 1f));
+            mat4 currentInverseView = currentView.Inverse;
+            Gl.UniformMatrix4(_motionBlurShader.GetUniformLocation("uCurrentInverseView"), 1, false,
+                (float*)&currentInverseView);
+            Gl.UniformMatrix4(_motionBlurShader.GetUniformLocation("uPreviousView"), 1, false,
+                (float*)&previousView);
+            Gl.DrawArrays(GLEnum.Triangles, 0, 3);
+
+            Gl.BindVertexArray(0);
+            Gl.ActiveTexture(GLEnum.Texture1);
+            Gl.BindTexture(GLEnum.Texture2D, 0);
+            Gl.ActiveTexture(GLEnum.Texture0);
+            Gl.BindTexture(GLEnum.Texture2D, 0);
+            Gl.FramebufferTexture2D(GLEnum.Framebuffer, GLEnum.DepthAttachment, GLEnum.Texture2D, depthTexture, 0);
+            if (depthTest) Gl.Enable(GLEnum.DepthTest); else Gl.Disable(GLEnum.DepthTest);
+            if (cullFace) Gl.Enable(GLEnum.CullFace); else Gl.Disable(GLEnum.CullFace);
+            if (blend) Gl.Enable(GLEnum.Blend); else Gl.Disable(GLEnum.Blend);
+        }
     }
 
     private void ApplyDepthOfFieldPass(uint sceneFbo, uint sceneTexture, uint depthTexture,
@@ -8743,6 +8846,8 @@ public partial class Viewport : UiPanel
         if ((renderMode == SceneRenderMode.Rendered || applyCameraEffects) &&
             effectivePassMode == RenderedPassMode.Combined)
         {
+            ApplyMotionBlurPass(_previewFbo, _previewColorTex, _previewDepthTex, _previewGlowFbo, _previewGlowTex,
+                w, h, renderCamera, sceneObj);
             ApplyOutlinePass(_previewFbo, _previewDepthTex, _previewOutlineNormalTex, _previewGlowFbo, _previewGlowTex,
                 w, h, renderCamera.Near, renderCamera.Far, sceneObj);
             ApplyDepthOfFieldPass(_previewFbo, _previewColorTex, _previewDepthTex, _previewGlowFbo, _previewGlowTex,

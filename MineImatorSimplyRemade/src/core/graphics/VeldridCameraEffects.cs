@@ -1,4 +1,5 @@
 using GlmSharp;
+using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.mdl.material.materials;
 using MineImatorSimplyRemade.core.ui.Panels;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -68,6 +69,25 @@ internal static class VeldridCameraEffects
             pass.Set("uColorFringe", settings.ColorFringe ? 1 : 0);
             pass.Set("uFringeAngles", new vec3(settings.RedAngle, settings.GreenAngle, settings.BlueAngle));
             pass.Set("uFringeOffsets", new vec3(settings.RedOffset, settings.GreenOffset, settings.BlueOffset));
+            context.DrawToOther(pass);
+        }
+    }
+
+    private sealed class MotionBlurEffect(Camera currentCamera, Camera previousCamera, float shutterAngle, float aspect) : IVeldridPostEffect
+    {
+        public void Apply(VeldridPostContext context)
+        {
+            if (context.Scene.DepthTextureView == null || shutterAngle <= 0f || !float.IsFinite(shutterAngle))
+                return;
+            var pass = context.Processor.GetPass("motion_blur.frag");
+            pass.SetTexture("uScene", context.Current.SampleableTextureView, context.Processor.LinearClamp);
+            pass.SetTexture("uDepth", context.Scene.DepthTextureView, context.Processor.PointClamp);
+            pass.Set("uResolution", Resolution(context));
+            pass.Set("uClip", new vec2(currentCamera.Near, currentCamera.Far));
+            pass.Set("uCameraLens", new vec4(MathF.Tan(currentCamera.FovY * 0.5f),
+                MathF.Tan(previousCamera.FovY * 0.5f), aspect, Math.Clamp(shutterAngle / 360f, 0f, 1f)));
+            pass.Set("uCurrentInverseView", currentCamera.GetViewMatrix().Inverse);
+            pass.Set("uPreviousView", previousCamera.GetViewMatrix());
             context.DrawToOther(pass);
         }
     }
@@ -264,6 +284,20 @@ internal static class VeldridCameraEffects
             if (effect.DepthOfField.BlurSize > 0f)
                 effects.Add(new DepthOfFieldEffect(effect.DepthOfField, camera, near, far));
         return effects;
+    }
+
+    public static IEnumerable<IVeldridPostEffect> MotionBlur(CameraSceneObject? camera, Camera currentCamera,
+        Camera previousCamera, float aspect)
+    {
+        if (currentCamera.GetViewMatrix().Equals(previousCamera.GetViewMatrix()) &&
+            MathF.Abs(currentCamera.FovY - previousCamera.FovY) < 0.000001f)
+            yield break;
+        foreach (var effect in Enabled(camera, CameraEffectType.MotionBlur))
+        {
+            float shutterAngle = effect.MotionBlur.ShutterAngle;
+            if (float.IsFinite(shutterAngle) && shutterAngle > 0f)
+                yield return new MotionBlurEffect(currentCamera, previousCamera, shutterAngle, aspect);
+        }
     }
 
     public static List<IVeldridPostEffect> Bloom(CameraSceneObject? camera, bool transparent, bool captureLensDirt = false)

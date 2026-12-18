@@ -181,6 +181,9 @@ public class CameraSceneObject : SceneObject
             case CameraEffectType.CinematicBars:
                 Effects.Add(new CameraEffect { Type = CameraEffectType.CinematicBars });
                 break;
+            case CameraEffectType.MotionBlur:
+                Effects.Add(new CameraEffect { Type = CameraEffectType.MotionBlur });
+                break;
         }
     }
 
@@ -202,6 +205,7 @@ public class CameraSceneObject : SceneObject
             CinematicBars = source.CinematicBars.Clone(),
             Outline = source.Outline.Clone(),
             ColorCorrection = source.ColorCorrection.Clone(),
+            MotionBlur = source.MotionBlur.Clone(),
             Shake = new CameraShakeSettings
             {
                 Mode = source.Shake.Mode,

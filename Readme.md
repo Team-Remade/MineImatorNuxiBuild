@@ -53,6 +53,14 @@ Live camera textures and the camera preview now use Veldrid too. Popping the
 preview out opens a native swapchain; resizing it doesn't disturb the main view.
 A camera can film a screen showing its own last completed image. Camera feeds
 keep camera effects but omit editor overlays and the project watermark.
+
+Add **Motion Blur** to a camera's effect stack and animate its **Shutter Angle**
+(0–360°) to blur camera translation, rotation, and zoom. This is a camera-only
+effect: independently moving objects are not motion-blurred. It uses a neighboring
+timeline pose, so seeking and repeated renders are deterministic; camera cuts are
+not blended. It applies to combined rendered views, rendered camera previews and
+feeds, and image/video exports.
+
 Image and video exports use the selected backend too. They render the output
 camera at the requested size, without editor overlays, and preserve transparency
 for formats that support it. Choose **NuxT** and **Rendered → Combined** to path

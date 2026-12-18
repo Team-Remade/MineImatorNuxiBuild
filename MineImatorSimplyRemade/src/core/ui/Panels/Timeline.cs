@@ -1711,6 +1711,7 @@ public partial class Timeline : UiPanel
             return camera.Effects[index].Type switch
             {
                 CameraEffectType.DepthOfField => Localization.Format("text.panel.timeline.effect_depth_of_field", index + 1),
+                CameraEffectType.MotionBlur => Localization.Format("text.panel.timeline.effect_motion_blur", index + 1),
                 CameraEffectType.Bloom => Localization.Format("text.panel.timeline.effect_bloom", index + 1),
                 CameraEffectType.LensDirt => Localization.Format("text.panel.timeline.effect_lens_dirt", index + 1),
                 CameraEffectType.Vignette => Localization.Format("text.panel.timeline.effect_vignette", index + 1),
@@ -3151,6 +3152,12 @@ public partial class Timeline : UiPanel
                 yield return $"{grainPath}.size";
                 continue;
             }
+            if (cam.Effects[i].Type == CameraEffectType.MotionBlur)
+            {
+                foreach (var control in MotionBlurSettings.Controls)
+                    yield return $"camera.effect.{i}.motion_blur.{control.Key}";
+                continue;
+            }
             string basePath = $"camera.effect.{i}.shake";
             yield return $"{basePath}.mode";
             yield return $"{basePath}.trauma";
@@ -3182,6 +3189,34 @@ public partial class Timeline : UiPanel
 
     internal void ApplyKeyframesAtCurrentFrame() =>
         ApplyKeyframeChannels(null);
+
+    internal Camera? SampleMotionBlurCamera(CameraSceneObject expectedCamera, IReadOnlyList<SceneObject> sceneObjects,
+        Func<CameraSceneObject?> resolveActiveCamera, Func<CameraSceneObject, Camera> prepareCamera)
+    {
+        int currentFrame = _currentFrame;
+        int sampleFrame = currentFrame == 0 ? Math.Min(_maxFrames, 1) : currentFrame - 1;
+        if (sampleFrame == currentFrame || !ReferenceEquals(resolveActiveCamera(), expectedCamera))
+            return null;
+
+        try
+        {
+            _currentFrame = sampleFrame;
+            ApplyKeyframesAtCurrentFrame();
+            InverseKinematicsSolver.Evaluate(sceneObjects, sampleFrame, _frameRate);
+            var sampledCamera = resolveActiveCamera();
+            if (sampledCamera == null || !ReferenceEquals(sampledCamera, expectedCamera))
+                return null;
+            sampledCamera.SyncCameraToTransform();
+            return prepareCamera(sampledCamera);
+        }
+        finally
+        {
+            _currentFrame = currentFrame;
+            ApplyKeyframesAtCurrentFrame();
+            InverseKinematicsSolver.Evaluate(sceneObjects, currentFrame, _frameRate);
+            expectedCamera.SyncCameraToTransform();
+        }
+    }
 
     private void ApplyKeyframeChannels(Func<string, bool>? filter,
         IReadOnlyDictionary<string, SceneObject>? objectLookup = null)
@@ -3944,6 +3979,10 @@ public partial class Timeline : UiPanel
                     "size" => effect.FilmGrain.Size,
                     _ => 0f
                 };
+            }
+            else if (effect.Type == CameraEffectType.MotionBlur && parts.Length == 5 && parts[3] == "motion_blur")
+            {
+                return effect.MotionBlur.GetValue(parts[4]);
             }
         }
 
@@ -4744,6 +4783,15 @@ public partial class Timeline : UiPanel
                 effect.FilmGrain.SetValue(parts[4], value);
                 break;
             }
+            case 5 when parts[0] == "camera" && parts[1] == "effect" && parts[3] == "motion_blur" && obj is CameraSceneObject camMotionBlur:
+            {
+                if (!int.TryParse(parts[2], out int effectIndex) || effectIndex < 0 || effectIndex >= camMotionBlur.Effects.Count)
+                    break;
+                var effect = camMotionBlur.Effects[effectIndex];
+                if (effect.Type == CameraEffectType.MotionBlur)
+                    effect.MotionBlur.SetValue(parts[4], value);
+                break;
+            }
         }
     }
 
@@ -5253,6 +5301,17 @@ public partial class Timeline : UiPanel
                             if (propsWithKeyframes.Contains(paths[2])) newRows.Add(MakeSingle(obj, "Size", paths[2], 1));
                             continue;
                         }
+                        if (effect.Type == CameraEffectType.MotionBlur)
+                        {
+                            string motionBlurPath = $"camera.effect.{i}.motion_blur";
+                            string[] paths = MotionBlurSettings.Controls.Select(control => $"{motionBlurPath}.{control.Key}").ToArray();
+                            if (!paths.Any(propsWithKeyframes.Contains)) continue;
+                            newRows.Add(MakeGroup(obj, Localization.Format("text.panel.timeline.effect_motion_blur", i + 1), paths, $"camera.effect.{i}"));
+                            foreach (var control in MotionBlurSettings.Controls)
+                                if (propsWithKeyframes.Contains($"{motionBlurPath}.{control.Key}"))
+                                    newRows.Add(MakeSingle(obj, Localization.T("text.panel.properties.motion_blur_shutter_angle"), $"{motionBlurPath}.{control.Key}", 1));
+                            continue;
+                        }
                         if (effect.Type != CameraEffectType.CameraShake)
                             continue;
 
@@ -5564,6 +5623,15 @@ public partial class Timeline : UiPanel
                     _displayRows.Add(MakeSingle(obj, "Strength", paths[0], 1));
                     _displayRows.Add(MakeSingle(obj, "Saturation", paths[1], 1));
                     _displayRows.Add(MakeSingle(obj, "Size", paths[2], 1));
+                    continue;
+                }
+                if (effect.Type == CameraEffectType.MotionBlur)
+                {
+                    string motionBlurPath = $"camera.effect.{i}.motion_blur";
+                    string[] paths = MotionBlurSettings.Controls.Select(control => $"{motionBlurPath}.{control.Key}").ToArray();
+                    _displayRows.Add(MakeGroup(obj, Localization.Format("text.panel.timeline.effect_motion_blur", i + 1), paths, $"camera.effect.{i}"));
+                    foreach (var control in MotionBlurSettings.Controls)
+                        _displayRows.Add(MakeSingle(obj, Localization.T("text.panel.properties.motion_blur_shutter_angle"), $"{motionBlurPath}.{control.Key}", 1));
                     continue;
                 }
                 if (effect.Type != CameraEffectType.CameraShake)

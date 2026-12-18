@@ -651,6 +651,7 @@ internal static class SceneObjectFingerprint
                 hash.Add(effect.FilmGrain.Strength);
                 hash.Add(effect.FilmGrain.Saturation);
                 hash.Add(effect.FilmGrain.Size);
+                hash.Add(effect.MotionBlur.ShutterAngle);
             }
         }
 

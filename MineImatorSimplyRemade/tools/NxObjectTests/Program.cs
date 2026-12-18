@@ -736,6 +736,9 @@ internal static partial class Program
             ("Outline ImGui conditional normal-pass controls", OutlineControls),
             ("Pixelate persistence, independent copies, undo and timeline", PixelatePersistence),
             ("Pixelate ImGui pixel-size slider", PixelateControls),
+            ("Motion blur settings, persistence, copies, dirty fingerprint and keyframes", MotionBlurPersistence),
+            ("Motion blur neighboring-frame sampling, restoration, frame zero and camera cuts", MotionBlurSampling),
+            ("Motion blur ImGui shutter-angle slider", MotionBlurControls),
             ("Heat distort persistence, independent copies, undo and timeline", HeatDistortPersistence),
             ("Heat distort ImGui percentage sliders", HeatDistortControls),
             ("VHS defaults, signed controls, persistence, duplication and timeline", VhsPersistence),
@@ -1033,6 +1036,10 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Pixelate", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--pixelate-graphics", StringComparer.Ordinal))
             tests = [("Pixelate exact block dimensions, alpha, borders, previews and PNG export", PixelateGraphics)];
+        if (args.Contains("--motion-blur", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Motion blur", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--motion-blur-graphics", StringComparer.Ordinal))
+            tests = [("Motion blur camera reprojection pixels, no-ops, determinism and native parity", MotionBlurGraphics)];
         if (args.Contains("--heat-distort", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Heat distort", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--heat-distort-graphics", StringComparer.Ordinal))

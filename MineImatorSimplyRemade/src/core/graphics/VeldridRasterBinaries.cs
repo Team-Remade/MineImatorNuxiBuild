@@ -101,7 +101,8 @@ internal static class VeldridRasterBinaries
         {
             "alpha_resolve.frag", "ambient_occlusion.frag", "bloom.frag", "chromatic_aberration.frag",
             "cinematic_bars.frag", "color_correction.frag", "color_management.frag", "depth_of_field.frag",
-            "distort.frag", "edge.frag", "film_grain.frag", "fxaa.frag", "glow.frag", "heat_distort.frag", "vhs.frag",
+            "distort.frag", "edge.frag", "film_grain.frag", "fxaa.frag", "glow.frag", "heat_distort.frag",
+            "motion_blur.frag", "vhs.frag",
             "indirect_denoise.frag", "indirect_lighting.frag", "lens_dirt.frag", "nuxt_composite.frag",
             "outline.frag", "pixelate.frag", "vignette.frag", "watermark.frag", "focus_depth.frag", "optics_snapshot.frag"
         })
