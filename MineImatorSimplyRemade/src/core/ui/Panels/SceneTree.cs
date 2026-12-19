@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Numerics;
 using Hexa.NET.ImGui;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemadeNuxi.core;
@@ -464,7 +465,7 @@ public partial class SceneTree : UiPanel
             Name = nameNumber == 1 ? "Empty" : $"Empty{nameNumber}",
             ObjectType = "Empty",
             SpawnCategory = "Primitives",
-            PivotOffset = GlmSharp.vec3.Zero,
+            PivotOffset = vec3.Zero,
             ScaleResize = false
         };
         group.AssignObjectId();

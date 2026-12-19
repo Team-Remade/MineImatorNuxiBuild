@@ -1,5 +1,5 @@
 using System.Numerics;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using JoltPhysicsSharp;
 
 namespace MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;

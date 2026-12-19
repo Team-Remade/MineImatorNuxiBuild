@@ -1,6 +1,6 @@
 using System.Reflection;
 using Hexa.NET.ImGui;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.history;
 using MineImatorSimplyRemade.core.mdl.meshes;
@@ -898,7 +898,7 @@ internal static partial class Program
         typeof(PropertiesPanel).GetField("_currentObject", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(panel, obj);
         var get = typeof(Timeline).GetMethod("GetPropertyValue", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var set = typeof(Timeline).GetMethod("SetPropertyValue", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        void Set(string path, object value) => set.Invoke(timeline, [obj, path, value, null]);
+        void Set(string path, object value) => set.Invoke(timeline, [obj, path, value]);
         var contextGet = typeof(PropertiesPanel).GetMethod("GetContextPropertyValue", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var contextSet = typeof(PropertiesPanel).GetMethod("ApplyContextPropertyValues", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var paths = typeof(Timeline).GetMethod("GetKeyframePropertyPaths", BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -1342,7 +1342,7 @@ internal static partial class Program
             "Follow Path remains a base-transform modifier after reordering");
         var timeline = new Timeline();
         var set = typeof(Timeline).GetMethod("SetPropertyValue", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        void Set(string path, object value) => set.Invoke(timeline, [obj, path, value, null]);
+        void Set(string path, object value) => set.Invoke(timeline, [obj, path, value]);
         foreach (bool closed in new[] { false, true })
         {
             path.Settings = path.Settings with { Closed = closed };

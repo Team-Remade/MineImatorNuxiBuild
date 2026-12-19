@@ -1,5 +1,5 @@
 using System.Numerics;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.mineImator;

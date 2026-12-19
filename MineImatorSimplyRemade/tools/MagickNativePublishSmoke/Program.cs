@@ -1,5 +1,5 @@
 using System.Buffers.Binary;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using ImageMagick;
 using MineImatorSimplyRemade.core.audio;
 using MineImatorSimplyRemade.core.startup;

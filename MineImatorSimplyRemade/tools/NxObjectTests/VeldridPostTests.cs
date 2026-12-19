@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Text;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.mineImator;
@@ -15,7 +16,7 @@ internal static partial class Program
     {
         var mesh = new Mesh(null!);
         mesh.Vertices.AddRange([new(1, 2, 3), new(4, 5, 6), new(7, 8, 9)]);
-        mesh.Normals.AddRange([GlmSharp.vec3.UnitY, GlmSharp.vec3.UnitY, GlmSharp.vec3.UnitY]);
+        mesh.Normals.AddRange([vec3.UnitY, vec3.UnitY, vec3.UnitY]);
         mesh.TexCoords.AddRange([new(0, 0), new(1, 0), new(0, 1)]);
         var expectedVertices = VeldridSceneRenderer.BuildVertices(mesh);
         var reusableVertices = new VeldridVertex[expectedVertices.Length + 2];
@@ -25,11 +26,11 @@ internal static partial class Program
 
         var bentMesh = new Mesh(null!);
         bentMesh.Vertices.AddRange([new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)]);
-        bentMesh.GpuBend = new GpuBendState { Angle = new GlmSharp.vec3(10, 0, 0) };
+        bentMesh.GpuBend = new GpuBendState { Angle = new vec3(10, 0, 0) };
         Check(VeldridSceneRenderer.CanCacheGeometry(bentMesh),
             "unchanging GPU-bent geometry is eligible for native geometry caching");
         var bendKey = VeldridSceneRenderer.GetBendGeometryKey(bentMesh);
-        bentMesh.GpuBend.Angle = new GlmSharp.vec3(20, 0, 0);
+        bentMesh.GpuBend.Angle = new vec3(20, 0, 0);
         Check(bendKey != VeldridSceneRenderer.GetBendGeometryKey(bentMesh),
             "changing bend parameters invalidates cached geometry");
 

@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using System.Numerics;
 using System.Runtime.InteropServices;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using JoltPhysicsSharp;
 
 namespace MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;

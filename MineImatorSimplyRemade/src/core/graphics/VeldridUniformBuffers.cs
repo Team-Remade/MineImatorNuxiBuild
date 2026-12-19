@@ -1,7 +1,7 @@
 ﻿using System;
 using System.Runtime.InteropServices;
 using System.Runtime.CompilerServices;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl;
 using Veldrid;
 

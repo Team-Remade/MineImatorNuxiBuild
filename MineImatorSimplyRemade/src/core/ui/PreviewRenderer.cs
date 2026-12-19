@@ -1,4 +1,4 @@
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemadeNuxi.core.objs;
@@ -343,17 +343,18 @@ public class PreviewRenderer : IDisposable
         _previewLighting = null;
         if (_fbo != 0)
         {
-            _gl.DeleteFramebuffers(1, _fbo);
+            _gl.DeleteFramebuffers(1, in _fbo);
             _fbo = 0;
         }
         if (ColorTexture != 0)
         {
-            _gl.DeleteTextures(1, ColorTexture);
+            uint texture = ColorTexture;
+            _gl.DeleteTextures(1, in texture);
             ColorTexture = 0;
         }
         if (_rbo != 0)
         {
-            _gl.DeleteRenderbuffers(1, _rbo);
+            _gl.DeleteRenderbuffers(1, in _rbo);
             _rbo = 0;
         }
         _initialized = false;

@@ -1,7 +1,7 @@
 ﻿using System.IO.Compression;
 using System.Reflection;
 using Cyotek.Data.Nbt;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;

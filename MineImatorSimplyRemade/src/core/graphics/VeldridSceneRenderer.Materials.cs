@@ -1,6 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.material;
 using Veldrid;

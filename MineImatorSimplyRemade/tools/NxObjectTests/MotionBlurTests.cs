@@ -73,7 +73,7 @@ internal static partial class Program
         foreach (int frame in new[] { 0, 5, 10, 5, 0 })
         {
             float value = Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, frame]));
-            set.Invoke(timeline, [camera, path, value, null]);
+            set.Invoke(timeline, [camera, path, value]);
             Near(frame * 36f, Convert.ToSingle(get.Invoke(timeline, [camera, path])), "Shutter angle animates and reverse seeks");
         }
 

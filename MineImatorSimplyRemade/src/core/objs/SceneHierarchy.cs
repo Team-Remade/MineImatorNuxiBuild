@@ -1,3 +1,4 @@
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
 namespace MineImatorSimplyRemadeNuxi.core.objs;
@@ -119,9 +120,9 @@ internal static class SceneHierarchy
             ApplyOrder(scene, order.Parent, order.After);
         foreach (var obj in fitting)
         {
-            obj.SetLocalPosition(GlmSharp.vec3.Zero);
-            obj.SetLocalRotation(GlmSharp.vec3.Zero);
-            obj.SetLocalScale(GlmSharp.vec3.Ones);
+            obj.SetLocalPosition(vec3.Zero);
+            obj.SetLocalRotation(vec3.Zero);
+            obj.SetLocalScale(vec3.Ones);
             obj.InheritPose = true;
         }
         return true;

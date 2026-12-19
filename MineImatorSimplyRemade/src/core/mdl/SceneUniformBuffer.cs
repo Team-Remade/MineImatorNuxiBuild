@@ -2,7 +2,7 @@
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using Silk.NET.OpenGL;
 
 namespace MineImatorSimplyRemade.core.mdl;
@@ -185,6 +185,6 @@ public sealed class SceneUniformBuffer : IDisposable
 
     public void Dispose()
     {
-        if (_ubo != 0) _gl.DeleteBuffers(1, _ubo);
+        if (_ubo != 0) _gl.DeleteBuffers(1, in _ubo);
     }
 }

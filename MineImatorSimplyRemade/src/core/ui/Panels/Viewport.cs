@@ -2,7 +2,7 @@
 using System.IO.Compression;
 using System.Numerics;
 using System.Reflection;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core.diagnostics;
 using MineImatorSimplyRemade.core.graphics;

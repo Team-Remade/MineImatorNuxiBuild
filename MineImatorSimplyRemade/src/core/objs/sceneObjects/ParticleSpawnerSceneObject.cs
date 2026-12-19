@@ -1,4 +1,4 @@
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using System.Text.Json.Nodes;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui.Panels;

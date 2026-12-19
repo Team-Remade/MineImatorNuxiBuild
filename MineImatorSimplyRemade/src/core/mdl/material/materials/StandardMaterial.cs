@@ -1,5 +1,5 @@
 ﻿using System.Drawing;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemadeNuxi.core.objs;
 
 namespace MineImatorSimplyRemade.core.mdl.material.materials;

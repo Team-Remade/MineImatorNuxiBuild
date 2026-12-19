@@ -1,5 +1,5 @@
 using System.Numerics;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 
 namespace MineImatorSimplyRemade.core.mdl;
 
@@ -49,7 +49,7 @@ public struct Frustum
 
     /// <summary>
     /// Extracts row <paramref name="r"/> from column-major <paramref name="m"/>.
-    /// GlmSharp indexer is <c>m[col, row]</c>, so we must use <c>m[0, r]</c>
+    /// Matrix indices are <c>m[col, row]</c>, so use <c>m[0, r]</c>
     /// for the first element of row r, <c>m[1, r]</c> for the second, etc.
     /// </summary>
     private static vec4 Row(mat4 m, int r) =>

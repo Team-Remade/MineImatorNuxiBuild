@@ -1,6 +1,6 @@
 ﻿using System;
 using System.Runtime.InteropServices;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.diagnostics;
 using MineImatorSimplyRemade.core.mdl.material;
 using MineImatorSimplyRemade.core.mdl.material.materials;
@@ -1200,10 +1200,10 @@ public partial class Mesh : IDisposable
         // Clean up previous GPU resources.
         if (_vao != 0)
         {
-            _gl.DeleteVertexArrays(1, _vao);
-            _gl.DeleteBuffers(1, _vbo);
-            if (_ebo != 0) _gl.DeleteBuffers(1, _ebo);
-            if (_skinVbo != 0) _gl.DeleteBuffers(1, _skinVbo);
+            _gl.DeleteVertexArrays(1, in _vao);
+            _gl.DeleteBuffers(1, in _vbo);
+            if (_ebo != 0) _gl.DeleteBuffers(1, in _ebo);
+            if (_skinVbo != 0) _gl.DeleteBuffers(1, in _skinVbo);
             _vao = _vbo = _ebo = _skinVbo = 0;
         }
 
@@ -1722,7 +1722,7 @@ public partial class Mesh : IDisposable
         // Combine into single MVP matrix exactly as the opengl-tutorial.org tutorial does:
         //   glm::mat4 mvp = Projection * View * Model;
         //   glUniformMatrix4fv(id, 1, GL_FALSE, &mvp[0][0]);
-        // GlmSharp mat4*mat4 and mat4*vec4 use column-vector convention (same as GLM).
+        // mat4*mat4 and mat4*vec4 use column-vector convention.
         mat4 mvp = proj * view * model;
         SetUniformMat4("uMVP",   mvp);
         SetUniformMat4("uViewProj", proj * view);
@@ -2574,7 +2574,7 @@ public partial class Mesh : IDisposable
         int loc = shader.GetUniformLocation(name);
         if (loc < 0) return;
 
-        // GlmSharp mat4 is sequential: four columns of four floats, matching GL.
+        // mat4 is sequential: four columns of four floats, matching GL.
         _gl.UniformMatrix4(loc, 1, false, (float*)&m);
     }
 
@@ -2885,10 +2885,10 @@ public partial class Mesh : IDisposable
 
     public void Dispose()
     {
-        if (_vao != 0) _gl.DeleteVertexArrays(1, _vao);
-        if (_vbo != 0) _gl.DeleteBuffers(1, _vbo);
-        if (_ebo != 0) _gl.DeleteBuffers(1, _ebo);
-        if (_skinVbo != 0) _gl.DeleteBuffers(1, _skinVbo);
+        if (_vao != 0) _gl.DeleteVertexArrays(1, in _vao);
+        if (_vbo != 0) _gl.DeleteBuffers(1, in _vbo);
+        if (_ebo != 0) _gl.DeleteBuffers(1, in _ebo);
+        if (_skinVbo != 0) _gl.DeleteBuffers(1, in _skinVbo);
         if (_graphTexture != 0) _gl.DeleteTexture(_graphTexture);
         _graphTexture = 0;
         _graphTextureProgram = null;

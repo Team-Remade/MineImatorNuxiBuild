@@ -1,4 +1,5 @@
 using System.Text;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using Silk.NET.OpenGL;
 using StbTrueTypeSharp;
@@ -35,7 +36,7 @@ public static class TextMeshFactory
             IsTextAlphaMask = true,
             TextMaskOutlineColor = obj.TextMeshOutlineEnabled
                 ? obj.TextMeshOutlineColor
-                : new GlmSharp.vec4(1f, 1f, 1f, 1f)
+                : new vec4(1f, 1f, 1f, 1f)
         };
         replacement.TextureId = externalTexture;
         float sizeScale = Math.Clamp(obj.TextMeshFontSize, 1f, 512f) / 64f;
@@ -52,7 +53,7 @@ public static class TextMeshFactory
         {
             for (int i = 0; i < replacement.Vertices.Count; i++)
             {
-                GlmSharp.vec3 vertex = replacement.Vertices[i];
+                vec3 vertex = replacement.Vertices[i];
                 vertex.x = vertex.x * vertexScale + shiftX;
                 vertex.y = vertex.y * vertexScale + shiftY;
                 replacement.Vertices[i] = vertex;

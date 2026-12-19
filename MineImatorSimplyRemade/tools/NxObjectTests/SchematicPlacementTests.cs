@@ -1,5 +1,5 @@
 using System.Reflection;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.ui.Panels;
 
 internal static partial class Program

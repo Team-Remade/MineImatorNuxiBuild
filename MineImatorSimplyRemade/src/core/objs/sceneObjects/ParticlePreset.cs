@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 
 namespace MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 

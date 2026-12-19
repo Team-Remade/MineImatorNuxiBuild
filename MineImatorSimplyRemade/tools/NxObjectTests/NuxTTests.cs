@@ -11,7 +11,7 @@ using MineImatorSimplyRemade.core.ui.Panels;
 using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 
 internal static partial class Program
 {

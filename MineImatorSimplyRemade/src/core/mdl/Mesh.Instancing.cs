@@ -1,5 +1,5 @@
 using System.Runtime.InteropServices;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl.material.materials;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using Silk.NET.OpenGL;

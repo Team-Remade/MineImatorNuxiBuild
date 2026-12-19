@@ -1,4 +1,4 @@
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;
@@ -22,7 +22,7 @@ namespace MineImatorSimplyRemade.core.mdl.mineImator;
 /// Ported from the Godot simply-remade-nuxi project.
 ///
 /// Key adaptations from Godot:
-///  - Godot Vector3/Transform3D replaced with GlmSharp vec3/mat4
+///  - Godot Vector3/Transform3D replaced with project-owned vec3/mat4
 ///  - Godot ArrayMesh/MeshInstance3D replaced with OpenGL Mesh
 ///  - Godot ImageTexture replaced with GL uint texture handles (loaded via StbImageSharp)
 ///  - Godot Skeleton3D removed; bones are plain SceneObjects with transforms

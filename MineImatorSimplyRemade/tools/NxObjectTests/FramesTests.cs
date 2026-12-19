@@ -1,6 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.history;
@@ -984,10 +984,10 @@ internal static partial class Program
             timeline.AddKeyframeForProperty(obj, "text.extrusion_depth", 0);
             obj.TextMeshExtrusionDepth = 0.5f;
             timeline.AddKeyframeForProperty(obj, "text.extrusion_depth", 10);
-            obj.TextMeshOutlineColor = GlmSharp.vec4.Zero;
+            obj.TextMeshOutlineColor = vec4.Zero;
             foreach (string component in new[] { "r", "g", "b", "a" })
                 timeline.AddKeyframeForProperty(obj, $"text.outline.{component}", 0);
-            obj.TextMeshOutlineColor = new GlmSharp.vec4(0.2f, 0.4f, 0.6f, 0.8f);
+            obj.TextMeshOutlineColor = new vec4(0.2f, 0.4f, 0.6f, 0.8f);
             foreach (string component in new[] { "r", "g", "b", "a" })
                 timeline.AddKeyframeForProperty(obj, $"text.outline.{component}", 10);
             obj.TextMeshExtruded = false;

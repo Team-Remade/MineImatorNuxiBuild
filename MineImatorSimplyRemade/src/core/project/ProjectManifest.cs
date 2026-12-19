@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.material;
 using MineImatorSimplyRemade.core.mdl.meshes;
@@ -455,8 +456,8 @@ public sealed class ProjectFluidSettings
         CollisionFriction = CollisionFriction,
         ShowBounds = ShowBounds,
         Iterations = Iterations,
-        Bounds = new GlmSharp.vec3(Bounds.X, Bounds.Y, Bounds.Z),
-        InitialVelocity = new GlmSharp.vec3(InitialVelocity.X, InitialVelocity.Y, InitialVelocity.Z),
+        Bounds = new vec3(Bounds.X, Bounds.Y, Bounds.Z),
+        InitialVelocity = new vec3(InitialVelocity.X, InitialVelocity.Y, InitialVelocity.Z),
         SimulationSpeed = SimulationSpeed,
         RenderMode = RenderMode,
         SurfaceResolution = SurfaceResolution,

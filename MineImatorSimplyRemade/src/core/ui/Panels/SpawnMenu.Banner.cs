@@ -1,5 +1,6 @@
 using System.Numerics;
 using Hexa.NET.ImGui;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemadeNuxi.core.objs;
 
@@ -227,7 +228,7 @@ public partial class SpawnMenu
         root.ObjectType = name;
         root.SpawnCategory = "Props";
         root.ResourcePackId = MinecraftDataLoader.NormalizeResourcePackStack(resourcePackId);
-        root.PivotOffset = GlmSharp.vec3.Zero;
+        root.PivotOffset = vec3.Zero;
         root.AssignObjectId();
         Viewport?.SceneObjects.Add(root);
         return root;

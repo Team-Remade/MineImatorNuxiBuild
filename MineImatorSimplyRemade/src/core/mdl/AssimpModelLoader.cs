@@ -1,6 +1,6 @@
 using System.Numerics;
 using System.Text;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 using System.Text.Json.Nodes;
@@ -710,9 +710,8 @@ public static class AssimpModelLoader
 
     private static mat4 ToGlmMat4(Matrix4x4 m)
     {
-        // System.Numerics.Matrix4x4 is row-major (DirectX-style).  GlmSharp mat4
-        // is column-major (OpenGL-style).  Map each row of the System.Numerics
-        // matrix into a column of the GlmSharp matrix.
+        // System.Numerics.Matrix4x4 uses row vectors. Map each row into a
+        // column to preserve this renderer's column-vector convention.
         return new mat4(
             m.M11, m.M12, m.M13, m.M14,
             m.M21, m.M22, m.M23, m.M24,

@@ -1,4 +1,4 @@
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl.material.materials;
 
 namespace MineImatorSimplyRemade.core.project;

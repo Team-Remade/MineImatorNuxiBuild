@@ -2,7 +2,7 @@ using System.Numerics;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;

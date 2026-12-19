@@ -1,4 +1,4 @@
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.diagnostics;
 
 namespace MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;

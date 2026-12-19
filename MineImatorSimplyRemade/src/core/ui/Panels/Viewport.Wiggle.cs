@@ -1,4 +1,5 @@
 using MineImatorSimplyRemade.core.mdl;
+using MineImatorSimplyRemade.core.math;
 using System.Numerics;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core.project;
@@ -16,8 +17,8 @@ internal sealed class WiggleSamplingState
     internal float Framerate;
     internal bool WasPlaying;
     internal int PoseSignature;
-    internal readonly Dictionary<BoneSceneObject, GlmSharp.mat4> LastWorlds = [];
-    internal readonly Dictionary<MiBoneSceneObject, GlmSharp.vec3> LastBends = [];
+    internal readonly Dictionary<BoneSceneObject, mat4> LastWorlds = [];
+    internal readonly Dictionary<MiBoneSceneObject, vec3> LastBends = [];
 
     internal void Reset()
     {
@@ -129,7 +130,7 @@ public partial class Viewport
                     if (bone is MiBoneSceneObject mi && bone.Wiggle.Bend.Enabled)
                     {
                         var values = bake.BendFrames[index];
-                        GlmSharp.vec3 bend = frozen && state.LastBends.TryGetValue(mi, out var heldBend)
+                        vec3 bend = frozen && state.LastBends.TryGetValue(mi, out var heldBend)
                             ? heldBend : new(values[0], values[1], values[2]);
                         mi.SetEvaluatedWiggleBend(bend);
                         state.LastBends[mi] = bend;

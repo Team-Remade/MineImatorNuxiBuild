@@ -1,3 +1,4 @@
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 
 namespace MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -18,7 +19,7 @@ public class CharacterSceneObject : SceneObject
     {
         // Characters (including Mine Imator models) should have no pivot offset —
         // the model geometry is already positioned relative to its own origin.
-        PivotOffset = GlmSharp.vec3.Zero;
+        PivotOffset = vec3.Zero;
     }
 
     /// <summary>The character display name (e.g. "Steve", or the .mimodel name).</summary>

@@ -6,7 +6,7 @@ using System.Linq;
 using System.Numerics;
 using System.Text;
 using System.Text.Json;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.audio;
@@ -3285,7 +3285,7 @@ public partial class Timeline : UiPanel
 
             object? value = InterpolateKeyframes(keyframes, propertyPath, sampleFrame);
             if (value != null)
-                SetPropertyValue(target, propertyPath, value, textMeshesToRebuild);
+                SetPropertyValueCore(target, propertyPath, value, textMeshesToRebuild);
         }
         foreach (var (key, modifier) in animatedModifiers)
         {
@@ -4049,8 +4049,11 @@ public partial class Timeline : UiPanel
             TextMeshFactory.Rebuild(obj);
     }
 
-    internal void SetPropertyValue(SceneObject obj, string path, object rawValue,
-        HashSet<SceneObject>? textMeshesToRebuild = null)
+    internal void SetPropertyValue(SceneObject obj, string path, object rawValue) =>
+        SetPropertyValueCore(obj, path, rawValue, null);
+
+    private void SetPropertyValueCore(SceneObject obj, string path, object rawValue,
+        HashSet<SceneObject>? textMeshesToRebuild)
     {
         if (TryGetCameraEffectChannel(obj, path, "lens_dirt.texture", out var textureEffect))
         {

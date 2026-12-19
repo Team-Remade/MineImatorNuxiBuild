@@ -1,5 +1,5 @@
 using System.Numerics;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.mdl;
@@ -17,7 +17,7 @@ namespace MineImatorSimplyRemade.gizmo;
 /// </summary>
 public struct Transform3D
 {
-    public mat4 Basis;   // upper-left 3×3 used; column convention matches GlmSharp
+    public mat4 Basis;   // upper-left 3×3 used; column convention matches the renderer
     public vec3 Origin;
 
     public static readonly Transform3D Identity = new(mat4.Identity, vec3.Zero);
@@ -28,7 +28,7 @@ public struct Transform3D
         Origin = origin;
     }
 
-    // GlmSharp field naming is mCR (column C, row R).
+    // Field naming is mCR (column C, row R).
     // Column i = (m{i}0, m{i}1, m{i}2).
     public vec3 BasisX => new(Basis.m00, Basis.m01, Basis.m02);  // col 0
     public vec3 BasisY => new(Basis.m10, Basis.m11, Basis.m12);  // col 1
@@ -84,7 +84,7 @@ public struct Transform3D
         return new Transform3D(Basis, Origin + worldOffset);
     }
 
-    /// <summary>Builds a full 4×4 world matrix from this transform (GlmSharp column-major).</summary>
+    /// <summary>Builds a full 4×4 world matrix from this transform (column-major).</summary>
     public readonly mat4 ToMat4()
     {
         mat4 m = Basis;
@@ -180,7 +180,7 @@ internal static class GizmoMath
     /// <summary>Rotate vector <paramref name="v"/> by the 3×3 part of matrix <paramref name="m"/>.</summary>
     public static vec3 BasisTransform(mat4 m, vec3 v)
     {
-        // GlmSharp mCR (col C, row R): mat4 * vec4 is the standard column-vector multiply.
+        // mat4 * vec4 is the standard column-vector multiply.
         vec4 r = m * new vec4(v, 0f);
         return new vec3(r.x, r.y, r.z);
     }
@@ -1075,8 +1075,8 @@ public class Gizmo3D : IDisposable
 
     private void FreePart(ref GizmoPart part)
     {
-        if (part.Vao != 0) { _gl.DeleteVertexArrays(1, part.Vao); part.Vao = 0; }
-        if (part.Vbo != 0) { _gl.DeleteBuffers(1, part.Vbo); part.Vbo = 0; }
+        if (part.Vao != 0) { _gl.DeleteVertexArrays(1, in part.Vao); part.Vao = 0; }
+        if (part.Vbo != 0) { _gl.DeleteBuffers(1, in part.Vbo); part.Vbo = 0; }
         part = default;
     }
 

@@ -1,4 +1,5 @@
 using MineImatorSimplyRemade.core;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.material.materials;
 
@@ -17,8 +18,8 @@ public class CameraSceneObject : SceneObject
     public int BladeCount;
     public float BladeAngle;
     public float BladeStretch;
-    public GlmSharp.vec3 BlendColor = GlmSharp.vec3.Ones;
-    public GlmSharp.vec4 MixColor = GlmSharp.vec4.Zero;
+    public vec3 BlendColor = vec3.Ones;
+    public vec4 MixColor = vec4.Zero;
     public MaterialColorAdjustments ColorAdjustments = new();
     public bool OrbitEnabled;
     public float OrbitDistance = 100f;
@@ -107,18 +108,18 @@ public class CameraSceneObject : SceneObject
     /// </summary>
     public Camera ViewCamera { get; } = new Camera();
 
-    private GlmSharp.mat4 GetOrbitRotation() =>
-        GlmSharp.mat4.RotateY(GlmSharp.glm.Radians(OrbitRotationXY)) *
-        GlmSharp.mat4.RotateX(-GlmSharp.glm.Radians(OrbitRotationZ));
+    private mat4 GetOrbitRotation() =>
+        mat4.RotateY(glm.Radians(OrbitRotationXY)) *
+        mat4.RotateX(-glm.Radians(OrbitRotationZ));
 
-    private GlmSharp.vec3 GetOrbitOffset()
+    private vec3 GetOrbitOffset()
     {
-        var offset = GetOrbitRotation() * new GlmSharp.vec4(0f, 0f, OrbitDistance / 16f, 0f);
-        return new GlmSharp.vec3(offset.x, offset.y, offset.z);
+        var offset = GetOrbitRotation() * new vec4(0f, 0f, OrbitDistance / 16f, 0f);
+        return new vec3(offset.x, offset.y, offset.z);
     }
 
-    protected override void GetTimelineTransform(out GlmSharp.mat4 modelTransform,
-        out GlmSharp.vec3 position, out GlmSharp.mat4 rotation)
+    protected override void GetTimelineTransform(out mat4 modelTransform,
+        out vec3 position, out mat4 rotation)
     {
         base.GetTimelineTransform(out modelTransform, out position, out rotation);
         if (!OrbitEnabled) return;
@@ -285,32 +286,32 @@ public class CameraSceneObject : SceneObject
     {
         var world = GetWorldMatrixNoPivot();
         var rotation = CopyConstraintSolver.Rotation(world);
-        var backward = new GlmSharp.vec3(rotation.m20, rotation.m21, rotation.m22);
-        var up = new GlmSharp.vec3(rotation.m10, rotation.m11, rotation.m12);
+        var backward = new vec3(rotation.m20, rotation.m21, rotation.m22);
+        var up = new vec3(rotation.m10, rotation.m11, rotation.m12);
         float horizontal = MathF.Sqrt(backward.x * backward.x + backward.z * backward.z);
         float yaw = horizontal > 1e-6f ? MathF.Atan2(backward.x, backward.z) : 0f;
         float pitch = MathF.Atan2(backward.y, horizontal);
 
         // Scene Euler Z is not camera roll. Use the same zero-roll frame as Camera.GetViewMatrix.
         var right = horizontal >= 1e-4f
-            ? new GlmSharp.vec3(MathF.Cos(yaw), 0f, -MathF.Sin(yaw))
-            : GlmSharp.vec3.UnitX;
-        var baseUp = GlmSharp.vec3.Cross(right, -backward).Normalized;
+            ? new vec3(MathF.Cos(yaw), 0f, -MathF.Sin(yaw))
+            : vec3.UnitX;
+        var baseUp = vec3.Cross(right, -backward).Normalized;
 
         ViewCamera.Yaw      = yaw;
         ViewCamera.Pitch    = pitch;
-        ViewCamera.Roll     = MathF.Atan2(GlmSharp.vec3.Dot(up, right), GlmSharp.vec3.Dot(up, baseUp));
+        ViewCamera.Roll     = MathF.Atan2(vec3.Dot(up, right), vec3.Dot(up, baseUp));
         ViewCamera.Distance = 0.001f; // near-zero so eye ≈ Position
 
         // eye = Target + OffsetFromTarget()  →  Target = eye − OffsetFromTarget()
         // OffsetFromTarget() = (cosP·sinY, sinP, cosP·cosY) * Distance
         float cosP = MathF.Cos(pitch);
-        var offset = new GlmSharp.vec3(
+        var offset = new vec3(
             cosP * MathF.Sin(yaw),
             MathF.Sin(pitch),
             cosP * MathF.Cos(yaw)) * ViewCamera.Distance;
 
-        ViewCamera.Target = new GlmSharp.vec3(world.m30, world.m31, world.m32) - offset + PivotOffset;
+        ViewCamera.Target = new vec3(world.m30, world.m31, world.m32) - offset + PivotOffset;
     }
 
     /// <summary>
@@ -319,7 +320,7 @@ public class CameraSceneObject : SceneObject
     /// camera yaw/pitch are updated from a stable forward vector instead of being
     /// reinterpreted through a generic 3-axis Euler conversion.
     /// </summary>
-    public void ApplyLookDirection(GlmSharp.vec3 forward)
+    public void ApplyLookDirection(vec3 forward)
     {
         forward = forward.Normalized;
 
@@ -331,7 +332,7 @@ public class CameraSceneObject : SceneObject
         ViewCamera.Distance = 0.001f;
 
         float cosP = MathF.Cos(pitch);
-        var offset = new GlmSharp.vec3(
+        var offset = new vec3(
             cosP * MathF.Sin(yaw),
             MathF.Sin(pitch),
             cosP * MathF.Cos(yaw)) * ViewCamera.Distance;
@@ -352,9 +353,9 @@ public class CameraSceneObject : SceneObject
             var localRotation = CopyConstraintSolver.Rotation(prefix.Inverse * desiredBasis * suffix.Inverse);
             if (OrbitEnabled && OrbitLookAtPoint)
             {
-                var backward = new GlmSharp.vec3(localRotation.m20, localRotation.m21, localRotation.m22);
-                OrbitRotationXY = GlmSharp.glm.Degrees(MathF.Atan2(backward.x, backward.z));
-                OrbitRotationZ = GlmSharp.glm.Degrees(MathF.Atan2(backward.y,
+                var backward = new vec3(localRotation.m20, localRotation.m21, localRotation.m22);
+                OrbitRotationXY = glm.Degrees(MathF.Atan2(backward.x, backward.z));
+                OrbitRotationZ = glm.Degrees(MathF.Atan2(backward.y,
                     MathF.Sqrt(backward.x * backward.x + backward.z * backward.z)));
             }
             else
@@ -364,9 +365,9 @@ public class CameraSceneObject : SceneObject
         var position = ViewCamera.Position - PivotOffset;
         if (InheritPosition && (Parent != null || IsFollowingPath))
         {
-            var local = GetParentWorldTransform().Inverse * new GlmSharp.vec4(position, 1f);
-            position = new GlmSharp.vec3(local.x, local.y, local.z);
+            var local = GetParentWorldTransform().Inverse * new vec4(position, 1f);
+            position = new vec3(local.x, local.y, local.z);
         }
-        SetLocalPosition(position - (OrbitEnabled ? GetOrbitOffset() : GlmSharp.vec3.Zero));
+        SetLocalPosition(position - (OrbitEnabled ? GetOrbitOffset() : vec3.Zero));
     }
 }

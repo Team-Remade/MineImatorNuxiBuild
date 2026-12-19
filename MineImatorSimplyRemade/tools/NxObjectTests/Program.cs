@@ -4,7 +4,7 @@ using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;
@@ -655,6 +655,7 @@ internal static partial class Program
         }
         (string Name, Action<Fixture> Run)[] tests =
         [
+            ("Math column-vector transforms, OpenGL projection depth and GPU layouts", MathTypesConventions),
             ("Creative range signed scale, expanded effect values and persistence", CreativeRangeProperties),
             ("Meshcache current Zstandard geometry, byte planes, materials and validation", MeshCacheCurrent),
             ("Meshcache legacy gzip layouts, coordinates, colors and rectangular sheets", MeshCacheLegacy),
@@ -1113,6 +1114,8 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Path", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--frames", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Frames ", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--math", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Math ", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--copy-constraints", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Copy constraint ", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--bend-ik", StringComparer.Ordinal))

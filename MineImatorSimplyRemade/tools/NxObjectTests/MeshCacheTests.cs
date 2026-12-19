@@ -3,7 +3,7 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Text;
 using System.Text.Json.Nodes;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using ImageMagick;
 using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.mdl;

@@ -1,7 +1,7 @@
 using System.Reflection;
 using System.Text.Json;
 using ImageMagick;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.mdl.mineImator;

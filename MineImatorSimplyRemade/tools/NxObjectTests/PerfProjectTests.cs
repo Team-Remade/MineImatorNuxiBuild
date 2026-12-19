@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.diagnostics;
 using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.mdl;
@@ -174,7 +175,7 @@ internal static partial class Program
             int skipped = 0;
             foreach (var root in manifest.SceneObjects)
             {
-                try { restoreNode.Invoke(null, [root, viewport, spawn, null, default(GlmSharp.vec3), null]); }
+                try { restoreNode.Invoke(null, [root, viewport, spawn, null, default(vec3), null]); }
                 catch (TargetInvocationException ex)
                 {
                     skipped++;

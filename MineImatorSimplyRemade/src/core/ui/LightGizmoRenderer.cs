@@ -1,4 +1,4 @@
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 using Silk.NET.OpenGL;
@@ -275,7 +275,7 @@ public sealed class LightGizmoRenderer : IDisposable
 
         // Build a screen-space ortho MVP so we can emit pixel-space vertices
         // directly.  ortho(0, W, H, 0, -1, 1) maps pixel coords → NDC.
-        // GlmSharp Ortho: left, right, bottom, top, near, far
+        // mat4.Ortho: left, right, bottom, top, near, far
         // Screen pixels: x=0 left, x=W right, y=0 top, y=H bottom.
         mat4 orthoMvp = mat4.Ortho(0f, _viewportW, _viewportH, 0f, -1f, 1f);
         Span<vec3> vertices = stackalloc vec3[segments * 2];
@@ -327,8 +327,8 @@ public sealed class LightGizmoRenderer : IDisposable
 
     public void Dispose()
     {
-        if (_vao != 0) { _gl.DeleteVertexArrays(1, _vao); _vao = 0; }
-        if (_vbo != 0) { _gl.DeleteBuffers(1, _vbo);      _vbo = 0; }
+        if (_vao != 0) { _gl.DeleteVertexArrays(1, in _vao); _vao = 0; }
+        if (_vbo != 0) { _gl.DeleteBuffers(1, in _vbo);      _vbo = 0; }
         _shader?.Dispose();
     }
 }

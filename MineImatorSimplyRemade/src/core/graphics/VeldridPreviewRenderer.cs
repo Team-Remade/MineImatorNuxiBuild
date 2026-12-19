@@ -1,6 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using Veldrid;

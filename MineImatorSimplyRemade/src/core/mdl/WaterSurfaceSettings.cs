@@ -1,4 +1,4 @@
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using System.Numerics;
 
 namespace MineImatorSimplyRemade.core.mdl;

@@ -1,5 +1,5 @@
 using System.Text.Json.Nodes;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl;
 
 namespace MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;

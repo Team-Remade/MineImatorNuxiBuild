@@ -1,4 +1,4 @@
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using System;
 using System.Collections.Generic;
 
@@ -79,8 +79,8 @@ public struct BendParams
 
 /// <summary>
 /// Provides bend math utilities matching Modelbench's GML implementation.
-/// Ported from the Godot version in simply-remade-nuxi, adapted to use GlmSharp
-/// math types (vec3, mat4) instead of Godot Vector3/Transform3D.
+/// Ported from the Godot version in simply-remade-nuxi, adapted to use the
+/// project-owned vec3 and mat4 types instead of Godot Vector3/Transform3D.
 /// </summary>
 public static class BendHelper
 {

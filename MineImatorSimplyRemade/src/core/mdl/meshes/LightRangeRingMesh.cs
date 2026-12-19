@@ -1,5 +1,5 @@
 using System;
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using Silk.NET.OpenGL;
 
 namespace MineImatorSimplyRemade.core.mdl.meshes;

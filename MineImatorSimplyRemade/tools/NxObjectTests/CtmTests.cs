@@ -1,4 +1,4 @@
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using ImageMagick;
 using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.mdl;

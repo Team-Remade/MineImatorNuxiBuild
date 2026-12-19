@@ -1,4 +1,4 @@
-using GlmSharp;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using NumericsMatrix = System.Numerics.Matrix4x4;
 using NumericsQuaternion = System.Numerics.Quaternion;
