@@ -2366,6 +2366,7 @@ public partial class Timeline : UiPanel
     {
         RenderInterpolationItem("Linear", "linear");
         RenderInterpolationItem("Instant", "instant");
+        RenderInterpolationItem("Auto Ease", "autoease");
         if (ImGui.MenuItem(Localization.DisplayLabel("Bezier..."), "",
                 (_ctxKeyframe ?? _selectedKeyframes.FirstOrDefault())?.InterpolationType.StartsWith("bezier:", StringComparison.Ordinal) == true))
         {
@@ -3354,6 +3355,8 @@ public partial class Timeline : UiPanel
             return null;
 
         float t  = (frame - prev.Frame) / (float)(next.Frame - prev.Frame);
+        if (NormalizeInterpolationType(prev.InterpolationType) == "autoease")
+            return InterpolateAutoEase(keyframes, prev, next, pv, nv, t);
         float progress = ApplyInterpolation(t, prev.InterpolationType);
         if (path.StartsWith("material.blend.", StringComparison.Ordinal) ||
             path.StartsWith("material.mix.", StringComparison.Ordinal) ||
@@ -3361,6 +3364,54 @@ public partial class Timeline : UiPanel
             path.StartsWith("material.subsurface_color.", StringComparison.Ordinal))
             progress = Math.Clamp(progress, 0f, 1f);
         return pv + (nv - pv) * progress;
+    }
+
+    private static float InterpolateAutoEase(List<TimelineKeyframe> keyframes, TimelineKeyframe previous,
+        TimelineKeyframe next, float previousValue, float nextValue, float t)
+    {
+        float duration = next.Frame - previous.Frame;
+        TimelineKeyframe? before = null, after = null;
+        foreach (var keyframe in keyframes)
+        {
+            if (keyframe.Frame < previous.Frame && (before == null || keyframe.Frame > before.Frame))
+                before = keyframe;
+            if (keyframe.Frame > next.Frame && (after == null || keyframe.Frame < after.Frame))
+                after = keyframe;
+        }
+
+        float startTangent = 0f, endTangent = 0f;
+        if (before != null && NormalizeInterpolationType(before.InterpolationType) == "autoease" &&
+            TryConvertKeyframeValue(before.Value, out float beforeValue))
+            startTangent = AutoEaseTangent(before.Frame, beforeValue, previous.Frame, previousValue, next.Frame, nextValue);
+        if (after != null && NormalizeInterpolationType(next.InterpolationType) == "autoease" &&
+            TryConvertKeyframeValue(after.Value, out float afterValue))
+            endTangent = AutoEaseTangent(previous.Frame, previousValue, next.Frame, nextValue, after.Frame, afterValue);
+
+        float t2 = t * t, t3 = t2 * t;
+        return (2f * t3 - 3f * t2 + 1f) * previousValue +
+            (t3 - 2f * t2 + t) * duration * startTangent +
+            (-2f * t3 + 3f * t2) * nextValue +
+            (t3 - t2) * duration * endTangent;
+    }
+
+    private static float AutoEaseTangent(int previousFrame, float previousValue, int frame, float value,
+        int nextFrame, float nextValue)
+    {
+        float previousDuration = frame - previousFrame;
+        float nextDuration = nextFrame - frame;
+        if (previousDuration <= 0f || nextDuration <= 0f) return 0f;
+
+        float previousSlope = (value - previousValue) / previousDuration;
+        float nextSlope = (nextValue - value) / nextDuration;
+        if (!float.IsFinite(previousSlope) || !float.IsFinite(nextSlope) ||
+            previousSlope == 0f || nextSlope == 0f || MathF.Sign(previousSlope) != MathF.Sign(nextSlope))
+            return 0f;
+
+        float previousWeight = 2f * nextDuration + previousDuration;
+        float nextWeight = nextDuration + 2f * previousDuration;
+        float tangent = (previousWeight + nextWeight) /
+            (previousWeight / previousSlope + nextWeight / nextSlope);
+        return float.IsFinite(tangent) ? tangent : 0f;
     }
 
     internal static bool TryConvertKeyframeValue(object? rawValue, out float value)
@@ -3441,6 +3492,7 @@ public partial class Timeline : UiPanel
         if (t <= 0f || t >= 1f) return Math.Clamp(t, 0f, 1f);
         type = NormalizeInterpolationType(type);
         if (type == "instant") return 0f;
+        if (type == "autoease") return t * t * (3f - 2f * t);
         if (type.StartsWith("bezier:", StringComparison.Ordinal))
         {
             if (!TryGetBezierControls(type, out var controls)) return t;

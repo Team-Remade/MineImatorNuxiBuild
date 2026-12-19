@@ -1404,12 +1404,75 @@ internal static partial class Program
             openMenu = true;
             Click(FindItem("Instant"));
             Near(0, first.LocalPosition.x, "Instant holds the previous key");
+            openMenu = true;
+            Click(FindItem("Auto Ease"));
+            foreach (var obj in new[] { first, second })
+            {
+                Equal("autoease", obj.Keyframes["position.x"][0].InterpolationType, "Auto Ease updates every selected object");
+                Equal("linear", obj.Keyframes["position.x"][1].InterpolationType, "Auto Ease leaves unselected keys unchanged");
+            }
+            Near(3.125f, first.LocalPosition.x, "Auto Ease immediately updates the current pose with smoothstep");
+            string autoEasePath = f.NewPath(".nxFrames");
+            timeline.ExportSelectedKeyframes(autoEasePath);
+            Equal("autoease", NxFramesFile.Read(autoEasePath).Objects[0].Tracks[0].Keyframes[0].InterpolationType,
+                "Auto Ease survives frames serialization");
+            Equal("autoease", ProjectSceneSerializer.SerializeObjectForLibrary(first).Keyframes["position.x"][0].InterpolationType,
+                "Auto Ease survives object serialization");
+
+            var sample = typeof(Timeline).GetMethod("InterpolateKeyframes", flags)!;
+            float Sample(List<TimelineKeyframe> keys, int frame) => Convert.ToSingle(sample.Invoke(timeline, [keys, "position.x", frame]));
+            var monotonic = new List<TimelineKeyframe>
+            {
+                new() { Frame = 30, Value = 14f },
+                new() { Frame = 0, Value = 0f, InterpolationType = "autoease" },
+                new() { Frame = 10, Value = 10f, InterpolationType = "autoease" }
+            };
+            Near(4.55f, Sample(monotonic, 5), "Unevenly spaced Auto Ease keys use the weighted shared tangent");
+            float last = Sample(monotonic, 0);
+            for (int frame = 1; frame <= 30; frame++)
+            {
+                float current = Sample(monotonic, frame);
+                Check(current >= last - 0.0001f && current >= -0.0001f && current <= 14.0001f,
+                    "Auto Ease remains monotonic and bounded across unordered keys");
+                last = current;
+            }
+            var flat = new List<TimelineKeyframe>
+            {
+                new() { Frame = 20, Value = 10f },
+                new() { Frame = 0, Value = 0f, InterpolationType = "autoease" },
+                new() { Frame = 10, Value = 10f, InterpolationType = "autoease" }
+            };
+            Near(10f, Sample(flat, 15), "Auto Ease holds flat keys without overshoot");
+            var reversing = new List<TimelineKeyframe>
+            {
+                new() { Frame = 20, Value = 0f },
+                new() { Frame = 0, Value = 0f, InterpolationType = "autoease" },
+                new() { Frame = 10, Value = 10f, InterpolationType = "autoease" }
+            };
+            Near(5f, Sample(reversing, 5), "Auto Ease flattens at a reversing key");
+            Near(10f, Sample(reversing, 10), "Auto Ease preserves a reversing key exactly");
+            for (int frame = 0; frame <= 20; frame++)
+            {
+                float current = Sample(reversing, frame);
+                Check(current >= -0.0001f && current <= 10.0001f,
+                    "Auto Ease does not overshoot flat or reversing keys");
+            }
+            var discrete = new List<TimelineKeyframe>
+            {
+                new() { Frame = 0, Value = 0f, InterpolationType = "autoease" },
+                new() { Frame = 10, Value = 1f }
+            };
+            Near(0f, Convert.ToSingle(sample.Invoke(timeline, [discrete, "visible", 5])),
+                "Auto Ease does not interpolate discrete channels");
+            float firstSeek = Sample(monotonic, 5);
+            _ = Sample(monotonic, 17);
+            Near(firstSeek, Sample(monotonic, 5), "Auto Ease is deterministic after seeking backward");
             Near(Timeline.ApplyInterpolation(0.25f, "easeinquad"),
                 Timeline.ApplyInterpolation(0.25f, "ease-in-quadratic"), "Legacy quadratic easing preserved");
 
             openMenu = true;
             Click(FindItem("Bezier..."));
-            Equal("instant", first.Keyframes["position.x"][0].InterpolationType, "Opening Bezier does not mutate keys");
+            Equal("autoease", first.Keyframes["position.x"][0].InterpolationType, "Opening Bezier does not mutate keys");
             typeof(Timeline).GetField("_bezierControls", flags)!.SetValue(timeline, new System.Numerics.Vector4(0, 0, 1, 1));
             Draw();
             ImGuiWindowPtr editor = default;

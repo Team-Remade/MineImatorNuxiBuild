@@ -1446,6 +1446,7 @@
     "text.panel.timeline.ease_in": "Ease In",
     "text.panel.timeline.ease_out": "Ease Out",
     "text.panel.timeline.ease_in_out": "Ease In-Out",
+    "text.panel.timeline.auto_ease": "Auto Ease",
     "text.panel.timeline.quadratic": "Quadratic",
     "text.panel.timeline.cubic": "Cubic",
     "text.panel.timeline.quartic": "Quartic",
