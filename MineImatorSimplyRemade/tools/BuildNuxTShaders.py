@@ -1,7 +1,9 @@
-"""Rebuild or verify the portable NuxT compute programs; ordinary builds need no shader SDK."""
+"""Incrementally build or verify the portable NuxT compute programs."""
 
 import argparse
 import hashlib
+import json
+import os
 from pathlib import Path
 import re
 import struct
@@ -13,6 +15,7 @@ import time
 SHADERS = Path(__file__).resolve().parents[1] / "assets" / "shaders"
 OUTPUT = SHADERS / "compiled"
 VARIANTS = {"Basic": (0, 0), "SurfaceGraphs": (1, 0), "Volumes": (1, 1), "ConstantVolumes": (1, 1)}
+BUILD_VERSION = 2
 
 
 def expand(name):
@@ -70,6 +73,16 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def atomic_write(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + f".{os.getpid()}.tmp")
+    try:
+        temporary.write_bytes(data)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def check_spirv(data, variant):
     # A valid hash can still refer to the older, unspecialized graph module.
     # Check its actual SpecId decorations without requiring an SDK on test machines.
@@ -90,6 +103,23 @@ def check_spirv(data, variant):
         raise ValueError(f"{variant}: expected Vulkan specialization IDs {expected}, found {sorted(ids)}")
 
 
+def read_cached(stem, recipe_hash):
+    binary_path = OUTPUT / (stem + ".spv")
+    manifest_path = OUTPUT / (stem + ".sha256")
+    build_path = OUTPUT / (stem + ".build.json")
+    try:
+        binary = binary_path.read_bytes()
+        manifest = manifest_path.read_text(encoding="ascii").splitlines()
+        build = json.loads(build_path.read_text(encoding="utf-8"))
+        if (len(manifest) != 2 or manifest[1] != digest(binary) or
+                build.get("effective_source") is None or build.get("recipe") != recipe_hash):
+            return None
+        check_spirv(binary, stem.removeprefix("NuxT."))
+        return binary, build, manifest
+    except (OSError, ValueError, json.JSONDecodeError):
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Check fingerprints without running a compiler")
@@ -97,6 +127,8 @@ def main():
     args = parser.parse_args()
     source = expand("nuxt.comp")
     fingerprint = digest(source.encode())
+    baker_fingerprint = digest(Path(__file__).read_bytes())
+    tool_versions = None
     for variant in [args.variant] if args.variant else VARIANTS:
         stem = "NuxT." + variant
         manifest = OUTPUT / (stem + ".sha256")
@@ -113,23 +145,59 @@ def main():
             comp, raw, spv = [tmp / (stem + ext) for ext in (".comp", ".raw", ".spv")]
             native = native_source(source, variant == "ConstantVolumes")
             specialize = variant in ("SurfaceGraphs", "Volumes")
-            comp.write_text(specialize_opcodes(native) if specialize else native, encoding="utf-8")
+            prepared = specialize_opcodes(native) if specialize else native
+            comp.write_text(prepared, encoding="utf-8")
             graphs, fog = VARIANTS[variant]
             glslc = ["glslc", "--target-env=vulkan1.0", f"-DNUXT_SURFACE_GRAPHS={graphs}", f"-DNUXT_VOLUMES={fog}"]
-            subprocess.run([*glslc, comp, "-o", raw], check=True)
-            # -O inlines the interpreter into every shadow/march call. Keep calls in the
-            # graph variants; promote locals, fold constants and remove dead/duplicate work instead.
             passes = ["-O"] if not graphs else [
                 "--eliminate-dead-functions", "--eliminate-local-single-block", "--eliminate-local-single-store",
                 "--convert-local-access-chains", "--ssa-rewrite", "--ccp", "--simplify-instructions",
                 "--eliminate-dead-branches", "--eliminate-dead-code-aggressive", "--redundancy-elimination"]
+            if tool_versions is None:
+                tool_versions = {}
+                for tool in ("glslc", "spirv-opt", "spirv-val"):
+                    result = subprocess.run([tool, "--version"], check=True, capture_output=True, text=True)
+                    tool_versions[tool] = (result.stdout + result.stderr).strip()
+            recipe = {
+                "version": BUILD_VERSION,
+                "baker": baker_fingerprint,
+                "variant": variant,
+                "defines": glslc[2:],
+                "specialize_opcodes": specialize,
+                "optimizer": passes,
+                "target": "vulkan1.0",
+                "tools": tool_versions,
+            }
+            recipe_hash = digest(json.dumps(recipe, sort_keys=True, separators=(",", ":")).encode())
+            cached = read_cached(stem, recipe_hash)
+            if cached is not None:
+                binary, build, old_manifest = cached
+                if build.get("source") == fingerprint and old_manifest[0] == fingerprint:
+                    print(f"{stem}: unchanged; reusing verified SPIR-V")
+                    continue
+                effective = subprocess.run([*glslc, "-E", comp], check=True, capture_output=True).stdout
+                effective_hash = digest(effective)
+                if build.get("effective_source") == effective_hash:
+                    updated_build = {"source": fingerprint, "effective_source": effective_hash, "recipe": recipe_hash}
+                    atomic_write(manifest, f"{fingerprint}\n{digest(binary)}\n".encode("ascii"))
+                    atomic_write(OUTPUT / (stem + ".build.json"),
+                                 (json.dumps(updated_build, sort_keys=True) + "\n").encode("utf-8"))
+                    print(f"{stem}: effective source unchanged; reused verified SPIR-V")
+                    continue
+            subprocess.run([*glslc, comp, "-o", raw], check=True)
+            # -O inlines the interpreter into every shadow/march call. Keep calls in the
+            # graph variants; promote locals, fold constants and remove dead/duplicate work instead.
             subprocess.run(["spirv-opt", "--target-env=vulkan1.0", *passes, "--compact-ids", raw, "-o", spv], check=True)
             subprocess.run(["spirv-val", "--target-env", "vulkan1.0", spv], check=True)
             data = spv.read_bytes()
             check_spirv(data, variant)
             OUTPUT.mkdir(exist_ok=True)
-            (OUTPUT / spv.name).write_bytes(data)
-            manifest.write_text("\n".join([fingerprint, digest(data)]) + "\n", encoding="ascii")
+            atomic_write(OUTPUT / spv.name, data)
+            atomic_write(manifest, f"{fingerprint}\n{digest(data)}\n".encode("ascii"))
+            effective = subprocess.run([*glslc, "-E", comp], check=True, capture_output=True).stdout
+            build = {"source": fingerprint, "effective_source": digest(effective), "recipe": recipe_hash}
+            atomic_write(OUTPUT / (stem + ".build.json"),
+                         (json.dumps(build, sort_keys=True) + "\n").encode("utf-8"))
             print(f"{stem}: {(OUTPUT / spv.name).stat().st_size:,} bytes SPIR-V in {time.monotonic() - start:.1f}s",
                   flush=True)
 

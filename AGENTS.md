@@ -10,6 +10,7 @@ otherwise noted.
 Requirements:
 
 - .NET 11.0 SDK or newer (the app and harness target `net11.0`).
+- Python 3.9+ and Vulkan SDK tools (`glslc`, `spirv-opt`, `spirv-val`) to generate portable Vulkan shaders during app builds.
 - A C++ compiler (MSVC, GCC, or Clang) for NativeAOT publishing.
 - An OpenGL 3.3+ compatible graphics driver and desktop session for the app
   and graphics regression checks.
@@ -29,8 +30,14 @@ Do not remove these resources to work around startup failures. The build require
 archive or use [UpdateBundledFfmpeg.ps1](MineImatorSimplyRemade/tools/UpdateBundledFfmpeg.ps1).
 
 Fixed native raster shaders use embedded Vulkan SPIR-V. The app selects them by
-the adapted source fingerprint. After editing a native raster shader or its
-adapter, regenerate the binaries and rebuild the app:
+the adapted source fingerprint. App builds generate missing or stale raster and
+NuxT binaries before embedding them; generated files in
+`MineImatorSimplyRemade\assets\shaders\compiled` are ignored by Git. Raster
+modules are cached independently by adapted stage source and compiler recipe, so
+a small shader edit only recompiles affected stages. NuxT variants are also
+reused when their effective preprocessed source is unchanged, including edits in
+inactive preprocessor branches. To regenerate manually after editing a native
+raster shader or its adapter:
 
 ```powershell
 dotnet run --project .\MineImatorSimplyRemade\MineImatorSimplyRemade.csproj -- --bake-raster-shaders .\MineImatorSimplyRemade\assets\shaders\compiled\raster-shaders.zip
@@ -39,7 +46,9 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 
 The raster bake uses Veldrid.SPIRV without creating a graphics context. Custom
 native material graphs still specialize and compile on demand. OpenGL compatibility
-programs also prepare on first use.
+programs also prepare on first use. NuxT shader outputs retain the two-line
+source/binary fingerprint manifest consumed by the runtime; separate build
+metadata supports incremental invalidation without changing that format.
 
 Publishing uses the embedded native shaders by default. Set
 `-p:SkipShaderPrecompile=false` to also generate the optional driver-specific
@@ -73,18 +82,19 @@ publishing omits those filters so the cache contains all raster programs and all
 three compute variants.
 
 Veldrid does **not** load that driver-specific compute cache. The portable NuxT
-programs are embedded from `assets/shaders/compiled`. Ordinary builds, tests and
-publishes need no shader toolchain. After changing `nuxt.comp` or its expanded
-includes, regenerate from the repository root:
+programs are embedded from `assets/shaders/compiled`; the app build invokes the
+incremental bake automatically. To regenerate manually or validate the generated
+artifacts after changing `nuxt.comp` or its expanded includes, run from the
+repository root:
 
 ```powershell
 python .\MineImatorSimplyRemade\tools\BuildNuxTShaders.py
 python .\MineImatorSimplyRemade\tools\BuildNuxTShaders.py --check
 ```
 
-Regeneration needs the Vulkan SDK (`glslc`, `spirv-opt`, `spirv-val`, `spirv-cross`).
-`--variant` limits the build to one feature level. Prefer `--check` for an existing
-checkout. This bake never runs during an ordinary build or test. `--check` verifies
+Regeneration needs the Vulkan SDK (`glslc`, `spirv-opt`, `spirv-val`). `--variant`
+limits the build to one feature level. Prefer `--check` for an existing checkout.
+`--check` verifies
 that the two Vulkan specialization IDs are actually present in the graph modules,
 not just that their hashes match. Runtime checks the expanded source and binary
 fingerprints before constructing a pipeline.

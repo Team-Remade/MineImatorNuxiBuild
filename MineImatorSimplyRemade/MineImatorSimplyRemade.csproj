@@ -59,9 +59,24 @@
     </ItemGroup>
     
     <ItemGroup>
-        <EmbeddedResource Include="assets\**" />
+        <EmbeddedResource Include="assets\**" Exclude="assets\shaders\compiled\**" />
+        <EmbeddedResource Include="assets\shaders\compiled\raster-shaders.zip" />
+        <EmbeddedResource Include="assets\shaders\compiled\NuxT.Basic.spv" />
+        <EmbeddedResource Include="assets\shaders\compiled\NuxT.Basic.sha256" />
+        <EmbeddedResource Include="assets\shaders\compiled\NuxT.SurfaceGraphs.spv" />
+        <EmbeddedResource Include="assets\shaders\compiled\NuxT.SurfaceGraphs.sha256" />
+        <EmbeddedResource Include="assets\shaders\compiled\NuxT.Volumes.spv" />
+        <EmbeddedResource Include="assets\shaders\compiled\NuxT.Volumes.sha256" />
+        <EmbeddedResource Include="assets\shaders\compiled\NuxT.ConstantVolumes.spv" />
+        <EmbeddedResource Include="assets\shaders\compiled\NuxT.ConstantVolumes.sha256" />
         <EmbeddedResource Update="assets\ffmpeg\win-x64.zip" LogicalName="MineImatorSimplyRemade.ffmpeg.win-x64.zip" />
     </ItemGroup>
+
+    <Target Name="BuildPortableShaderAssets" BeforeTargets="PrepareForBuild">
+        <Message Importance="high" Text="Checking portable Vulkan shader binaries." />
+        <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="python &quot;$(MSBuildProjectDirectory)\tools\BuildNuxTShaders.py&quot;" />
+        <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="dotnet run --no-launch-profile --project &quot;$(MSBuildProjectDirectory)\tools\ShaderBaker\ShaderBaker.csproj&quot; --configuration &quot;$(Configuration)&quot; -- --source-root &quot;$(MSBuildProjectDirectory)\assets\shaders&quot; --output &quot;$(MSBuildProjectDirectory)\assets\shaders\compiled\raster-shaders.zip&quot; --cache &quot;$(MSBuildProjectDirectory)\obj\$(Configuration)\$(TargetFramework)\raster-shader-cache&quot;" />
+    </Target>
 
     <Target Name="ValidateBundledFfmpeg" BeforeTargets="PrepareForBuild">
         <Error Condition="!Exists('$(MSBuildProjectDirectory)\assets\ffmpeg\win-x64.zip')" Text="Bundled FFmpeg is missing. Restore assets/ffmpeg/win-x64.zip or run tools/UpdateBundledFfmpeg.ps1." />
