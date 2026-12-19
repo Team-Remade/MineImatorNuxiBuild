@@ -396,6 +396,7 @@
     "text.shader_graph.project_image": "Project Image",
     "text.shader_graph.select_project_image": "Select a project image...",
     "text.shader_graph.no_project_images": "No project images available.",
+    "text.shader_graph.reset_node_properties": "Reset Node Properties",
     "text.common.check_for_updates": "Check for Updates",
     "text.common.clear": "Clear",
     "text.common.color": "Color",

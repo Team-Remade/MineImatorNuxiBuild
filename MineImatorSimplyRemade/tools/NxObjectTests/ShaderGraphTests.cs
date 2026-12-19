@@ -386,6 +386,34 @@ internal static partial class Program
             Check(graph.Links.SequenceEqual([new ShaderLink(2, 1, ShaderGraph.OutputInput("Emission"), 1)]),
                 "A node's second output socket links its Color output to Emission");
             Frame();
+
+            var valueNode = ShaderGraph.CreateNode(2, ShaderNodeKind.Value, 28, 60) with { A = 0.5f };
+            graph = new ShaderGraph
+            {
+                Enabled = true,
+                Nodes = [ShaderGraph.CreateNode(1, ShaderNodeKind.Output, 360, 60), valueNode],
+                Links = [new ShaderLink(2, 1, ShaderGraph.OutputInput("Roughness"))]
+            };
+            obj.SetExplicitMaterialSettings();
+            obj.MaterialSettings.CustomShader = graph;
+            Frame();
+            mouse = origin + new System.Numerics.Vector2((28 + 176) * UiTheme.Scale, (60 + 61) * UiTheme.Scale);
+            Frame();
+            Frame(left: true);
+            mouse += new System.Numerics.Vector2(8 * UiTheme.Scale, 0);
+            Frame(left: true);
+            Frame();
+            valueNode = graph.Nodes.Single(node => node.Id == 2);
+            Check(valueNode.A != 0.5f && graph.Links.SequenceEqual([new ShaderLink(2, 1, ShaderGraph.OutputInput("Roughness"))]),
+                $"Dragging a node's inline value edits it without changing its link (value={valueNode.A}, position={valueNode.X},{valueNode.Y})");
+
+            var reset = typeof(PropertiesPanel).GetMethod("ShaderResetNode", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            graph = (ShaderGraph)reset.Invoke(panel, [obj, graph, valueNode])!;
+            valueNode = graph.Nodes.Single(node => node.Id == 2);
+            Check(valueNode.A == 0.5f && valueNode.X == 28 && valueNode.Y == 60 &&
+                  graph.Links.SequenceEqual([new ShaderLink(2, 1, ShaderGraph.OutputInput("Roughness"))]) &&
+                  ReferenceEquals(graph, obj.MaterialSettings.CustomShader),
+                "Reset Node Properties restores defaults while preserving position and links");
         }
         finally
         {
