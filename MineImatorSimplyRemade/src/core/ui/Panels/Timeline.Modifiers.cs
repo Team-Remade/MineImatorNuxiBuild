@@ -81,6 +81,7 @@ public partial class Timeline
                 SceneModifierType.FrameSkip => Localization.T("text.frame_skip.title"),
                 SceneModifierType.RigidBody => Localization.T("text.rigid_body.title"),
                 SceneModifierType.Ragdoll => Localization.T("text.ragdoll.title"),
+                SceneModifierType.Bevel => Localization.T("text.bevel.title"),
                 _ => Localization.T("text.path.follow")
             };
             var channels = ModifierChannels(modifier.Type);

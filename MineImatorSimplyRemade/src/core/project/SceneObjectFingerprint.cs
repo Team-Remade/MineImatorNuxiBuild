@@ -131,6 +131,11 @@ internal static class SceneObjectFingerprint
             hash.Add(modifier.PathObjectId);
             hash.Add(modifier.PathOffset);
             if (modifier.Type == SceneModifierType.FrameSkip) hash.Add(modifier.FrameSkipFrames);
+            if (modifier.Type == SceneModifierType.Bevel)
+            {
+                hash.Add(modifier.BevelWidth);
+                hash.Add(modifier.BevelSegments);
+            }
             if (modifier.Type == SceneModifierType.Shake)
             {
                 var shake = modifier.Shake;

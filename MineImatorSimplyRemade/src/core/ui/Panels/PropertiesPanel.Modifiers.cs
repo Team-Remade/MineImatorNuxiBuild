@@ -44,6 +44,14 @@ public partial class PropertiesPanel
                 Timeline?.RefreshFromScene();
                 ProjectManager.Instance.SetDirty(true);
             }
+            if (owner is not CameraSceneObject and not LightSceneObject && owner.Visuals.Count > 0 &&
+                owner.Modifiers.All(m => m.Type != SceneModifierType.Bevel) &&
+                ImGui.MenuItem(Localization.Label("text.bevel.title", "Bevel")))
+            {
+                owner.Modifiers.Add(new SceneModifier { Type = SceneModifierType.Bevel });
+                Timeline?.RefreshFromScene();
+                ProjectManager.Instance.SetDirty(true);
+            }
             ImGui.BeginDisabled(owner.FollowPathModifier != null);
             if (ImGui.MenuItem(Localization.Label("text.path.follow", "Follow Path")))
             {
@@ -103,6 +111,7 @@ public partial class PropertiesPanel
                     SceneModifierType.FrameSkip => Localization.Label("text.frame_skip.title", "Frame Skip"),
                     SceneModifierType.RigidBody => Localization.Label("text.rigid_body.title", "Rigid Body"),
                     SceneModifierType.Ragdoll => Localization.T("text.ragdoll.title"),
+                    SceneModifierType.Bevel => Localization.Label("text.bevel.title", "Bevel"),
                     _ => Localization.Label("text.modifier.array", "Array")
                 };
                 if (ImGui.TreeNodeEx(label, ImGuiTreeNodeFlags.DefaultOpen))
@@ -155,6 +164,37 @@ public partial class PropertiesPanel
                             ProjectManager.Instance.SetDirty(true);
                         }
                         UiText.Wrapped(Localization.T("text.frame_skip.help"));
+                    }
+                    else if (modifier.Type == SceneModifierType.Bevel)
+                    {
+                        float width = modifier.BevelWidth;
+                        int segments = modifier.BevelSegments;
+                        bool changed = ImGui.Checkbox(Localization.DisplayLabel("Enabled"), ref enabled);
+                        RegisterPropertyContext($"{prefix}.enabled");
+                        changed |= ImGui.DragFloat(Localization.Label("text.bevel.width", "Width (Local Units)"),
+                            ref width, 0.01f, 0.001f, float.MaxValue, "%.3f");
+                        RegisterPropertyContext($"{prefix}.width");
+                        changed |= ImGui.SliderInt(Localization.Label("text.bevel.segments", "Segments"),
+                            ref segments, 1, 12);
+                        RegisterPropertyContext($"{prefix}.segments");
+                        if (changed)
+                        {
+                            owner.Modifiers[i] = (modifier with
+                            {
+                                Enabled = enabled,
+                                BevelWidth = width,
+                                BevelSegments = segments
+                            }).Validated();
+                            owner.UpdateBevelGeometry();
+                            ProjectManager.Instance.SetDirty(true);
+                        }
+                        else
+                            owner.UpdateBevelGeometry();
+                        UiText.Wrapped(Localization.T("text.bevel.help"));
+                        if (enabled && owner.Visuals.Any(mesh => mesh.BevelStatus != null))
+                            UiText.Wrapped(Localization.T("text.bevel.unsupported"));
+                        if (enabled && owner.Visuals.Any(mesh => mesh.BevelWidthClamped))
+                            UiText.Wrapped(Localization.T("text.bevel.clamped"));
                     }
                     else
                     {

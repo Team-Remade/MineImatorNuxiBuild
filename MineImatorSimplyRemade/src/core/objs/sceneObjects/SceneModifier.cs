@@ -4,7 +4,7 @@ using MineImatorSimplyRemade.core.project;
 
 namespace MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
-public enum SceneModifierType { Array, FollowPath, Cloth, Shake, FrameSkip, RigidBody, Ragdoll }
+public enum SceneModifierType { Array, FollowPath, Cloth, Shake, FrameSkip, RigidBody, Ragdoll, Bevel }
 public enum ArrayAxis { X, Y, Z }
 
 public sealed record SceneModifier
@@ -35,6 +35,8 @@ public sealed record SceneModifier
     public RigidBodySettings RigidBody { get; init; } = new();
     public RigidBodyBake? RigidBodyBake { get; init; }
     public Dictionary<string, RigidBodyBake>? RagdollBakes { get; init; }
+    public float BevelWidth { get; init; } = 0.1f;
+    public int BevelSegments { get; init; } = 2;
 
     internal int SampleFrame(int frame)
     {
@@ -70,6 +72,12 @@ public sealed record SceneModifier
         {
             if (RigidBody == null) throw new InvalidDataException("Rigid body settings are missing.");
             RigidBody.Validate();
+            return this;
+        }
+        if (Type == SceneModifierType.Bevel)
+        {
+            if (!float.IsFinite(BevelWidth) || BevelWidth <= 0f || BevelSegments is < 1 or > 12)
+                throw new InvalidDataException("Bevel modifiers require a finite positive width and 1 to 12 segments.");
             return this;
         }
         if (!Enum.IsDefined(Axis) || !Enum.IsDefined(RadialAxis) ||

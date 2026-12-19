@@ -917,6 +917,7 @@ internal static partial class Program
             ("Modifier frame skip Shake noise, bend, influence and animated controls", ModifierFrameSkipShake),
             ("Modifier frame skip persistence, duplication, undo and dirty detection", ModifierFrameSkipPersistence),
             ("Modifier ImGui context menu copy, paste, reset and manual keyframes", ModifierContextInteraction),
+            ("Modifier bevel closed geometry, segments, UVs and persistence", ModifierBevel),
             ("Cloth fixed/animated pins, welded seams and UV duplicates", ClothPinsAndSeams),
             ("Cloth unequal edge pools, interpolation, reverse order and pins", ClothUnequalSeams),
             ("Cloth multi-row region welds retain frame-zero shape and triangle area", ClothRegionSeams),
@@ -1135,6 +1136,10 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Array", StringComparison.Ordinal) ||
                 test.Name.StartsWith("Follow Path modifier", StringComparison.Ordinal) ||
                 test.Name.StartsWith("Modifier", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--bevel", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Run == ModifierBevel).ToArray();
+        if (args.Contains("--bevel-graphics", StringComparer.Ordinal))
+            tests = [("Modifier bevel geometry changes rendered pixels and clones from source", ModifierBevelGraphics)];
         if (args.Contains("--shake-graphics", StringComparer.Ordinal))
             tests = [("Modifier shake position, rotation and bend pixels, seeking and restoration", ModifierShakeGraphics)];
         if (args.Contains("--performance", StringComparer.Ordinal))

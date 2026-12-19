@@ -638,6 +638,7 @@ public partial class Viewport
         {
             (SceneObject obj, SceneObject root) = job.PendingObjects.Pop();
             bool visible = obj.GetEffectiveVisibility();
+            obj.UpdateBevelGeometry();
             job.Hash.Add(obj.GetHashCode());
             job.Hash.Add(visible);
             if (!visible)

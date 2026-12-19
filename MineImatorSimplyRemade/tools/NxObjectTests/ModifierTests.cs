@@ -2,6 +2,7 @@ using System.Reflection;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.mdl;
+using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.history;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.project;
@@ -1506,6 +1507,192 @@ internal static partial class Program
         Equal(initial, Hash(), "Undo snapshot restores modifiers");
         source.Modifiers.Reverse();
         Check(Hash() != initial, "Stack ordering affects dirty fingerprint");
+    }
+
+    private static void ModifierBevel(Fixture f)
+    {
+        var sourceVertices = new List<vec3>();
+        var sourceUvs = new List<vec2>();
+        int faceIndex = 0;
+        void Quad(vec3 a, vec3 b, vec3 c, vec3 d)
+        {
+            float u = faceIndex % 4 * 0.2f, v = faceIndex / 4 * 0.2f;
+            faceIndex++;
+            vec2[] uvs = [new(u, v), new(u + 0.1f, v), new(u + 0.1f, v + 0.1f), new(u, v + 0.1f)];
+            foreach (int index in new[] { 0, 1, 2, 0, 2, 3 })
+            {
+                sourceVertices.Add(new[] { a, b, c, d }[index]);
+                sourceUvs.Add(uvs[index]);
+            }
+        }
+        Quad(new(-0.5f, -0.5f, 0.5f), new(0.5f, -0.5f, 0.5f), new(0.5f, 0.5f, 0.5f), new(-0.5f, 0.5f, 0.5f));
+        Quad(new(0.5f, -0.5f, -0.5f), new(-0.5f, -0.5f, -0.5f), new(-0.5f, 0.5f, -0.5f), new(0.5f, 0.5f, -0.5f));
+        Quad(new(0.5f, -0.5f, 0.5f), new(0.5f, -0.5f, -0.5f), new(0.5f, 0.5f, -0.5f), new(0.5f, 0.5f, 0.5f));
+        Quad(new(-0.5f, -0.5f, -0.5f), new(-0.5f, -0.5f, 0.5f), new(-0.5f, 0.5f, 0.5f), new(-0.5f, 0.5f, -0.5f));
+        Quad(new(-0.5f, 0.5f, 0.5f), new(0.5f, 0.5f, 0.5f), new(0.5f, 0.5f, -0.5f), new(-0.5f, 0.5f, -0.5f));
+        Quad(new(-0.5f, -0.5f, -0.5f), new(0.5f, -0.5f, -0.5f), new(0.5f, -0.5f, 0.5f), new(-0.5f, -0.5f, 0.5f));
+
+        Check(BevelGeometry.TryBuild(sourceVertices, sourceUvs, null, 0.1f, 1, out var chamfer, out var reason), reason);
+        Check(BevelGeometry.TryBuild(sourceVertices, sourceUvs, null, 0.1f, 4, out var rounded, out reason), reason);
+        BevelGeometryData roundedGeometry = rounded!;
+        Check(chamfer!.Vertices.Length > 0 && roundedGeometry.Vertices.Length > chamfer.Vertices.Length,
+            "Additional segments produce a rounder edge profile");
+        Near(0.1f, roundedGeometry.Width, "Requested local width is retained when it fits");
+        Equal(roundedGeometry.Vertices.Length, roundedGeometry.Normals.Length, "Generated normals match vertices");
+        Equal(roundedGeometry.Vertices.Length, roundedGeometry.TexCoords.Length, "Generated UVs match vertices");
+        bool InFaceTile(vec2 uv) => Enumerable.Range(0, 6).Any(face =>
+        {
+            float u = face % 4 * 0.2f, v = face / 4 * 0.2f;
+            return uv.x >= u - 1e-5f && uv.x <= u + 0.1f + 1e-5f &&
+                   uv.y >= v - 1e-5f && uv.y <= v + 0.1f + 1e-5f;
+        });
+        Check(roundedGeometry.TexCoords.All(uv => float.IsFinite(uv.x) && float.IsFinite(uv.y) && InFaceTile(uv)),
+            "Bevel UV seams do not interpolate between unrelated face atlas tiles");
+
+        var edgeCounts = new Dictionary<(long X, long Y, long Z, long X2, long Y2, long Z2), int>();
+        (long X, long Y, long Z) Key(vec3 point) =>
+            ((long)Math.Round(point.x * 1_000_000), (long)Math.Round(point.y * 1_000_000), (long)Math.Round(point.z * 1_000_000));
+        void AddEdge(vec3 first, vec3 second)
+        {
+            var a = Key(first);
+            var b = Key(second);
+            var key = a.CompareTo(b) < 0 ? (a.X, a.Y, a.Z, b.X, b.Y, b.Z) : (b.X, b.Y, b.Z, a.X, a.Y, a.Z);
+            edgeCounts[key] = edgeCounts.GetValueOrDefault(key) + 1;
+        }
+        for (int i = 0; i < roundedGeometry.Vertices.Length; i += 3)
+        {
+            vec3 a = roundedGeometry.Vertices[i], b = roundedGeometry.Vertices[i + 1], c = roundedGeometry.Vertices[i + 2];
+            Check(vec3.Cross(b - a, c - a).LengthSqr > 1e-10f, "Bevel output contains no degenerate triangles");
+            AddEdge(a, b); AddEdge(b, c); AddEdge(c, a);
+        }
+        Check(edgeCounts.Count > 0 && edgeCounts.Values.All(count => count == 2),
+            "Bevel face, edge, and corner patches form a closed manifold shell");
+
+        Check(BevelGeometry.TryBuild(sourceVertices, sourceUvs, null, 10f, 2, out var clamped, out reason), reason);
+        Check(clamped!.Width < 10f && clamped.Width <= 0.45f, "Bevel width is clamped before face collapse");
+        Check(!BevelGeometry.TryBuild(sourceVertices.Take(sourceVertices.Count - 6).ToArray(),
+            sourceUvs.Take(sourceUvs.Count - 6).ToArray(), null, 0.1f, 2, out _, out _),
+            "Open meshes are left unsupported");
+        Check(!BevelGeometry.TryBuild(sourceVertices, sourceUvs, null, -0.1f, 2, out _, out _),
+            "Invalid widths are rejected");
+        var indexedVertices = new List<vec3>();
+        var indexedIndices = new List<uint>();
+        foreach (vec3 vertex in sourceVertices)
+        {
+            int index = indexedVertices.IndexOf(vertex);
+            if (index < 0)
+            {
+                index = indexedVertices.Count;
+                indexedVertices.Add(vertex);
+            }
+            indexedIndices.Add((uint)index);
+        }
+        Check(BevelGeometry.TryBuild(indexedVertices, [], indexedIndices.ToArray(), 0.1f, 2,
+            out var indexedGeometry, out reason), reason);
+        Check(indexedGeometry!.Vertices.Length > 0, "Indexed convex meshes are supported");
+
+        var modifier = new SceneModifier { Type = SceneModifierType.Bevel, BevelWidth = 0.25f, BevelSegments = 5 };
+        var root = new SceneObject { Name = "Beveled", Modifiers = [modifier] };
+        root.AssignObjectId();
+        var (archive, _) = f.Roundtrip(root);
+        var viewport = new Viewport();
+        var restored = ProjectSceneSerializer.SpawnObjectFromEntry(archive.Root, viewport,
+            new SpawnMenu { Viewport = viewport })!;
+        Equal(modifier, restored.Modifiers.Single(), "Bevel settings survive object archive roundtrip");
+        ulong initial = SceneObjectFingerprint.Compute([root]);
+        root.Modifiers[0] = modifier with { BevelWidth = 0.3f };
+        Check(SceneObjectFingerprint.Compute([root]) != initial, "Bevel width participates in dirty detection");
+        root.Modifiers[0] = modifier with { BevelSegments = 6 };
+        Check(SceneObjectFingerprint.Compute([root]) != initial, "Bevel segment count participates in dirty detection");
+        bool invalidRejected = false;
+        try { _ = (modifier with { BevelSegments = 0 }).Validated(); }
+        catch (InvalidDataException) { invalidRejected = true; }
+        Check(invalidRejected, "Invalid segment counts are rejected by modifier validation");
+        SelectionManager.Instance?.ClearSelection();
+    }
+
+    private static unsafe void ModifierBevelGraphics(Fixture f)
+    {
+        SceneUniformBuffer? previousUbo = Mesh.SceneUBO;
+        var context = SdlGlContext.TryCreate("Bevel modifier graphics test", 64, 64);
+        try
+        {
+            Check(context != null, "OpenGL context creation failed");
+            using var gl = context!.CreateGL();
+            using var ubo = new SceneUniformBuffer(gl);
+            Mesh.SceneUBO = ubo;
+            ubo.Upload(mat4.Identity, new vec3(0.1f), vec3.UnitY, vec3.Zero, vec3.UnitY, vec3.Zero,
+                vec3.UnitY, vec3.Zero, 0, false, false, false);
+
+            var sourceVertices = new List<vec3>();
+            void Quad(vec3 a, vec3 b, vec3 c, vec3 d)
+            {
+                foreach (int index in new[] { 0, 1, 2, 0, 2, 3 })
+                    sourceVertices.Add(new[] { a, b, c, d }[index]);
+            }
+            Quad(new(-0.5f, -0.5f, 0.5f), new(0.5f, -0.5f, 0.5f), new(0.5f, 0.5f, 0.5f), new(-0.5f, 0.5f, 0.5f));
+            Quad(new(0.5f, -0.5f, -0.5f), new(-0.5f, -0.5f, -0.5f), new(-0.5f, 0.5f, -0.5f), new(0.5f, 0.5f, -0.5f));
+            Quad(new(0.5f, -0.5f, 0.5f), new(0.5f, -0.5f, -0.5f), new(0.5f, 0.5f, -0.5f), new(0.5f, 0.5f, 0.5f));
+            Quad(new(-0.5f, -0.5f, -0.5f), new(-0.5f, -0.5f, 0.5f), new(-0.5f, 0.5f, 0.5f), new(-0.5f, 0.5f, -0.5f));
+            Quad(new(-0.5f, 0.5f, 0.5f), new(0.5f, 0.5f, 0.5f), new(0.5f, 0.5f, -0.5f), new(-0.5f, 0.5f, -0.5f));
+            Quad(new(-0.5f, -0.5f, -0.5f), new(0.5f, -0.5f, -0.5f), new(0.5f, -0.5f, 0.5f), new(-0.5f, -0.5f, 0.5f));
+
+            using var mesh = new Mesh(gl, sourceVertices);
+            var modifier = new SceneModifier { Type = SceneModifierType.Bevel, BevelWidth = 0.12f, BevelSegments = 3 };
+            var owner = new SceneObject { Modifiers = [modifier] };
+            owner.Visuals.Add(mesh);
+            using var preview = new PreviewRenderer(gl, 160) { Distance = 6f, AutoRotateSpeed = 0f };
+            byte[] ReadPixels()
+            {
+                byte[] pixels = new byte[160 * 160 * 4];
+                gl.BindTexture(Silk.NET.OpenGL.GLEnum.Texture2D, preview.ColorTexture);
+                fixed (byte* pointer = pixels)
+                    gl.GetTexImage(Silk.NET.OpenGL.GLEnum.Texture2D, 0, Silk.NET.OpenGL.GLEnum.Rgba,
+                        Silk.NET.OpenGL.GLEnum.UnsignedByte, pointer);
+                gl.BindTexture(Silk.NET.OpenGL.GLEnum.Texture2D, 0);
+                return pixels;
+            }
+            byte[] Render()
+            {
+                preview.Render([mesh], "bevel", 0);
+                return ReadPixels();
+            }
+
+            byte[] sourcePixels = Render();
+            owner.UpdateBevelGeometry();
+            int beveledVertexCount = mesh.Vertices.Count;
+            byte[] beveledPixels = Render();
+            Check(beveledVertexCount > sourceVertices.Count,
+                $"Bevel expands the source cube into face, edge and corner surfaces (status: {mesh.BevelStatus ?? "none"})");
+            Check(!sourcePixels.SequenceEqual(beveledPixels), "Bevel geometry changes rendered pixels");
+
+            owner.AffectedByWind = true;
+            owner.UpdateBevelGeometry();
+            Equal(sourceVertices.Count, mesh.Vertices.Count, "Wind-deformed meshes restore their authored geometry");
+            Check(mesh.BevelStatus != null, "Unsupported deformation is reported to the properties panel");
+            owner.AffectedByWind = false;
+            owner.UpdateBevelGeometry();
+            Equal(beveledVertexCount, mesh.Vertices.Count, "Disabling deformation reapplies Bevel once");
+
+            owner.Modifiers[0] = modifier with { Enabled = false };
+            owner.UpdateBevelGeometry();
+            Equal(sourceVertices.Count, mesh.Vertices.Count, "Disabling Bevel restores authored geometry");
+            Check(sourcePixels.SequenceEqual(Render()), "Restored source geometry reproduces original pixels");
+
+            owner.Modifiers[0] = modifier;
+            owner.UpdateBevelGeometry();
+            using var clone = mesh.Clone();
+            Equal(sourceVertices.Count, clone.Vertices.Count, "Mesh clones use authored geometry, not the evaluated bevel");
+            var duplicate = new SceneObject { Modifiers = [modifier] };
+            duplicate.Visuals.Add(clone);
+            duplicate.UpdateBevelGeometry();
+            Equal(beveledVertexCount, clone.Vertices.Count, "Duplicated object applies its bevel exactly once");
+        }
+        finally
+        {
+            Mesh.SceneUBO = previousUbo;
+            context?.Dispose();
+        }
     }
 
     private static void ModifierRenderCollection(Fixture f)

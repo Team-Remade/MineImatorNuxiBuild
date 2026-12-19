@@ -35,6 +35,86 @@ public partial class Mesh : IDisposable
     private uint _vbo, _ebo, _vao, _skinVbo;
     private Shader _shader;
     private int _shadowGeometryVersion;
+    private BevelSourceGeometry? _bevelSourceGeometry;
+    private BevelGeometryData? _bevelGeneratedGeometry;
+    private (float Width, int Segments)? _bevelSettings;
+    private bool _updatingBevelGeometry;
+
+    private sealed record BevelSourceGeometry(vec3[] Vertices, vec3[] Normals, vec2[] TexCoords, uint[]? Indices);
+
+    internal string? BevelStatus { get; private set; }
+    internal bool BevelWidthClamped { get; private set; }
+
+    internal void SetBevelGeometry(float? width, int segments, string? unsupportedReason = null)
+    {
+        if (width is null || unsupportedReason != null)
+        {
+            ClearBevelGeometry();
+            BevelStatus = unsupportedReason;
+            return;
+        }
+        if (_bevelSettings == (width.Value, segments)) return;
+        _bevelSourceGeometry ??= new BevelSourceGeometry(Vertices.ToArray(), Normals.ToArray(), TexCoords.ToArray(),
+            Indices == null ? null : (uint[])Indices.Clone());
+
+        if (!BevelGeometry.TryBuild(_bevelSourceGeometry.Vertices, _bevelSourceGeometry.TexCoords,
+                _bevelSourceGeometry.Indices, width.Value, segments, out var geometry, out string reason))
+        {
+            ClearBevelGeometry();
+            BevelStatus = reason;
+            return;
+        }
+
+        Vertices.Clear();
+        Vertices.AddRange(geometry!.Vertices);
+        Normals.Clear();
+        Normals.AddRange(geometry.Normals);
+        TexCoords.Clear();
+        TexCoords.AddRange(geometry.TexCoords);
+        Indices = null;
+        _bevelGeneratedGeometry = geometry;
+        _updatingBevelGeometry = true;
+        try { Upload(); }
+        finally { _updatingBevelGeometry = false; }
+        _bevelSettings = (width.Value, segments);
+        BevelWidthClamped = width.Value > geometry.Width + Math.Max(geometry.Width * 1e-4f, 1e-6f);
+        BevelStatus = null;
+    }
+
+    private bool MatchesBevelGeneratedGeometry()
+    {
+        if (_bevelGeneratedGeometry is not { } generated || Indices != null ||
+            Vertices.Count != generated.Vertices.Length || Normals.Count != generated.Normals.Length ||
+            TexCoords.Count != generated.TexCoords.Length)
+            return false;
+        return Vertices.SequenceEqual(generated.Vertices) && Normals.SequenceEqual(generated.Normals) &&
+            TexCoords.SequenceEqual(generated.TexCoords);
+    }
+
+    private void ClearBevelGeometry()
+    {
+        if (_bevelSourceGeometry is not { } source)
+        {
+            _bevelSettings = null;
+            _bevelGeneratedGeometry = null;
+            BevelWidthClamped = false;
+            return;
+        }
+        Vertices.Clear();
+        Vertices.AddRange(source.Vertices);
+        Normals.Clear();
+        Normals.AddRange(source.Normals);
+        TexCoords.Clear();
+        TexCoords.AddRange(source.TexCoords);
+        Indices = source.Indices == null ? null : (uint[])source.Indices.Clone();
+        _bevelSourceGeometry = null;
+        _bevelGeneratedGeometry = null;
+        _bevelSettings = null;
+        BevelWidthClamped = false;
+        _updatingBevelGeometry = true;
+        try { Upload(); }
+        finally { _updatingBevelGeometry = false; }
+    }
 
     // ── CPU-side geometry ─────────────────────────────────────────────────────
 
@@ -990,18 +1070,20 @@ public partial class Mesh : IDisposable
     public Mesh Clone()
     {
         var clone = CreateCloneGeometry(_gl);
+        BevelSourceGeometry? bevelSource = _bevelSourceGeometry;
 
-        clone.Vertices.AddRange(Vertices);
+        clone.Vertices.AddRange(bevelSource?.Vertices ?? Vertices.ToArray());
         clone.AutoEmissionCenters.AddRange(AutoEmissionCenters);
-        clone.Normals.AddRange(Normals);
-        clone.TexCoords.AddRange(TexCoords);
+        clone.Normals.AddRange(bevelSource?.Normals ?? Normals.ToArray());
+        clone.TexCoords.AddRange(bevelSource?.TexCoords ?? TexCoords.ToArray());
         clone.BoneIndices.AddRange(BoneIndices);
         clone.BoneWeights.AddRange(BoneWeights);
         clone.BoneNames.AddRange(BoneNames);
         clone.BoneInverseBindMatrices.AddRange(BoneInverseBindMatrices);
         clone.GpuBend = GpuBend;
         clone.BendSourceSegmentPositions.AddRange(BendSourceSegmentPositions);
-        clone.Indices = Indices != null ? (uint[])Indices.Clone() : null;
+        uint[]? sourceIndices = bevelSource?.Indices ?? Indices;
+        clone.Indices = sourceIndices != null ? (uint[])sourceIndices.Clone() : null;
 
         clone.AnimationKey        = AnimationKey;
         clone.EndPortalSurface = EndPortalSurface;
@@ -1195,6 +1277,17 @@ public partial class Mesh : IDisposable
     /// </summary>
     public unsafe void Upload()
     {
+        if (!_updatingBevelGeometry)
+        {
+            if (_bevelSourceGeometry != null && !MatchesBevelGeneratedGeometry())
+            {
+                _bevelSourceGeometry = null;
+                _bevelGeneratedGeometry = null;
+                _bevelSettings = null;
+                BevelStatus = null;
+                BevelWidthClamped = false;
+            }
+        }
         _clothVertices = _clothNormals = null;
         _shadowGeometryVersion++;
         // Clean up previous GPU resources.

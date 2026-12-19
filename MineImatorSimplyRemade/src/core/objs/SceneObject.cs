@@ -1608,6 +1608,35 @@ public class SceneObject
 
     public List<CopyConstraint> CopyConstraints { get; set; } = new();
     public List<SceneModifier> Modifiers { get; set; } = new();
+
+    internal void UpdateBevelGeometry()
+    {
+        SceneModifier? modifier = Modifiers.FirstOrDefault(item => item.Type == SceneModifierType.Bevel && item.Enabled);
+        if (modifier == null)
+        {
+            foreach (Mesh mesh in Visuals) mesh.SetBevelGeometry(null, 0);
+            return;
+        }
+
+        string? objectReason = null;
+        if (Modifiers.Any(item => item.Type == SceneModifierType.Cloth && item.Enabled))
+            objectReason = "Bevel is not applied while Cloth deformation is enabled.";
+        else if (Visuals.Count == 0)
+            objectReason = "Bevel needs at least one mesh.";
+
+        foreach (Mesh mesh in Visuals)
+        {
+            string? reason = objectReason;
+            bool windEnabledForMesh = !mesh.IsTerrainWater || WaterAffectedByWind && mesh.WaterAffectedByWind;
+            bool windAffected = windEnabledForMesh && (AffectedByWind || mesh.AffectedByWind ||
+                ((TerrainAffectedByWind || mesh.TerrainAffectedByWind) && mesh.EffectiveWindKind != 0));
+            if (reason == null && (mesh.IsSkinned || mesh.GpuBend != null || mesh.HasShapeKeys ||
+                                   mesh.HasClothGeometry || windAffected))
+                reason = "Bevel is not applied to skinned, bent, shape-keyed, cloth, or wind-deformed meshes.";
+            mesh.SetBevelGeometry(modifier.BevelWidth, modifier.BevelSegments, reason);
+        }
+    }
+
     private vec3 _shakePosition, _shakeRotation;
     internal vec3 EvaluatedShakeBend { get; private set; }
 

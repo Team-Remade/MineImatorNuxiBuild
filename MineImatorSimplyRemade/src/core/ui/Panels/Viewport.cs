@@ -4469,6 +4469,7 @@ public partial class Viewport : UiPanel
     {
         foreach (var obj in objects)
         {
+            obj.UpdateBevelGeometry();
             hash.Add(obj);
             hash.Add(obj.Parent);
             hash.Add(obj.ObjectVisible);
@@ -4656,6 +4657,8 @@ public partial class Viewport : UiPanel
             if (!ShouldRenderInQuality(obj, renderMode))
                 continue;
 
+            obj.UpdateBevelGeometry();
+
             mat4 sourceModel = obj.GetWorldMatrix();
             var localBoneDict = boneDict ?? BuildBoneDictionary(obj);
 
@@ -4700,6 +4703,8 @@ public partial class Viewport : UiPanel
                 continue;
             if (!ShouldRenderInQuality(obj, renderMode))
                 continue;
+
+            obj.UpdateBevelGeometry();
 
             if (IsObjectVisible(obj) && (obj.CastShadow || includeReceivers) && !obj.IgnoreDepth)
             {
@@ -5293,6 +5298,7 @@ public partial class Viewport : UiPanel
         {
             if (surfacesOnly && ReferenceEquals(obj, (MainViewport ?? this)._placementExcludedRoot)) return;
             if (!obj.GetEffectiveVisibility()) return;
+            obj.UpdateBevelGeometry();
             Mesh? indicator = !surfacesOnly && obj is BoneSceneObject bone && ShouldShowBoneIndicator(bone)
                 ? bone.IndicatorMesh : null;
             var geometryOwner = obj.GetCombinedGeometryOwner();
@@ -6687,6 +6693,7 @@ public partial class Viewport : UiPanel
             FrameProfiler.Shared.Count(ProfileCounter.SceneNodesVisited);
             if (!obj.GetEffectiveVisibility()) continue;
             if (!ShouldRenderInQuality(obj, renderMode)) continue;
+            obj.UpdateBevelGeometry();
 
             // Hidden nodes suppress only their own meshes, not explicitly shown descendants.
             var localBoneDict = boneDict ?? BuildBoneDictionary(obj);
