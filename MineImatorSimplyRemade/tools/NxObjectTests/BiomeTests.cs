@@ -18,12 +18,12 @@ internal static partial class Program
         string previousBiome = BiomeEnvironment.Biome;
         string previousRoot = BlockRegistry.VersionRoot;
         typeof(BlockRegistry).GetProperty(nameof(BlockRegistry.VersionRoot))!
-            .SetValue(null, Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3"));
+            .SetValue(null, Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.4"));
         var defaults = JsonSerializer.Deserialize("{}", AppJsonContext.Default.ProjectRenderSettings)!;
         Equal("default", defaults.Biome, "Old projects keep their existing colors");
         try
         {
-            Equal(67, BiomeEnvironment.Presets.Count, "Complete Java 26.3 biome catalog");
+            Equal(67, BiomeEnvironment.Presets.Count, "Complete bundled biome catalog");
             Equal(67, BiomeEnvironment.Presets.Select(p => p.Id).Distinct().Count(), "Stable unique biome IDs");
             foreach (var preset in BiomeEnvironment.Presets)
             {

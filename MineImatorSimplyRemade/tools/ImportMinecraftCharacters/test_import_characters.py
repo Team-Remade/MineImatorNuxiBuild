@@ -250,7 +250,7 @@ class ImportAssetsTests(unittest.TestCase):
         self.assertTrue((self.version / "equipment" / "vanilla" / "armor_baby" / "textures.nux").is_file())
 
     def test_shipped_armor_materials_have_existing_textures_and_unchanged_geometry(self):
-        root = Path(__file__).resolve().parents[2] / "data" / "minecraft" / "versions" / "26.3"
+        root = Path(__file__).resolve().parents[2] / "data" / "minecraft" / "versions" / "26.4"
         for name in ("armor", "armor_baby"):
             with self.subTest(name=name):
                 self.assert_material_models(root / "equipment" / "vanilla" / name, name)

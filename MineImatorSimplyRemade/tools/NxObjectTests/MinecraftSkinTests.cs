@@ -230,7 +230,7 @@ internal static partial class Program
             spawn.ProjectManager = manager;
             foreach (string model in new[] { "steve", "alex" })
             {
-                string modelPath = Path.Combine(DataAssetRemapper.Current.DataRoot, "minecraft", "versions", "26.3",
+                string modelPath = Path.Combine(DataAssetRemapper.Current.DataRoot, "minecraft", "versions", "26.4",
                     "characters", "vanilla", model, model + ".mimodel");
                 catalog.Clear();
                 catalog.Add(new CharacterEntry

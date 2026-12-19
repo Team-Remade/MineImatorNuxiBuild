@@ -192,7 +192,7 @@ internal static partial class Program
         {
             Check(glContext != null, "OpenGL context creation failed");
             using var gl = glContext!.CreateGL();
-            var version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3");
+            var version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.4");
             typeof(BlockRegistry).GetProperty(nameof(BlockRegistry.VersionRoot))!.SetValue(null, version);
             var blocks = (List<string>)typeof(BlockRegistry).GetField("_blocks", BindingFlags.Static | BindingFlags.NonPublic)!
                 .GetValue(null)!;

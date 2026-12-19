@@ -36,7 +36,7 @@ internal static partial class Program
             var rendererField = typeof(SpawnMenu).GetField("_previewRenderer", flags)!;
             var rootField = typeof(SpawnMenu).GetField("_previewCharacter", flags)!;
             var visible = typeof(SpawnMenu).GetProperty("HasPreviewGeometry", flags)!;
-            string native = Path.GetFullPath(Path.Combine("data", "minecraft", "versions", "26.3",
+            string native = Path.GetFullPath(Path.Combine("data", "minecraft", "versions", "26.4",
                 "characters", "vanilla", "steve", "steve.mimodel"));
             string standard = Path.GetFullPath(Path.Combine("assets", "mesh", "Camera.glb"));
             using var fixture = new Fixture();

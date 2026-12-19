@@ -166,7 +166,7 @@ internal static partial class Program
     {
         var versionRoot = typeof(BlockRegistry).GetProperty(nameof(BlockRegistry.VersionRoot))!;
         object? previousRoot = versionRoot.GetValue(null);
-        versionRoot.SetValue(null, Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3"));
+        versionRoot.SetValue(null, Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.4"));
         try
         {
             CheckWorldDefaultBlockStates();

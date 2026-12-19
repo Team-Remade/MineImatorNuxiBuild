@@ -24,7 +24,7 @@ internal static partial class Program
         {
             using var gl = glContext!.CreateGL();
             using var fixture = new Fixture();
-            string version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3");
+            string version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.4");
             typeof(BlockRegistry).GetProperty(nameof(BlockRegistry.VersionRoot))!.SetValue(null, version);
             var viewport = new Viewport();
             var spawn = new SpawnMenu { Viewport = viewport, Gl = gl };

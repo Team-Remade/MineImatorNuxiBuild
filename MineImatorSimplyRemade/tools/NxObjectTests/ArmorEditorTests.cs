@@ -15,11 +15,11 @@ internal static partial class Program
 {
     private static CharacterEntry ArmorEntry(string name)
     {
-        string directory = Path.GetFullPath(Path.Combine("data", "minecraft", "versions", "26.3",
+        string directory = Path.GetFullPath(Path.Combine("data", "minecraft", "versions", "26.4",
             "equipment", "vanilla", name));
         if (!Directory.Exists(directory))
             directory = Path.GetFullPath(Path.Combine("MineImatorSimplyRemade", "data", "minecraft",
-                "versions", "26.3", "equipment", "vanilla", name));
+                "versions", "26.4", "equipment", "vanilla", name));
         var variants = (IReadOnlyList<CharacterTextureVariant>)typeof(CharacterRegistry)
             .GetMethod("LoadTextureVariants", BindingFlags.Static | BindingFlags.NonPublic)!
             .Invoke(null, [directory])!;

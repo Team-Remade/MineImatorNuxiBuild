@@ -73,7 +73,7 @@ internal static partial class Program
         var versionProperty = typeof(BlockRegistry).GetProperty(nameof(BlockRegistry.VersionRoot))!;
         try
         {
-            string version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3");
+            string version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.4");
             versionProperty.SetValue(null, version);
             Check(File.Exists(Path.Combine(version, "models", "block", "cube_all.json")), "Bundled parent fixture");
             string vanilla = f.File("vanilla.json",

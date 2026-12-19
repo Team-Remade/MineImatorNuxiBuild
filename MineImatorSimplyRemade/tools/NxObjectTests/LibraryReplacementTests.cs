@@ -165,7 +165,7 @@ internal static partial class Program
             var panel = new PropertiesPanel { Viewport = viewport, SpawnMenu = spawn, Timeline = timeline };
             var manager = ProjectManager.Instance;
             string data = Directory.Exists("data") ? "data" : Path.Combine("MineImatorSimplyRemade", "data");
-            string steve = Path.GetFullPath(Path.Combine(data, "minecraft", "versions", "26.3",
+            string steve = Path.GetFullPath(Path.Combine(data, "minecraft", "versions", "26.4",
                 "characters", "vanilla", "steve", "steve.mimodel"));
             string custom = fixture.File("custom.mimodel", """
                 {"name":"Custom","texture":"none","texture_size":[64,64],"parts":[

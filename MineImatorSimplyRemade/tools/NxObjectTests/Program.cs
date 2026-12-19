@@ -958,6 +958,8 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("IK ", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--meshcache", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Meshcache ", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--biome", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Biome catalog", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--world-player", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("World importer player", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--world-large", StringComparer.Ordinal))
@@ -1798,10 +1800,10 @@ internal static partial class Program
 
     private static void LookAtModelFacing(Fixture f)
     {
-        string steve = Path.GetFullPath(Path.Combine("MineImatorSimplyRemade", "data", "minecraft", "versions", "26.3",
+        string steve = Path.GetFullPath(Path.Combine("MineImatorSimplyRemade", "data", "minecraft", "versions", "26.4",
             "characters", "vanilla", "steve", "steve.mimodel"));
         if (!File.Exists(steve))
-            steve = Path.Combine(AppContext.BaseDirectory, "data", "minecraft", "versions", "26.3",
+            steve = Path.Combine(AppContext.BaseDirectory, "data", "minecraft", "versions", "26.4",
                 "characters", "vanilla", "steve", "steve.mimodel");
         foreach (string modelPath in new[] { ArmorEntry("armor").FilePath, ArmorEntry("armor_baby").FilePath, steve })
         {
@@ -1856,7 +1858,7 @@ internal static partial class Program
             MineImatorLoader.Instance.Initialize(gl);
             using var renderer = new PreviewRenderer(gl, 128);
             string data = Directory.Exists("data") ? "data" : Path.Combine("MineImatorSimplyRemade", "data");
-            string steve = Path.GetFullPath(Path.Combine(data, "minecraft", "versions", "26.3",
+            string steve = Path.GetFullPath(Path.Combine(data, "minecraft", "versions", "26.4",
                 "characters", "vanilla", "steve", "steve.mimodel"));
             foreach (string path in new[] { ArmorEntry("armor").FilePath, ArmorEntry("armor_baby").FilePath, steve })
             {

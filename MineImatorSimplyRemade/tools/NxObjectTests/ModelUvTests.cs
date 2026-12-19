@@ -50,7 +50,7 @@ internal static partial class Program
 
             string data = Directory.Exists("data") ? "data" : Path.Combine("MineImatorSimplyRemade", "data");
             var allay = loader.LoadModel(Path.GetFullPath(Path.Combine(data, "minecraft", "versions",
-                "26.3", "characters", "vanilla", "allay", "allay.mimodel")))
+                "26.4", "characters", "vanilla", "allay", "allay.mimodel")))
                 ?? throw new InvalidOperationException("Bundled Allay model failed to load");
             var wings = allay.Parts[0].Parts.Where(part => part.Name.EndsWith("_wing", StringComparison.Ordinal)).ToArray();
             Equal(2, wings.Length, "Both Allay wings");

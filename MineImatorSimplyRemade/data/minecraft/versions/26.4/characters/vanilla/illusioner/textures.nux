@@ -1,0 +1,13 @@
+{
+  "default": "..\\..\\..\\textures\\entity\\illager\\illusioner.png",
+  "variants": [
+    {
+      "name": "Default",
+      "file": "..\\..\\..\\textures\\entity\\illager\\illusioner.png"
+    },
+    {
+      "name": "Custom",
+      "custom": true
+    }
+  ]
+}

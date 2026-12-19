@@ -78,7 +78,7 @@ internal static partial class Program
                 for (int frame = 0; frame < frames; frame++)
                 {
                     string name = frames == 1 ? sprite : $"{sprite}_{frame}";
-                    Check(File.Exists(Path.Combine(data, "minecraft", "versions", "26.3", "textures", "particle", name + ".png")),
+                    Check(File.Exists(Path.Combine(data, "minecraft", "versions", "26.4", "textures", "particle", name + ".png")),
                         $"Missing bundled sprite: {name}");
                 }
             }
@@ -304,7 +304,7 @@ internal static partial class Program
         string original = (string)version.GetValue(null)!;
         try
         {
-            version.SetValue(null, Path.Combine(data, "minecraft", "versions", "26.3"));
+            version.SetValue(null, Path.Combine(data, "minecraft", "versions", "26.4"));
             var viewport = new Viewport();
             var spawn = new SpawnMenu { Viewport = viewport };
             const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -811,7 +811,7 @@ internal static partial class Program
             Check(glContext != null, "OpenGL context creation failed");
             using var gl = glContext!.CreateGL();
             MineImatorLoader.Instance.Initialize(gl);
-            versionRoot.SetValue(null, Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3"));
+            versionRoot.SetValue(null, Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.4"));
             var registeredBlocks = (List<string>)typeof(BlockRegistry)
                 .GetField("_blocks", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
             registeredBlocks.Add("stone");

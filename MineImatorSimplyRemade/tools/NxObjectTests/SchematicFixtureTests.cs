@@ -1,9 +1,11 @@
+using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json.Nodes;
 using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.mdl.mineImator;
+using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui.Panels;
 
 internal static partial class Program
@@ -11,7 +13,58 @@ internal static partial class Program
     private static void SchematicFixtureAudit(Fixture _)
     {
         string dataRoot = Path.Combine(ParticleDataRoot(), "schematics");
-        string versionRoot = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3");
+        string versionsRoot = Path.Combine(ParticleDataRoot(), "minecraft", "versions");
+        string versionRoot = Path.Combine(versionsRoot, "26.4");
+        string selectedVersion = (string)typeof(BlockRegistry).GetMethod("FindBestVersionRoot",
+            BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [versionsRoot])!;
+        Equal(Path.GetFullPath(versionRoot), Path.GetFullPath(selectedVersion),
+            "26.4 manifest selects the active Minecraft catalog");
+        Check(!Directory.Exists(Path.Combine(versionsRoot, "26.3")), "Legacy 26.3 catalog is removed");
+        string legacyReference = "data://minecraft/versions/26.3/models/block/cube_all.json";
+        string remapped = new DataAssetRemapper(ParticleDataRoot()).Resolve(legacyReference) ??
+            throw new InvalidOperationException("Legacy Minecraft data reference did not resolve");
+        Equal(Path.GetFullPath(Path.Combine(versionRoot, "models", "block", "cube_all.json")),
+            Path.GetFullPath(remapped), "Legacy versioned data references resolve through the active catalog");
+        const string compatibilityPackName = "3D Default 1.21.2+ v1.16.0.zip";
+        string projectRoot = Path.GetFullPath(Path.Combine(ParticleDataRoot(), ".."));
+        string packPath = Path.Combine(projectRoot, "mods", "resourcepacks", compatibilityPackName);
+        if (!File.Exists(packPath))
+        {
+            projectRoot = Path.GetFullPath("MineImatorSimplyRemade");
+            packPath = Path.Combine(projectRoot, "mods", "resourcepacks", compatibilityPackName);
+        }
+        Check(File.Exists(packPath), "Updated 3D Default archive keeps its compatibility filename");
+        string previousPackId = MinecraftDataLoader.GetResourcePackId(compatibilityPackName);
+        MinecraftDataLoader.SetProjectRoot(projectRoot);
+        try
+        {
+            Check(MinecraftDataLoader.GetAvailableStandaloneResourcePackIds()
+                    .Contains(previousPackId, StringComparer.OrdinalIgnoreCase),
+                "Saved 3D Default pack selections still identify the installed archive");
+            using var archive = ZipFile.OpenRead(packPath);
+            var overlay = archive.GetEntry("26_4/assets/minecraft/models/block/jukebox.json") ??
+                throw new InvalidOperationException("Updated 3D Default archive is missing its 26.4 jukebox overlay");
+            byte[] expectedOverlay;
+            using (var stream = overlay.Open())
+            using (var output = new MemoryStream())
+            {
+                stream.CopyTo(output);
+                expectedOverlay = output.ToArray();
+            }
+            var jukeboxModels = MinecraftDataLoader.EnumerateResourcePackFiles(
+                    "assets/minecraft/models/block", ".json")
+                .Where(file => MinecraftDataLoader.GetResourcePackId(file.PackName)
+                                   .Equals(previousPackId, StringComparison.OrdinalIgnoreCase) &&
+                               file.RelativePath.Equals("assets/minecraft/models/block/jukebox.json",
+                                   StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            Check(jukeboxModels.Length > 0 && jukeboxModels[^1].Data.SequenceEqual(expectedOverlay),
+                "26.4 resource-pack overlay is loaded last under the previous saved pack ID");
+        }
+        finally
+        {
+            MinecraftDataLoader.SetProjectRoot(null);
+        }
         string blockstatesRoot = Path.Combine(versionRoot, "blockstates");
         var resolveBlock = typeof(SpawnMenu).GetMethod("TryResolveLegacyBlock",
             BindingFlags.Static | BindingFlags.NonPublic) ??

@@ -202,7 +202,7 @@ internal static partial class Program
         static void CheckTerrainCtm(GL gl, Fixture fixture, string pack)
         {
             const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
-            string version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3");
+            string version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.4");
             typeof(BlockRegistry).GetProperty(nameof(BlockRegistry.VersionRoot))!.SetValue(null, version);
             var blocks = (List<string>)typeof(BlockRegistry).GetField("_blocks", flags)!.GetValue(null)!;
             var parse = typeof(BlockRegistry).GetMethod("ParseBlockstate", flags,
