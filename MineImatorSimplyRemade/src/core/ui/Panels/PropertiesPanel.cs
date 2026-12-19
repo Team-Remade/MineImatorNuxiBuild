@@ -3224,6 +3224,11 @@ public partial class PropertiesPanel : UiPanel
         if (ImGui.IsItemHovered())
             UiText.Tooltip(Localization.T("text.panel.properties.nuxt.renderer_tooltip"));
 
+        changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.transparent_background", "Transparent Background"), ref TransparentBackground);
+        RegisterProjectPropertyContext(nameof(TransparentBackground));
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Localization.T("text.panel.properties.transparent_background_tooltip"));
+
         if (!nuxTAvailable)
             UiText.Wrapped(Localization.T("text.panel.properties.nuxt.unavailable"));
         ImGui.BeginDisabled(!nuxTAvailable);
@@ -3267,10 +3272,6 @@ public partial class PropertiesPanel : UiPanel
         ImGui.EndDisabled();
 
         changed |= DrawWatermarkSettings();
-        changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.transparent_background", "Transparent Background"), ref TransparentBackground);
-        RegisterProjectPropertyContext(nameof(TransparentBackground));
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(Localization.T("text.panel.properties.transparent_background_tooltip"));
         ImGui.Separator();
 
         if (ImGui.TreeNode(Localization.Label("text.panel.properties.reflections", "Reflections")))

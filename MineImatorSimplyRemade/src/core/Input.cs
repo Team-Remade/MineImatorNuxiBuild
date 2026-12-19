@@ -173,14 +173,24 @@ public class Input
         // until the orbit threshold is crossed allows a fast drag into another
         // viewport to seed a second press there before either viewport owns the
         // resulting drag.
-        if (mouseClicked_Left && windowHovered && mouseInsideImage && _leftPressOwner == null)
+        if (mouseClicked_Left && mouseDown_Left && windowHovered && mouseInsideImage && _leftPressOwner == null)
             _leftPressOwner = this;
 
+        // If a platform window stops reporting the release transition, drop its
+        // capture when the button is no longer held. Do not treat this as a click.
+        if (!mouseDown_Left && !mouseReleased_Left && _leftPressOwner == this)
+        {
+            ResetLeftPressCapture(gizmo);
+            _pressMouseX = float.NaN;
+            _pressMouseY = float.NaN;
+        }
+
         // Cross-viewport guard: if another viewport's Input owns the press,
-        // orbit, or gizmo drag, this one must not steal it. We still need to
-        // track the mouse position so when ownership eventually returns here
-        // we don't apply a huge accumulated delta.
-        if (((mouseDown_Left || mouseReleased_Left) && _leftPressOwner != null && _leftPressOwner != this) ||
+        // orbit, or gizmo drag, this one must not steal it. A held button with
+        // no owner began outside the rendered image, so it must not be captured
+        // merely by entering this viewport. Track its position to avoid a stale
+        // delta if a later press is legitimately claimed here.
+        if (((mouseDown_Left || mouseReleased_Left) && _leftPressOwner != this) ||
             (mouseDown_Left && _orbitOwner != null && _orbitOwner != this) ||
             (_gizmoOwner != null && _gizmoOwner != this))
         {
@@ -301,17 +311,9 @@ public class Input
             bool wasGizmoDragging = _gizmoDragging;
             bool wasOrbitDragging = _dragging;
 
-            if (_gizmoDragging) gizmo?.EndEdit();
-            _dragging = false;
-            _gizmoDragging = false;
-            if (_orbitOwner == this) _orbitOwner = null;
-            if (_gizmoOwner == this) _gizmoOwner = null;
-            if (_leftPressOwner == this) _leftPressOwner = null;
-            _gizmoVirtualMouseX = double.NaN;
-            _gizmoVirtualMouseY = double.NaN;
-            _gizmoVirtualPosInitialized = false;
+            ResetLeftPressCapture(gizmo);
 
-            // Queue pick if not from gizmo/orbit
+            // Queue pick only for a captured press that was not a gizmo/orbit drag.
             // When overlays are disabled the gizmo isn't visible in this viewport,
             // so the hover state from the gizmo (which is shared across viewports)
             // must not suppress scene-object picking here.
@@ -329,6 +331,19 @@ public class Input
 
         _orbitLastMouseX = mousePos.X;
         _orbitLastMouseY = mousePos.Y;
+    }
+
+    private void ResetLeftPressCapture(Gizmo3D? gizmo)
+    {
+        if (_gizmoDragging) gizmo?.EndEdit();
+        _dragging = false;
+        _gizmoDragging = false;
+        if (_orbitOwner == this) _orbitOwner = null;
+        if (_gizmoOwner == this) _gizmoOwner = null;
+        if (_leftPressOwner == this) _leftPressOwner = null;
+        _gizmoVirtualMouseX = double.NaN;
+        _gizmoVirtualMouseY = double.NaN;
+        _gizmoVirtualPosInitialized = false;
     }
 
     private void ProcessPanInput(

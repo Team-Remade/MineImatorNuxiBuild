@@ -513,6 +513,71 @@ internal static partial class Program
         Frame(mouse, true, overlays: false);
         Check(!input.IsGizmoDragging && !gizmo.Editing, "Hiding overlays ends active snapping drag");
         Frame(mouse, false, released: true, overlays: false);
+
+        void OrbitFrame(Input targetInput, Camera targetCamera, Vector2 position, bool down,
+            bool clicked = false, bool released = false)
+        {
+            targetInput.ProcessInput(targetCamera, null, SnapImageMin, SnapImageSize, IntPtr.Zero, position,
+                down, false, false, clicked, false, released, false, 0,
+                false, false, false, false, false, false, false, false,
+                false, false, 1f / 60f, true);
+        }
+
+        var titleBarInput = new Input();
+        var titleBarCamera = SnapCamera();
+        Vector2 mainImagePosition = SnapImageMin + new Vector2(100, 100);
+        OrbitFrame(titleBarInput, titleBarCamera, mainImagePosition, down: true);
+        OrbitFrame(titleBarInput, titleBarCamera, mainImagePosition + new Vector2(32, 0), down: true);
+        Check(!titleBarInput.IsDragging && !titleBarInput.HasLeftPressCapture,
+            "Held button entering the viewport without a click cannot start an orbit");
+        Near(0f, titleBarCamera.Yaw, "External drag does not change the main camera");
+        OrbitFrame(titleBarInput, titleBarCamera, mainImagePosition + new Vector2(32, 0), down: false, released: true);
+        Check(!titleBarInput.HasPendingPick, "Release without a captured viewport press does not pick");
+
+        var acceptedInput = new Input();
+        var acceptedCamera = SnapCamera();
+        OrbitFrame(acceptedInput, acceptedCamera, mainImagePosition, down: true, clicked: true);
+        Check(acceptedInput.HasLeftPressCapture, "Image click captures the viewport press");
+        OrbitFrame(acceptedInput, acceptedCamera, mainImagePosition, down: false, released: true);
+        Check(acceptedInput.HasPendingPick, "Captured image click queues a pick on release");
+
+        var lostReleaseInput = new Input();
+        OrbitFrame(lostReleaseInput, SnapCamera(), mainImagePosition, down: true, clicked: true);
+        Check(lostReleaseInput.HasLeftPressCapture, "Image press owns input before release");
+        OrbitFrame(lostReleaseInput, SnapCamera(), mainImagePosition, down: false);
+        Check(!lostReleaseInput.HasLeftPressCapture && !lostReleaseInput.IsDragging,
+            "Capture clears when the button is no longer held without a release transition");
+        Check(!lostReleaseInput.HasPendingPick, "Missing release transition does not queue a pick");
+
+        var wrappedInput = new Input();
+        var wrappedCamera = SnapCamera();
+        OrbitFrame(wrappedInput, wrappedCamera, mainImagePosition, down: true, clicked: true);
+        OrbitFrame(wrappedInput, wrappedCamera,
+            new Vector2(SnapImageMin.X + SnapImageSize.X + 10, mainImagePosition.Y), down: true);
+        Check(wrappedInput.IsDragging && MathF.Abs(wrappedCamera.Yaw) > 0.001f,
+            "Captured orbit continues across the rendered-image edge");
+        OrbitFrame(wrappedInput, wrappedCamera,
+            new Vector2(SnapImageMin.X + SnapImageSize.X + 10, mainImagePosition.Y), down: false, released: true);
+
+        var cameraWindowInput = new Input();
+        var mainWindowInput = new Input();
+        var cameraWindowCamera = SnapCamera();
+        var mainWindowCamera = SnapCamera();
+        OrbitFrame(cameraWindowInput, cameraWindowCamera, mainImagePosition, down: true, clicked: true);
+        OrbitFrame(mainWindowInput, mainWindowCamera, mainImagePosition, down: true);
+        Check(cameraWindowInput.HasLeftPressCapture && !mainWindowInput.HasLeftPressCapture,
+            "A second viewport cannot steal the captured press");
+        OrbitFrame(cameraWindowInput, cameraWindowCamera, mainImagePosition + new Vector2(32, 0), down: true);
+        OrbitFrame(mainWindowInput, mainWindowCamera, mainImagePosition + new Vector2(32, 0), down: true);
+        Check(cameraWindowInput.IsDragging && !mainWindowInput.IsDragging,
+            "Only the viewport that received the click orbits");
+        Check(MathF.Abs(cameraWindowCamera.Yaw) > 0.001f, "Captured viewport continues its orbit");
+        Near(0f, mainWindowCamera.Yaw, "Other viewport camera remains unchanged");
+        OrbitFrame(cameraWindowInput, cameraWindowCamera, mainImagePosition + new Vector2(32, 0),
+            down: false, released: true);
+        OrbitFrame(mainWindowInput, mainWindowCamera, mainImagePosition + new Vector2(32, 0),
+            down: false, released: true);
+        Check(!mainWindowInput.HasPendingPick, "Non-owning viewport does not pick on the release");
     }
 
     private static void SnapKeyframesHistory(Fixture fixture)
