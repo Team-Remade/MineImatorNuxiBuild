@@ -89,6 +89,27 @@ internal static partial class Program
                     int areaEdge = (w - 1 + w * (h / 2)) * 4;
                     Check(areaPixels[areaCenter] > areaPixels[areaEdge] + 8,
                         "Native Vulkan area lights leave pixels outside their rotated footprint unlit");
+                    Vector3 glassMin = new(0.1f, -1.2f, -2f), glassMax = new(1.9f, 1.2f, -0.5f);
+                    var standardGlass = new NuxTMaterial(Vector3.One, Vector3.Zero, Roughness: 0.05f,
+                        Ior: 1.5f, Transmission: 1f);
+                    NuxTTriangle causticFloor = new(new Vector3(-8f, -8f, -2.5f), new Vector3(8f, -8f, -2.5f),
+                        new Vector3(0f, 8f, -2.5f), Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ,
+                        Vector2.Zero, Vector2.UnitX, Vector2.UnitY, new NuxTMaterial(Vector3.One, Vector3.Zero));
+                    Vector3 causticDirection = Vector3.Normalize(new Vector3(-2f, 0f, 2.5f));
+                    Vector3 causticRight = Vector3.Normalize(new Vector3(causticDirection.Z, 0f, -causticDirection.X));
+                    var causticLight = new NuxTDirectionalLight(causticDirection, new Vector3(4f, 0f, 0f), true,
+                        Vector3.Zero, causticRight, Vector3.UnitY, 2f, 2f, 5f);
+                    var causticCamera = new NuxTCamera(new Vector3(4f, 0f, 0f),
+                        Vector3.Normalize(new Vector3(-2f, 0f, -2.5f)), Vector3.UnitY, 0.01f);
+                    var standardCausticScene = new NuxTScene(
+                        [causticFloor, ..NuxTCube(glassMin, glassMax, standardGlass)], Vector3.Zero,
+                        directionalLights: [causticLight]);
+                    var causticSettings = new NuxTSettings(Samples: 512, MaxBounces: 3, ResolutionScale: 1f, Seed: 17);
+                    Check(tracer.Render(standardCausticScene, causticCamera, 1, 1, causticSettings,
+                        completeImmediately: true), tracer.Status);
+                    byte[] standardCaustic = ReadNativeRgba(harness.Device, tracer.NativeOutput!.Target);
+                    Check(standardCaustic[0] > 8 && standardCaustic[1] < 3 && standardCaustic[2] < 3,
+                        $"A red area light refracts through standard glass onto the floor ({string.Join(',', standardCaustic[..3])})");
                     NuxTTriangle receiver = NuxTTriangleAtZ(0f,
                         new NuxTMaterial(Vector3.One, Vector3.Zero));
                     NuxTTriangle emitter = NuxTTriangleAtZ(2f,
@@ -153,7 +174,55 @@ internal static partial class Program
                     }
                 }
                 else if (variant == NuxTShaderVariant.SurfaceGraphs)
+                {
                     Check(pixels[center] < 3 && pixels[center + 1] is > 110 and < 125 && pixels[center + 2] < 3, "Graph image emission is green");
+
+                    Vector3 cubeMin = new(0.1f, -1.2f, -2f), cubeMax = new(1.9f, 1.2f, -0.5f);
+                    NuxTMaterial Glass(float transmission)
+                    {
+                        ShaderNode output = ShaderGraph.CreateNode(1, ShaderNodeKind.Output, 0, 0);
+                        output = ShaderGraph.WithInputValue(output, "Base Color", 1f, 1f, 1f);
+                        output = ShaderGraph.WithInputValue(output, "Roughness", 0.05f);
+                        output = ShaderGraph.WithInputValue(output, "IOR", 1.5f);
+                        output = ShaderGraph.WithInputValue(output, "Transmission", transmission);
+                        var graph = new ShaderGraph { Enabled = true, Nodes = [output] };
+                        return new NuxTMaterial(Vector3.One, Vector3.Zero, ShaderGraph:
+                            NuxTShaderGraph.Create(graph, cubeMin, cubeMax - cubeMin, 0f, 0f, _ => null) ??
+                            throw new InvalidOperationException(graph.ValidationError));
+                    }
+
+                    NuxTTriangle floor = new(new Vector3(-8f, -8f, -2.5f), new Vector3(8f, -8f, -2.5f),
+                        new Vector3(0f, 8f, -2.5f), Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ,
+                        Vector2.Zero, Vector2.UnitX, Vector2.UnitY, new NuxTMaterial(Vector3.One, Vector3.Zero));
+                    Vector3 areaDirection = Vector3.Normalize(new Vector3(-2f, 0f, 2.5f));
+                    Vector3 areaRight = Vector3.Normalize(new Vector3(areaDirection.Z, 0f, -areaDirection.X));
+                    var redAreaLight = new NuxTDirectionalLight(areaDirection, new Vector3(4f, 0f, 0f), true,
+                        Vector3.Zero, areaRight, Vector3.UnitY, 2f, 2f, 5f);
+                    var floorCamera = new NuxTCamera(new Vector3(4f, 0f, 0f),
+                        Vector3.Normalize(new Vector3(-2f, 0f, -2.5f)), Vector3.UnitY, 0.01f);
+                    NuxTScene CausticScene(float transmission) => new(
+                        [floor, ..NuxTCube(cubeMin, cubeMax, Glass(transmission))], Vector3.Zero,
+                        directionalLights: [redAreaLight]);
+
+                    NuxTSettings causticSettings = new(Samples: 512, MaxBounces: 3, ResolutionScale: 1f, Seed: 17);
+                    Check(tracer.Render(CausticScene(1f), floorCamera, 1, 1, causticSettings,
+                        completeImmediately: true), tracer.Status);
+                    byte[] refractedFloor = ReadNativeRgba(harness.Device, tracer.NativeOutput!.Target);
+                    Check(refractedFloor[0] > 8 && refractedFloor[1] < 3 && refractedFloor[2] < 3,
+                        $"A red area light refracts through graph glass onto the floor ({string.Join(',', refractedFloor[..3])})");
+
+                    Check(tracer.Render(CausticScene(0f), floorCamera, 1, 1, causticSettings,
+                        completeImmediately: true), tracer.Status);
+                    byte[] opaqueFloor = ReadNativeRgba(harness.Device, tracer.NativeOutput!.Target);
+                    Check(opaqueFloor[0] < refractedFloor[0] / 2 && opaqueFloor[1] < 3 && opaqueFloor[2] < 3,
+                        "An opaque shader-graph cube blocks refracted area-light energy");
+
+                    Check(tracer.Render(CausticScene(1f), floorCamera, 1, 1,
+                        causticSettings with { Samples = 32, MaxBounces = 0 }, completeImmediately: true), tracer.Status);
+                    byte[] zeroBounceFloor = ReadNativeRgba(harness.Device, tracer.NativeOutput!.Target);
+                    Check(zeroBounceFloor[0] < 3 && zeroBounceFloor[1] < 3 && zeroBounceFloor[2] < 3,
+                        "A zero-bounce render does not pass area light straight through graph glass");
+                }
                 else
                 {
                     Check(pixels[center] > 155 && pixels[center + 1] < 3 && pixels[center + 2] < 3, "Fog emits along the traced volume segment");
