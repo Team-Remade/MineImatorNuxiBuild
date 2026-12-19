@@ -370,6 +370,21 @@ internal static partial class Program
             Check(glFill[center] > glLit[center] + 10 &&
                   Math.Abs(veldridFill[center] - glFill[center]) <= 3,
                 "A custom directional fill brightens the surface in OpenGL and Veldrid equally");
+            FillLightUniforms areaFills = default;
+            areaFills.Add(vec3.UnitZ, new vec3(0.35f, 0f, 0f), false,
+                new vec3(0f, 0f, 1f), vec3.UnitY, 0.5f, -vec3.UnitX, 0.2f, 2f, isArea: true);
+            sceneData.Upload(mat4.Identity, ambient, lightDirection, lightColor,
+                vec3.UnitY, vec3.Zero, vec3.UnitY, vec3.Zero, 0, false, false, false, areaFills);
+            preview.Render([litQuad], "lit-area-light-parity", 0, camera: camera);
+            byte[] glArea = oracle.Read(preview.ColorTexture, 64, 64);
+            renderer.BeginFrame(64, 64, camera.GetViewMatrix(), camera.GetProjectionMatrix(1),
+                new System.Numerics.Vector4(0.12f, 0.12f, 0.14f, 1), fillLights: areaFills);
+            renderer.Draw(litQuad, mat4.Identity);
+            renderer.EndFrame(preview.ColorTexture);
+            byte[] veldridArea = oracle.Read(preview.ColorTexture, 64, 64);
+            Check(glArea[center] > glLit[center] + 10 &&
+                  Math.Abs(veldridArea[center] - glArea[center]) <= 3,
+                "A bounded area light brightens the surface equally in OpenGL and Veldrid");
             sceneData.Upload(mat4.Identity, ambient, lightDirection, lightColor,
                 vec3.UnitY, vec3.Zero, vec3.UnitY, vec3.Zero, 0, false, false, false);
 
@@ -651,6 +666,25 @@ internal static partial class Program
             Require(ComparePixels(oneTile, twoTiles, 4).Outliers > 10, "The second tile shadows its own fill light");
             viewport.SceneObjects.Remove(redFill);
             viewport.SceneObjects.Remove(blueFill);
+            panel.FillLightCastsShadows = true;
+            var areaFill = new LightSceneObject
+            {
+                Type = LightType.Area,
+                LightColor = new vec4(0.1f, 1f, 0.2f, 1f),
+                LightEnergy = 0.8f,
+                LightRange = 8f,
+                LightAreaWidth = 4f,
+                LightAreaHeight = 4f
+            };
+            areaFill.SetLocalPosition(new vec3(0f, 2f, 0f));
+            areaFill.Rotation = new vec3(MathF.PI * 0.5f, 0f, 0f);
+            viewport.SceneObjects.Add(areaFill);
+            var areaLit = Compare("Area fill without shadows");
+            areaFill.FillLightShadowEnabled = true;
+            var areaShadow = Compare("Area fill with orthographic shadows");
+            Require(ComparePixels(areaLit, areaShadow, 5).Outliers > 20,
+                "The area light's bounded shadow map changes visible pixels on the native renderer");
+            viewport.SceneObjects.Remove(areaFill);
             panel.ShadowsEnabled = panel.TransparentShadows = false;
             viewport.SceneObjects.Remove(floorObj);
             panel.AmbientOcclusionEnabled = false;

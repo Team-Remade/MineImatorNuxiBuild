@@ -251,6 +251,44 @@ internal static partial class Program
             [new NuxTDirectionalLight(Vector3.UnitZ, new Vector3(2f), false)]);
         Vector3 directionalLight = directionalScene.TraceRay(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, 0);
         NuxTAssert(directionalLight.X > 0.5f, "Directional fill lights must contribute direct illumination.");
+        var areaLight = new NuxTDirectionalLight(Vector3.UnitZ, new Vector3(2f), false,
+            new Vector3(0f, 0f, 1f), Vector3.UnitX, Vector3.UnitY, 0.5f, 0.5f, 2f);
+        var areaScene = new NuxTScene([receiver], Vector3.Zero, directionalLights: [areaLight]);
+        Vector3 areaCenter = areaScene.TraceRay(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, 0);
+        Vector3 areaSoftEdge = areaScene.TraceRay(new Vector3(0.49f, 0f, 1f), -Vector3.UnitZ, 0);
+        Vector3 areaOutside = areaScene.TraceRay(new Vector3(0.75f, 0f, 1f), -Vector3.UnitZ, 0);
+        Vector3 areaBehindSource = new NuxTScene([NuxTTriangleAtZ(1.5f,
+            new NuxTMaterial(Vector3.One, Vector3.Zero))], Vector3.Zero,
+            directionalLights: [areaLight]).TraceRay(new Vector3(0f, 0f, 2f), -Vector3.UnitZ, 0);
+        NuxTAssert(areaCenter.X > areaSoftEdge.X && areaSoftEdge.X > 0f && areaOutside.LengthSquared() == 0f &&
+                   areaBehindSource.LengthSquared() == 0f,
+            "Area lights must create a soft rectangular one-sided beam that stops at its footprint and range origin.");
+
+        var sideReceiver = new NuxTTriangle(
+            new Vector3(1f, -2f, -2f), new Vector3(1f, 0f, 2f), new Vector3(1f, 2f, -2f),
+            -Vector3.UnitX, -Vector3.UnitX, -Vector3.UnitX,
+            Vector2.Zero, Vector2.Zero, Vector2.Zero, new NuxTMaterial(Vector3.One, Vector3.Zero));
+        var rotatedArea = new NuxTDirectionalLight(-Vector3.UnitX, new Vector3(2f), false,
+            Vector3.Zero, -Vector3.UnitZ, Vector3.UnitY, 0.5f, 0.5f, 2f);
+        var rotatedAreaScene = new NuxTScene([sideReceiver], Vector3.Zero, directionalLights: [rotatedArea]);
+        Vector3 rotatedAreaLight = rotatedAreaScene.TraceRay(new Vector3(-2f, 0f, 0f), Vector3.UnitX, 0);
+        NuxTAssert(rotatedAreaLight.X > 0.5f,
+            "Rotating an area beam must carry its rectangular coverage and parallel direction into world space.");
+
+        NuxTTriangle areaShadowBlocker = new(
+            new Vector3(-0.1f, -0.1f, 0.5f), new Vector3(0.1f, -0.1f, 0.5f), new Vector3(0f, 0.1f, 0.5f),
+            Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ,
+            Vector2.Zero, Vector2.Zero, Vector2.Zero, new NuxTMaterial(Vector3.One, Vector3.Zero));
+        var areaShadowScene = new NuxTScene([receiver, areaShadowBlocker], Vector3.Zero,
+            directionalLights: [areaLight with { CastShadows = false }]);
+        var areaShadowedScene = areaShadowScene.WithLighting(null, [areaLight with { CastShadows = true }],
+            Vector3.Zero, Vector3.Zero);
+        Vector3 areaUnshadowed = areaShadowScene.TraceRay(new Vector3(-1.5f, 0f, 1f),
+            Vector3.Normalize(new Vector3(1.5f, 0f, -1f)), 0);
+        Vector3 areaShadowed = areaShadowedScene.TraceRay(new Vector3(-1.5f, 0f, 1f),
+            Vector3.Normalize(new Vector3(1.5f, 0f, -1f)), 0);
+        NuxTAssert(areaUnshadowed.X > 0.1f && areaShadowed.LengthSquared() == 0f,
+            "Area-light shadows must stop at the emitter plane and only apply when the shadow option is enabled.");
         var ambientScene = new NuxTScene([receiver], Vector3.Zero, ambientLight: new Vector3(0.2f));
         Vector3 ambientLight = ambientScene.TraceRay(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, 0);
         NuxTAssert(Vector3.Distance(ambientLight, new Vector3(0.2f)) < 1e-5f,
@@ -604,6 +642,34 @@ internal static partial class Program
                    ReferenceEquals(geometryIdentity.GetValue(fillScene), geometryIdentity.GetValue(replacement)),
             "Toggling fill shadows refreshes NuxT directional visibility without rebuilding geometry.");
 
+        light.Type = LightType.Area;
+        light.LightAreaWidth = 4f;
+        light.LightAreaHeight = 2f;
+        light.LightRange = 6f;
+        object areaCapture = ScanViewportForNuxTTests(viewport);
+        HashCode areaGeometryStamp = (HashCode)areaCapture.GetType().GetField("Hash", flags)!.GetValue(areaCapture)!;
+        HashCode areaLightingStamp = (HashCode)areaCapture.GetType().GetField("LightingHash", flags)!.GetValue(areaCapture)!;
+        HashCode fillShadowLightingStamp = (HashCode)fillShadowScan.GetType()
+            .GetField("LightingHash", flags)!.GetValue(fillShadowScan)!;
+        NuxTAssert(areaGeometryStamp.ToHashCode() == lightGeometryStamp.ToHashCode() &&
+                   areaLightingStamp.ToHashCode() != fillShadowLightingStamp.ToHashCode(),
+            "Area pose and dimensions change NuxT lighting state without rebuilding geometry.");
+        InvokeNuxTViewportMethod(viewport, "CompleteNuxTScan", viewport, new vec3(3f, 2f, 1f), areaCapture);
+        NuxTScene areaScene = (NuxTScene)cachedSceneField.GetValue(viewport)!;
+        NuxTDirectionalLight capturedArea = areaScene.GpuDirectionalLights[^1];
+        NuxTAssert(areaScene.GpuLights.Length == 0 && capturedArea.IsArea &&
+                   capturedArea.HalfWidth == 2f && capturedArea.HalfHeight == 1f && capturedArea.Range == 6f &&
+                   ReferenceEquals(geometryIdentity.GetValue(fillScene), geometryIdentity.GetValue(areaScene)),
+            "NuxT snapshots the evaluated area beam frame, dimensions, and range as non-point lighting.");
+        light.LightAreaWidth = 0f;
+        object disabledAreaCapture = ScanViewportForNuxTTests(viewport);
+        InvokeNuxTViewportMethod(viewport, "CompleteNuxTScan", viewport, new vec3(3f, 2f, 1f), disabledAreaCapture);
+        NuxTScene disabledAreaScene = (NuxTScene)cachedSceneField.GetValue(viewport)!;
+        NuxTAssert(disabledAreaScene.GpuLights.Length == 0 &&
+                   disabledAreaScene.GpuDirectionalLights.All(capturedLight => !capturedLight.IsArea),
+            "A zero-sized area light is omitted from NuxT lighting rather than falling back to a point source.");
+        replacement = disabledAreaScene;
+
         var previewViewport = new Viewport { IsPreviewViewport = true, MainViewport = viewport };
         object previewOutput = InvokeNuxTViewportMethod(viewport, "GetNuxTViewOutput", previewViewport, false)!;
         NuxTAssert(!ReferenceEquals(mainOutput, previewOutput),
@@ -782,7 +848,7 @@ internal static partial class Program
         }
     }
 
-    private static unsafe void RunNuxTGraphicsTests(bool imagesOnly = false)
+    private static unsafe void RunNuxTGraphicsTests(bool imagesOnly = false, bool areaOnly = false)
     {
         var glContext = SdlGlContext.TryCreate("NuxT compute regression", 64, 64, 4, 3);
         try
@@ -816,6 +882,28 @@ internal static partial class Program
             for (int i = 0; i < actual.Length; i++)
                 NuxTAssert(Math.Abs(actual[i] - expected[i]) <= 1,
                     $"GPU output must match CPU reference pixels (byte {i}: {actual[i]} vs {expected[i]}).");
+
+            var areaMaterial = new NuxTMaterial(Vector3.One, Vector3.Zero);
+            var areaTriangle = new NuxTTriangle(
+                new Vector3(-10f, -10f, 0f), new Vector3(10f, -10f, 0f), new Vector3(0f, 10f, 0f),
+                Vector3.UnitZ, Vector3.UnitZ, Vector3.UnitZ,
+                Vector2.Zero, Vector2.UnitX, Vector2.UnitY, areaMaterial);
+            var areaLight = new NuxTDirectionalLight(Vector3.UnitZ, new Vector3(2f), false,
+                new Vector3(0f, 0f, 0.5f), Vector3.UnitY, -Vector3.UnitX, 0.1f, 0.035f, 2f);
+            var areaScene = new NuxTScene([areaTriangle], Vector3.Zero, directionalLights: [areaLight]);
+            NuxTAssert(renderer.Render(areaScene, camera, width, height, settings),
+                "GPU tracing must dispatch the bounded area-light scene.");
+            byte[] areaActual = ReadGpuOutput(renderer.OutputTexture, width, height);
+            byte[] areaExpected = areaScene.RenderSample(camera, width, height, 0, settings.Seed, settings);
+            for (int i = 0; i < areaActual.Length; i++)
+                NuxTAssert(Math.Abs(areaActual[i] - areaExpected[i]) <= 1,
+                    $"GPU area-light coverage must match CPU pixels (byte {i}: {areaActual[i]} vs {areaExpected[i]}).");
+            int areaCenter = ((height / 2 * width + width / 2) * 4);
+            int areaRight = ((height / 2 * width + width - 1) * 4);
+            NuxTAssert(areaActual[areaCenter] > areaActual[areaRight] + 8,
+                "The GPU area-light frame must rotate the beam footprint and leave pixels outside it unlit.");
+            if (areaOnly)
+                return;
 
             const int tiledWidth = 513;
             const int tiledHeight = 515;

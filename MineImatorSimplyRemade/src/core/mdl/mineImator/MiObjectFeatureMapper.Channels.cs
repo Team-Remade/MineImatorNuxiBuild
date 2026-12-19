@@ -216,6 +216,11 @@ public static partial class MiObjectFeatureMapper
                 Map(["LIGHT_SPOT_RADIUS", "LIGHT_SPOT_SHARPNESS"], "light.spot_blend",
                     key => Read(key, "LIGHT_SPOT_RADIUS", 50) * (1 - Read(key, "LIGHT_SPOT_SHARPNESS", 0.5f)));
             }
+            else if (light.Type == LightType.Area)
+            {
+                Add("LIGHT_AREA_SIZE_X", "light.area_width", 16, 1f / 16f, force: true);
+                Add("LIGHT_AREA_SIZE_Z", "light.area_height", 16, 1f / 16f, force: true);
+            }
         }
         if (obj is CameraSceneObject camera)
         {

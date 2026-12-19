@@ -2599,7 +2599,7 @@ public partial class Timeline : UiPanel
             UiText.Tooltip(Localization.T("text.panel.timeline.key_changed_properties_hint"));
         ImGui.Separator();
 
-        bool canRotate = _ctxAddKeyframeObj is not LightSceneObject { Type: not LightType.Fill };
+        bool canRotate = _ctxAddKeyframeObj is not LightSceneObject { Type: not (LightType.Fill or LightType.Area) };
         bool canScale = !(_ctxAddKeyframeObj is CameraSceneObject) && !(_ctxAddKeyframeObj is LightSceneObject);
 
         if (ImGui.MenuItem(Localization.Label("text.panel.timeline.all_transforms", "All Transforms")))
@@ -2985,7 +2985,7 @@ public partial class Timeline : UiPanel
         {
             "light.energy", "light.range", "light.indirect_energy", "light.specular", "light.size", "light.fade_size",
             "light.color.r", "light.color.g", "light.color.b",
-            "light.spot_angle", "light.spot_blend",
+            "light.spot_angle", "light.spot_blend", "light.area_width", "light.area_height",
         };
         string[] cameraPaths =
         {
@@ -3025,6 +3025,11 @@ public partial class Timeline : UiPanel
         if (obj is LightSceneObject { Type: LightType.Fill })
             paths = paths.Where(path => !path.StartsWith("light.", StringComparison.Ordinal) ||
                 path == "light.energy" || path.StartsWith("light.color.", StringComparison.Ordinal));
+        else if (obj is LightSceneObject { Type: LightType.Area })
+            paths = paths.Where(path => path is not ("light.indirect_energy" or "light.specular" or "light.size" or
+                "light.fade_size" or "light.spot_angle" or "light.spot_blend"));
+        else if (obj is LightSceneObject { Type: not LightType.Area })
+            paths = paths.Where(path => path is not ("light.area_width" or "light.area_height"));
         paths = paths.Concat(MaterialPropertyPaths);
         paths = paths.Concat(GetModifierChannels(obj).Select(channel => channel.Path));
         if (obj is PathPointSceneObject)
@@ -3801,6 +3806,8 @@ public partial class Timeline : UiPanel
                             "fade_size"       => lo.LightFadeSize,
                             "spot_angle"      => lo.LightSpotAngle,
                             "spot_blend"      => lo.LightSpotBlend,
+                            "area_width"      => lo.LightAreaWidth,
+                            "area_height"     => lo.LightAreaHeight,
                             _                 => 0f,
                         };
                     break;
@@ -4455,6 +4462,8 @@ public partial class Timeline : UiPanel
                                 case "fade_size":       lo.LightFadeSize       = value; break;
                                 case "spot_angle":      lo.LightSpotAngle      = value; break;
                                 case "spot_blend":      lo.LightSpotBlend      = value; break;
+                                case "area_width":      lo.LightAreaWidth      = Math.Clamp(value, 0f, 10000f); break;
+                                case "area_height":     lo.LightAreaHeight     = Math.Clamp(value, 0f, 10000f); break;
                             }
                         }
                         break;
@@ -5067,6 +5076,8 @@ public partial class Timeline : UiPanel
                     (label: "Fade Size",       path: "light.fade_size", parent: "", indent: 0),
                     (label: "Spot Angle",      path: "light.spot_angle", parent: "", indent: 0),
                     (label: "Spot Blend",      path: "light.spot_blend", parent: "", indent: 0),
+                    (label: "Area Width",      path: "light.area_width", parent: "", indent: 0),
+                    (label: "Area Height",     path: "light.area_height", parent: "", indent: 0),
                     (label: "Light Color",     path: "light.color", parent: "", indent: 0),
                     (label: "R",               path: "light.color.r", parent: "light.color", indent: 1),
                     (label: "G",               path: "light.color.g", parent: "light.color", indent: 1),

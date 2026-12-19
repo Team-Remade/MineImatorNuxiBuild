@@ -394,7 +394,7 @@ public partial class SpawnMenu : UiPanel
         _categories = new Dictionary<string, List<string>>
         {
             { "Camera",     new List<string> { "Camera" } },
-            { "Light",      new List<string> { "Point Light", "Spot Light", "Fill Light" } },
+            { "Light",      new List<string> { "Point Light", "Spot Light", "Fill Light", "Area Light" } },
             {
                 "Primitives", new List<string>
                 {
@@ -7159,6 +7159,7 @@ public partial class SpawnMenu : UiPanel
         {
             "Spot Light" => LightType.Spot,
             "Fill Light" => LightType.Fill,
+            "Area Light" => LightType.Area,
             _ => LightType.Point,
         };
 

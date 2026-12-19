@@ -19,16 +19,16 @@ public static partial class MiObjectFeatureMapper
     public static SceneObject? Create(MiTimeline timeline, MiTemplate? template, MiObject source, GL? gl)
     {
         string type = timeline.Type?.ToLowerInvariant() ?? template?.Type?.ToLowerInvariant() ?? "";
-        type = type switch { "pointlight" => "point_light", "spotlight" => "spot_light", "particles" => "particle_spawner", _ => type };
+        type = type switch { "pointlight" => "point_light", "spotlight" => "spot_light", "arealight" => "area_light", "particles" => "particle_spawner", _ => type };
         SceneObject? obj = null;
-        if (type is "camera" or "point_light" or "spot_light" or "light")
+        if (type is "camera" or "point_light" or "spot_light" or "area_light" or "light")
         {
             obj = type == "camera"
                 ? new CameraSceneObject { ObjectType = "Camera", SpawnCategory = "Camera", Fov = 45f, Near = 1f / 16f }
                 : new LightSceneObject
                 {
-                    ObjectType = type == "spot_light" ? "Spot Light" : "Point Light",
-                    SpawnCategory = "Light", Type = type == "spot_light" ? LightType.Spot : LightType.Point,
+                    ObjectType = type switch { "spot_light" => "Spot Light", "area_light" => "Area Light", _ => "Point Light" },
+                    SpawnCategory = "Light", Type = type switch { "spot_light" => LightType.Spot, "area_light" => LightType.Area, _ => LightType.Point },
                     LightRange = 250f / 16f, LightSpotAngle = 50f, LightSpotBlend = 25f
                 };
             obj.PivotOffset = vec3.Zero;

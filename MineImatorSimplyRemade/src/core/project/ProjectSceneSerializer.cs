@@ -619,6 +619,8 @@ public static class ProjectSceneSerializer
             entry.LightType = (int)light.Type;
             entry.LightSpotAngle = light.LightSpotAngle;
             entry.LightSpotBlend = light.LightSpotBlend;
+            entry.LightAreaWidth = light.LightAreaWidth;
+            entry.LightAreaHeight = light.LightAreaHeight;
         }
 
         meshCount = 0;
@@ -1392,6 +1394,8 @@ public static class ProjectSceneSerializer
             light.Type = (LightType)entry.LightType;
             light.LightSpotAngle = entry.LightSpotAngle;
             light.LightSpotBlend = entry.LightSpotBlend;
+            light.LightAreaWidth = float.IsFinite(entry.LightAreaWidth) ? Math.Clamp(entry.LightAreaWidth, 0f, 10000f) : 1f;
+            light.LightAreaHeight = float.IsFinite(entry.LightAreaHeight) ? Math.Clamp(entry.LightAreaHeight, 0f, 10000f) : 1f;
         }
 
         if (obj.HasBannerPattern)

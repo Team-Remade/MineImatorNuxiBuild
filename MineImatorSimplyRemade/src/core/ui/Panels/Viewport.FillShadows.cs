@@ -55,7 +55,8 @@ public partial class Viewport
             {
                 vec4 direction = lights.DirectionAndShadowSlot(i);
                 if (direction.w > 0)
-                    hash.Add(direction);
+                    for (int field = 0; field < 5; field++)
+                        hash.Add(lights.LightValue(i, field));
             }
             signature = hash.ToHashCode();
         }
@@ -143,8 +144,28 @@ public partial class Viewport
         {
             vec4 direction = lights.DirectionAndShadowSlot(i);
             if (direction.w > 0)
-                matrices[(int)direction.w - 1] = BuildDirectionalShadowMatrix(bounds, direction.xyz);
+            {
+                vec4 area = lights.LightValue(i, 1);
+                matrices[(int)direction.w - 1] = area.w > 0.5f
+                    ? BuildAreaShadowMatrix(lights, i)
+                    : BuildDirectionalShadowMatrix(bounds, direction.xyz);
+            }
         }
+    }
+
+    private static mat4 BuildAreaShadowMatrix(in FillLightUniforms lights, int index)
+    {
+        vec4 positionWidth = lights.LightValue(index, 2);
+        vec4 rightHeight = lights.LightValue(index, 3);
+        vec4 upRange = lights.LightValue(index, 4);
+        vec3 direction = -lights.DirectionAndShadowSlot(index).xyz;
+        vec3 position = positionWidth.xyz;
+        vec3 eye = position - direction * 0.1f;
+        mat4 view = mat4.LookAt(eye, eye + direction, upRange.xyz);
+        mat4 projection = mat4.Ortho(-Math.Max(positionWidth.w, 0.0001f), Math.Max(positionWidth.w, 0.0001f),
+            -Math.Max(rightHeight.w, 0.0001f), Math.Max(rightHeight.w, 0.0001f), 0.01f,
+            Math.Max(0.02f, upRange.w + 0.2f));
+        return projection * view;
     }
 
     private unsafe bool EnsureCustomFillShadowTargets(GL gl, int size, bool transparent)

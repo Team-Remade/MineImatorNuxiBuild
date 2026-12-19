@@ -64,6 +64,31 @@ internal static partial class Program
                     byte[] expected = scene.RenderSample(camera, w, h, 0, settings.Seed, settings);
                     Check(ComparePixels(expected, first, 1).Outliers == 0 && ComparePixels(expected, pixels, 1).Outliers == 0,
                         "Textured odd-size multi-tile first and accumulated samples match CPU");
+                    NuxTTriangle areaReceiver = NuxTTriangleAtZ(0f,
+                        new NuxTMaterial(Vector3.One, Vector3.Zero));
+                    var areaLight = new NuxTDirectionalLight(Vector3.UnitZ, new Vector3(2f), false,
+                        new Vector3(0f, 0f, 0.5f), Vector3.UnitY, -Vector3.UnitX, 0.1f, 0.035f, 2f);
+                    var areaScene = new NuxTScene([areaReceiver], Vector3.Zero, directionalLights: [areaLight]);
+                    var areaSettings = settings with { Samples = 1 };
+                    Check(tracer.Render(areaScene, camera, w, h, areaSettings, completeImmediately: true), tracer.Status);
+                    byte[] areaPixels = ReadNativeRgba(harness.Device, tracer.NativeOutput.Target);
+                    byte[] areaExpected = areaScene.RenderSample(camera, w, h, 0, areaSettings.Seed, areaSettings);
+                    int firstAreaMismatch = -1, maxAreaDifference = 0;
+                    for (int i = 0; i < areaPixels.Length; i++)
+                    {
+                        int difference = Math.Abs(areaPixels[i] - areaExpected[i]);
+                        if (difference > 1 && firstAreaMismatch < 0)
+                            firstAreaMismatch = i;
+                        maxAreaDifference = Math.Max(maxAreaDifference, difference);
+                    }
+                    Check(firstAreaMismatch < 0,
+                        $"Native Vulkan area-light pixels match CPU bounded-footprint coverage (first byte {firstAreaMismatch}: " +
+                        (firstAreaMismatch >= 0 ? $"{areaPixels[firstAreaMismatch]} vs {areaExpected[firstAreaMismatch]}, " : "") +
+                        $"max difference {maxAreaDifference})");
+                    int areaCenter = (w / 2 + w * (h / 2)) * 4;
+                    int areaEdge = (w - 1 + w * (h / 2)) * 4;
+                    Check(areaPixels[areaCenter] > areaPixels[areaEdge] + 8,
+                        "Native Vulkan area lights leave pixels outside their rotated footprint unlit");
                     NuxTTriangle receiver = NuxTTriangleAtZ(0f,
                         new NuxTMaterial(Vector3.One, Vector3.Zero));
                     NuxTTriangle emitter = NuxTTriangleAtZ(2f,

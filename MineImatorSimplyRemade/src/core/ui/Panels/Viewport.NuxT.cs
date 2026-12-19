@@ -653,20 +653,36 @@ public partial class Viewport
                     foreach (mat4 model in models)
                         job.Hash.Add(model);
 
-                if (obj is LightSceneObject { Type: LightType.Fill } fill)
+                if (obj is LightSceneObject { Type: LightType.Fill or LightType.Area } fill)
                 {
                     vec3 radiance = fill.GetFillRadiance();
-                    if (job.FillLightCount < FillLightUniforms.Capacity && radiance != vec3.Zero)
+                    bool area = fill.Type == LightType.Area;
+                    if (job.FillLightCount < FillLightUniforms.Capacity && radiance != vec3.Zero &&
+                        (!area || fill.HasValidAreaDimensions))
                     {
-                        vec3 direction = -LightSceneObject.GetFillAim(fill.GetWorldMatrix());
+                        var frame = LightSceneObject.GetAreaFrame(source);
+                        vec3 direction = area ? frame.DirectionToLight : -LightSceneObject.GetFillAim(source);
                         bool castsShadows = fill.FillLightShadowEnabled && (owner.PropertiesPanel?.ShadowsEnabled ?? true) &&
                             job.FillShadowCount < FillLightUniforms.ShadowCapacity;
                         if (castsShadows)
                             job.FillShadowCount++;
-                        job.DirectionalLights.Add(new NuxTDirectionalLight(ToNumerics(direction), ToNumerics(radiance), castsShadows));
+                        job.DirectionalLights.Add(area
+                            ? new NuxTDirectionalLight(ToNumerics(direction), ToNumerics(radiance), castsShadows,
+                                ToNumerics(frame.Position), ToNumerics(frame.Right), ToNumerics(frame.Up),
+                                fill.LightAreaWidth * 0.5f, fill.LightAreaHeight * 0.5f, Math.Max(fill.LightRange, 0f))
+                            : new NuxTDirectionalLight(ToNumerics(direction), ToNumerics(radiance), castsShadows));
                         job.LightingHash.Add(direction);
                         job.LightingHash.Add(radiance);
                         job.LightingHash.Add(castsShadows);
+                        if (area)
+                        {
+                            job.LightingHash.Add(frame.Position);
+                            job.LightingHash.Add(frame.Right);
+                            job.LightingHash.Add(frame.Up);
+                            job.LightingHash.Add(fill.LightAreaWidth);
+                            job.LightingHash.Add(fill.LightAreaHeight);
+                            job.LightingHash.Add(fill.LightRange);
+                        }
                         job.FillLightCount++;
                     }
                 }

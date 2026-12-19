@@ -17,6 +17,15 @@ transform, appearance, material and light edits apply to all compatible
 objects in the selection. Object-specific controls such as names, modifiers
 and camera effect stacks still edit the first selected object.
 
+## Lights
+
+Add **Area Light** from the **Light** section of the Spawn menu. Its guide shows
+the rectangular beam along local **+Z**; rotate it to aim, then set **Area Width**,
+**Area Height**, and **Range** in the Properties panel. The beam has soft rectangular
+edges, stays parallel through its range, and supports the fill-light shadow toggle
+in Lantern's OpenGL and Vulkan rendered views and in NuxT. Setting either area
+dimension to zero disables its illumination.
+
 ## Viewport renderers
 
 Open the renderer dropdown in the main viewport toolbar to switch between the
@@ -86,7 +95,7 @@ For raster rendering, open **Properties > Render Settings > Performance** and
 enable **Transparent Shadows** to let object opacity and texture alpha affect
 shadows, with material color tinting the light that passes through (for example,
 colored stained glass). The option is off by default and adds shadow-map memory
-and rendering work; it affects directional and point/spot shadows in both raster backends, while
+and rendering work; it affects directional, area, and point/spot shadows in both raster backends, while
 NuxT continues to trace material transparency independently.
 
 Enable **Denoiser (Intel Open Image Denoise)** to filter the completed linear HDR
@@ -100,7 +109,7 @@ reports the denoiser error in the renderer status.
 NuxT traces evaluated scene meshes with albedo/alpha-mask and animated textures,
 unlit materials, RGB/HSV material color adjustments, approximate diffuse/metal
 scattering, emission, reflective and transmissive material bounces, environment
-and global ambient/directional lighting, and point/spot lights with ray-traced
+and global ambient/directional lighting, and point/spot and bounded area lights with ray-traced
 shadows. Scene preparation is time-sliced and
 uses a median-partitioned BVH; GPU scene textures are transferred in bounded
 batches to reduce large-scene upload overhead. GPU scene data is subject to the

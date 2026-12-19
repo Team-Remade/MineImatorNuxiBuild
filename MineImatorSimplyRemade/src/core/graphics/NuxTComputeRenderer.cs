@@ -681,8 +681,8 @@ public sealed class NuxTComputeRenderer : IDisposable
         UploadFloatTexture(PointLightTexture, checked(pointLights.Length * 4), (index, row, offset) =>
             SetVector(row, offset, GetPointLightValue(pointLights[index / 4], index % 4)));
         CheckUploadError("point lights");
-        UploadFloatTexture(DirectionalLightTexture, checked(directionalLights.Length * 3), (index, row, offset) =>
-            SetVector(row, offset, GetDirectionalLightValue(directionalLights[index / 3], index % 3)));
+        UploadFloatTexture(DirectionalLightTexture, checked(directionalLights.Length * 6), (index, row, offset) =>
+            SetVector(row, offset, GetDirectionalLightValue(directionalLights[index / 6], index % 6)));
         CheckUploadError("directional lights");
         _pointLightCount = pointLights.Length;
         _directionalLightCount = directionalLights.Length;
@@ -822,7 +822,10 @@ public sealed class NuxTComputeRenderer : IDisposable
     {
         0 => new Vector4(light.DirectionToLight, 0f),
         1 => new Vector4(light.Radiance, 0f),
-        _ => new Vector4(light.CastShadows ? 1f : 0f, 0f, 0f, 0f)
+        2 => new Vector4(light.CastShadows ? 1f : 0f, light.IsArea ? 1f : 0f, light.Range, 0f),
+        3 => new Vector4(light.Position, light.HalfWidth),
+        4 => new Vector4(light.Right, light.HalfHeight),
+        _ => new Vector4(light.Up, 0f)
     };
 
     private static Vector4 GetInstanceTransformValue(Matrix4x4 matrix, int field) => field switch
