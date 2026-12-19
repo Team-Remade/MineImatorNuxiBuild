@@ -48,8 +48,6 @@ public static class VeldridContext
             {
                 GraphicsBackend.Vulkan => presentation is { } vk ? Veldrid.GraphicsDevice.CreateVulkan(options, vk) :
                     Veldrid.GraphicsDevice.CreateVulkan(options),
-                GraphicsBackend.Direct3D11 => presentation is { } dx ? Veldrid.GraphicsDevice.CreateD3D11(options, dx) :
-                    Veldrid.GraphicsDevice.CreateD3D11(options),
                 _ => throw new NotSupportedException($"Unsupported scene backend: {backend}")
             };
             _hasMainSwapchain = presentation.HasValue;
@@ -90,30 +88,14 @@ public static class VeldridContext
 
         try
         {
-            GraphicsDevice = preferredBackend switch
-            {
-                GraphicsBackend.Direct3D11 when GraphicsDevice.IsBackendSupported(GraphicsBackend.Direct3D11) =>
-                    GraphicsDevice.CreateD3D11(options, swapchainDesc),
-                GraphicsBackend.Metal when GraphicsDevice.IsBackendSupported(GraphicsBackend.Metal) =>
-                    GraphicsDevice.CreateMetal(options, swapchainDesc),
-                GraphicsBackend.Vulkan when GraphicsDevice.IsBackendSupported(GraphicsBackend.Vulkan) =>
-                    GraphicsDevice.CreateVulkan(options, swapchainDesc),
-                _ => GraphicsDevice.IsBackendSupported(GraphicsBackend.Direct3D11)
-                    ? GraphicsDevice.CreateD3D11(options, swapchainDesc)
-                    : (GraphicsDevice.IsBackendSupported(GraphicsBackend.Vulkan)
-                        ? GraphicsDevice.CreateVulkan(options, swapchainDesc)
-                        : GraphicsDevice.CreateD3D11(options, swapchainDesc))
-            };
+            if (preferredBackend != GraphicsBackend.Vulkan || !GraphicsDevice.IsBackendSupported(GraphicsBackend.Vulkan))
+                throw new NotSupportedException($"Vulkan is unavailable (requested {preferredBackend}).");
+            GraphicsDevice = GraphicsDevice.CreateVulkan(options, swapchainDesc);
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[Veldrid] Failed to initialize backend {preferredBackend}: {ex.Message}. Falling back to available backend...");
-            if (GraphicsDevice.IsBackendSupported(GraphicsBackend.Direct3D11))
-                GraphicsDevice = GraphicsDevice.CreateD3D11(options, swapchainDesc);
-            else if (GraphicsDevice.IsBackendSupported(GraphicsBackend.Vulkan))
-                GraphicsDevice = GraphicsDevice.CreateVulkan(options, swapchainDesc);
-            else
-                throw;
+            Console.WriteLine($"[Veldrid] Failed to initialize Vulkan: {ex.Message}");
+            throw;
         }
 
         MainCommandList = GraphicsDevice.ResourceFactory.CreateCommandList();

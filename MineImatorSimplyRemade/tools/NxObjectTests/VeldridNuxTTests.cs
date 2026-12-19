@@ -15,8 +15,9 @@ internal static partial class Program
             new[] { constantOnly ? NuxTShaderVariant.Volumes : Enum.Parse<NuxTShaderVariant>(args[index + 1], ignoreCase: true) };
         int ran = 0;
         int api = Array.IndexOf(args, "--backend");
-        foreach (var backend in api < 0 ? new[] { GraphicsBackend.Direct3D11, GraphicsBackend.Vulkan } :
-            new[] { Enum.Parse<GraphicsBackend>(args[api + 1], ignoreCase: true) })
+        if (api >= 0 && !args[api + 1].Equals("Vulkan", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("--backend supports only Vulkan.");
+        foreach (var backend in new[] { GraphicsBackend.Vulkan })
         {
             if (!GraphicsDevice.IsBackendSupported(backend)) continue;
             using var harness = new VeldridPostHarness(backend);
@@ -48,7 +49,6 @@ internal static partial class Program
                 Equal(variant, scene.ComputeVariant, "The fixture selects the requested native pipeline");
                 var timer = Stopwatch.StartNew();
                 Check(tracer.Render(scene, camera, w, h, settings), tracer.Status);
-                // D3D11 may defer driver compilation until the first GPU readback.
                 byte[] first = ReadNativeRgba(harness.Device, tracer.NativeOutput!.Target);
                 double firstMs = timer.Elapsed.TotalMilliseconds;
                 timer.Restart();
@@ -144,7 +144,7 @@ internal static partial class Program
                 NuxTShaderGraphGraphics(null, native: programs);
             ran++;
         }
-        Check(ran != 0, "A D3D11 or Vulkan compute device is required");
+        Check(ran != 0, "A Vulkan compute device is required");
     }
 
     private static byte[] ReadNativeRgba(GraphicsDevice device, Texture texture)

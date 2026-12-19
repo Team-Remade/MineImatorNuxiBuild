@@ -14,24 +14,20 @@ internal static class VeldridRasterBinaries
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
             vertex.ReplaceLineEndings("\n") + "\0" + fragment.ReplaceLineEndings("\n"))));
 
-    internal static (byte[] Vertex, byte[] Fragment) Load(GraphicsBackend backend, string vertex, string fragment)
+    internal static (byte[] Vertex, byte[] Fragment) Load(string vertex, string fragment)
     {
-        string format = backend switch
-        {
-            GraphicsBackend.Direct3D11 => "dxbc",
-            GraphicsBackend.Vulkan => "spv",
-            _ => throw new NotSupportedException($"Raster binaries are unavailable for {backend}.")
-        };
         string key = Fingerprint(vertex, fragment);
         using Stream resource = typeof(VeldridRasterBinaries).Assembly.GetManifestResourceStream(ResourceName)
             ?? throw new InvalidOperationException("Missing embedded raster shader archive.");
         using var archive = new ZipArchive(resource, ZipArchiveMode.Read);
-        return (Read(archive, $"{key}.vert.{format}"), Read(archive, $"{key}.frag.{format}"));
+        return (Read(archive, $"{key}.vert.spv"), Read(archive, $"{key}.frag.spv"));
     }
 
     internal static Shader[] CreateShaders(GraphicsDevice device, string vertex, string fragment)
     {
-        var binaries = Load(device.BackendType, vertex, fragment);
+        if (device.BackendType != GraphicsBackend.Vulkan)
+            throw new NotSupportedException($"Packaged raster shaders are unavailable for {device.BackendType}.");
+        var binaries = Load(vertex, fragment);
         return VeldridFullscreenPass.CreateShaders(device, binaries.Vertex, binaries.Fragment);
     }
 
@@ -75,8 +71,12 @@ internal static class VeldridRasterBinaries
         yield return ("ImGui", imgui.Vertex, imgui.Fragment);
         var scene = VeldridSceneRenderer.RasterSources();
         yield return ("Scene", scene.Vertex, scene.Fragment);
-        foreach (var (vertexName, fragmentName, remapClipZ) in Programs())
+        foreach (BuiltInRasterShader shader in BuiltInShaderCatalog.RasterShaders)
         {
+            string vertexName = shader.VertexShader;
+            string fragmentName = shader.FragmentShader;
+            bool remapClipZ = vertexName is "billboard.vert" or "gizmo.vert" or "lightring.vert" or "pick.vert" or
+                "simple.vert" or "shadow_depth.vert" or "point_shadow_depth.vert";
             foreach (bool flipClipY in new[] { false, true })
             {
                 string vertexSource = ShaderSourceLoader.Load(vertexName);
@@ -93,29 +93,22 @@ internal static class VeldridRasterBinaries
                 }
             }
         }
+        foreach (var (vertexName, fragmentName) in NativeOnlyPrograms())
+        {
+            foreach (bool flipClipY in new[] { false, true })
+            {
+                string vertexSource = ShaderSourceLoader.Load(vertexName);
+                string fragmentSource = ShaderSourceLoader.Load(fragmentName);
+                var program = VeldridGlslAdapter.Adapt(vertexSource, fragmentSource, flipClipY, remapClipZ: false);
+                yield return ($"{vertexName}/{fragmentName} (flip Y: {flipClipY})", program.VertexSource, program.FragmentSource);
+            }
+        }
     }
 
-    private static IEnumerable<(string Vertex, string Fragment, bool RemapClipZ)> Programs()
+    private static IEnumerable<(string Vertex, string Fragment)> NativeOnlyPrograms()
     {
-        foreach (string fragment in new[]
-        {
-            "alpha_resolve.frag", "ambient_occlusion.frag", "bloom.frag", "chromatic_aberration.frag",
-            "cinematic_bars.frag", "color_correction.frag", "color_management.frag", "depth_of_field.frag",
-            "distort.frag", "edge.frag", "film_grain.frag", "fxaa.frag", "glow.frag", "heat_distort.frag",
-            "motion_blur.frag", "vhs.frag",
-            "indirect_denoise.frag", "indirect_lighting.frag", "lens_dirt.frag", "nuxt_composite.frag",
-            "outline.frag", "pixelate.frag", "vignette.frag", "watermark.frag", "focus_depth.frag", "optics_snapshot.frag"
-        })
-            yield return ("edge.vert", fragment, false);
-        yield return ("sky.vert", "sky.frag", false);
-        yield return ("background.vert", "background.frag", false);
-        yield return ("billboard.vert", "billboard.frag", true);
-        yield return ("gizmo.vert", "gizmo.frag", true);
-        yield return ("pick.vert", "silhouette.frag", true);
-        yield return ("pick.vert", "pick.frag", true);
-        yield return ("simple.vert", "simple.frag", true);
-        yield return ("shadow_depth.vert", "shadow_depth.frag", true);
-        yield return ("point_shadow_depth.vert", "point_shadow_depth.frag", true);
+        yield return ("edge.vert", "focus_depth.frag");
+        yield return ("edge.vert", "optics_snapshot.frag");
     }
 
     private static void BakeProgram(ZipArchive archive, string vertex, string fragment)
@@ -124,11 +117,8 @@ internal static class VeldridRasterBinaries
         var options = new GlslCompileOptions(false);
         byte[] vs = SpirvCompilation.CompileGlslToSpirv(vertex, "raster.vert", ShaderStages.Vertex, options).SpirvBytes;
         byte[] fs = SpirvCompilation.CompileGlslToSpirv(fragment, "raster.frag", ShaderStages.Fragment, options).SpirvBytes;
-        var hlsl = SpirvCompilation.CompileVertexFragment(vs, fs, CrossCompileTarget.HLSL, new CrossCompileOptions());
         Write(archive, $"{key}.vert.spv", vs);
         Write(archive, $"{key}.frag.spv", fs);
-        Write(archive, $"{key}.vert.dxbc", CompileHlsl(hlsl.VertexShader, "vs_5_0"));
-        Write(archive, $"{key}.frag.dxbc", CompileHlsl(hlsl.FragmentShader, "ps_5_0"));
     }
 
     private static void Write(ZipArchive archive, string name, byte[] bytecode)
@@ -139,16 +129,4 @@ internal static class VeldridRasterBinaries
         stream.Write(bytecode);
     }
 
-    private static byte[] CompileHlsl(string source, string profile)
-    {
-        Vortice.D3DCompiler.Compiler.Compile(Encoding.UTF8.GetBytes(source), null, null, "main", null, profile,
-            Vortice.D3DCompiler.ShaderFlags.SkipOptimization, out Vortice.Direct3D.Blob? result, out Vortice.Direct3D.Blob? error);
-        using (error)
-        using (result)
-        {
-            if (result == null)
-                throw new InvalidOperationException(error == null ? $"Failed to compile {profile}." : Encoding.ASCII.GetString(error.AsBytes()));
-            return result.AsBytes();
-        }
-    }
 }

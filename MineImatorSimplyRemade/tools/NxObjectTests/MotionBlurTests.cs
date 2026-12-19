@@ -319,7 +319,7 @@ internal static partial class Program
                         "Transparent output remains premultiplied-alpha correct");
 
             int backendsRun = 0;
-            foreach (var backend in new[] { GraphicsBackend.Direct3D11, GraphicsBackend.Vulkan })
+            foreach (var backend in new[] { GraphicsBackend.Vulkan })
             {
                 if (!GraphicsDevice.IsBackendSupported(backend))
                 {

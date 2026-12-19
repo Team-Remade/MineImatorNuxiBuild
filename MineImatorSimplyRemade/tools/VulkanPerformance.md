@@ -62,11 +62,11 @@ of native offscreen rendering; it is not enabled for the measurements above.
 ## Validation and rejected experiments
 
 - Release build: zero warnings/errors.
-- `--veldrid-post-graphics`: Direct3D11 and Vulkan passed the full OpenGL parity
-  suite, including new immutable-uniform, texture-binding, dynamic-buffer reuse,
+- `--veldrid-post-graphics`: Vulkan passed the full OpenGL parity suite, including
+  immutable-uniform, texture-binding, dynamic-buffer reuse,
   animated skinning, backward-seek and resource-retirement checks.
 - `--veldrid-camera-graphics`, `--veldrid-export-graphics`, and
-  `--veldrid-presentation-graphics`: passed on Direct3D11 and Vulkan. Their deliberate
+  `--veldrid-presentation-graphics`: passed on Vulkan. Their deliberate
   bad-image-ID errors are expected recovery assertions.
 - A compact vertex-layout experiment was removed because Veldrid rejects overlapping
   attributes. An aligned uniform-page/dynamic-offset experiment passed graphics

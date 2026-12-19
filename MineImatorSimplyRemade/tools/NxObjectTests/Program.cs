@@ -121,9 +121,8 @@ internal static partial class Program
                 string? capturePath = perfProject + 6 < args.Length ? args[perfProject + 6] : null;
                 Veldrid.GraphicsBackend? nativeBackend = perfProject + 7 >= args.Length ? null : args[perfProject + 7].ToLowerInvariant() switch
                 {
-                    "d3d11" => Veldrid.GraphicsBackend.Direct3D11,
                     "vulkan" => Veldrid.GraphicsBackend.Vulkan,
-                    _ => throw new ArgumentException("--perf-project backend must be 'd3d11' or 'vulkan'.")
+                    _ => throw new ArgumentException("--perf-project backend must be 'vulkan'.")
                 };
                 PerfProject(args[perfProject + 1], Arg(2, 60), (uint)Arg(3, 1280), (uint)Arg(4, 720), Arg(5, 0),
                     capturePath, nativeBackend);
@@ -1009,7 +1008,7 @@ internal static partial class Program
         if (args.Contains("--instancing-graphics", StringComparer.Ordinal))
             tests = [("Instanced scene draws match per-mesh pixels and every shading setting prevents merging", InstancingGraphics)];
         if (args.Contains("--material-colors-graphics", StringComparer.Ordinal))
-            tests = [("Material color operations GPU pixels, stacking, alpha, previews, export and D3D11", MaterialColorGraphics)];
+            tests = [("Material color operations GPU pixels, stacking, alpha, previews, export and Vulkan", MaterialColorGraphics)];
         if (args.Contains("--shader-graph", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Shader graph", StringComparison.Ordinal)).ToArray();
         int shaderGraphics = Array.IndexOf(args, "--shader-graph-graphics");

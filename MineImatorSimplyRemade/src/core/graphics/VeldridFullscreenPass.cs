@@ -120,8 +120,8 @@ public sealed class VeldridFullscreenPass : IDisposable
     }
 
     /// <summary>
-    /// Wraps an adapted program. With bytecode (SPIR-V for Vulkan, DXBC for Direct3D 11) the stages are created from it;
-    /// otherwise the embedded binaries are loaded using the adapted source fingerprint.
+    /// Wraps an adapted program. With SPIR-V bytecode the stages are created from it; otherwise the embedded binaries
+    /// are loaded using the adapted source fingerprint.
     /// </summary>
     internal VeldridFullscreenPass(GraphicsDevice device, string name, VeldridGlslAdapter.Program program,
         byte[]? vertexBytecode, byte[]? fragmentBytecode, VertexLayoutDescription? vertexLayout, bool remapClipZ)
@@ -132,7 +132,7 @@ public sealed class VeldridFullscreenPass : IDisposable
         Name = name;
         _program = program;
         if (vertexBytecode == null || fragmentBytecode == null)
-            (vertexBytecode, fragmentBytecode) = VeldridRasterBinaries.Load(device.BackendType, program.VertexSource, program.FragmentSource);
+            (vertexBytecode, fragmentBytecode) = VeldridRasterBinaries.Load(program.VertexSource, program.FragmentSource);
         _shaders = CreateShaders(device, vertexBytecode, fragmentBytecode);
         try
         {

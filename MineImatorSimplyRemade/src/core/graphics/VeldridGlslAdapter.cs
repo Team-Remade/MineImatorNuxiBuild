@@ -8,8 +8,8 @@ namespace MineImatorSimplyRemade.core.graphics;
 /// <summary>
 /// Rewrites the project's OpenGL 3.3 style GLSL (loose uniforms, combined samplers, implicit
 /// locations, <c>gl_VertexID</c>) into the Vulkan-flavoured GLSL 450 that Veldrid.SPIRV can compile
-/// for Vulkan and Direct3D 11. Shader bodies are never edited, so one source file can keep serving
-/// both renderers until the OpenGL one is removed.
+/// for Vulkan. Shader bodies are never edited, so one source file can keep serving both renderers
+/// until the OpenGL one is removed.
 /// <list type="bullet">
 /// <item>Loose uniforms become members of one std140 block (<see cref="UniformBlockName"/>, set 0
 /// binding 0). Members of an instance-less block are globals, so the shader body is unchanged.</item>

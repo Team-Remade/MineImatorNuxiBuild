@@ -27,6 +27,7 @@ public static class BuiltInShaderCatalog
         new("edge.vert", "ambient_occlusion.frag"),
         new("background.vert", "background.frag"),
         new("billboard.vert", "billboard.frag"),
+        new("lightring.vert", "lightring.frag"),
         new("edge.vert", "bloom.frag"),
         new("edge.vert", "chromatic_aberration.frag"),
         new("edge.vert", "cinematic_bars.frag"),

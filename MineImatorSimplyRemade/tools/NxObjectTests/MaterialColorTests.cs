@@ -339,7 +339,7 @@ internal static partial class Program
                 cube.Unlit = true;
                 cube.PbrEnabled = false;
                 cube.Albedo = new vec3(0.8f, 0.4f, 0.2f);
-                using var device = Veldrid.GraphicsDevice.CreateD3D11(new Veldrid.GraphicsDeviceOptions(
+                using var device = Veldrid.GraphicsDevice.CreateVulkan(new Veldrid.GraphicsDeviceOptions(
                     debug: false, swapchainDepthFormat: null, syncToVerticalBlank: false,
                     resourceBindingModel: Veldrid.ResourceBindingModel.Improved,
                     preferDepthRangeZeroToOne: true, preferStandardClipSpaceYDirection: true));
@@ -351,7 +351,7 @@ internal static partial class Program
                     renderer.BeginFrame(size, size, mat4.Identity, mat4.Identity, System.Numerics.Vector4.Zero);
                     renderer.Draw(cube, mat4.Identity, forceUnshaded: true);
                     renderer.EndFrame(Field("_colorTex"));
-                    AssertColor(Read(Field("_colorTex")), expected, "D3D11 material operations");
+                    AssertColor(Read(Field("_colorTex")), expected, "Vulkan material operations");
                 }
                 Equal(GLEnum.NoError, gl.GetError(), "Material operations have no GL errors");
             }

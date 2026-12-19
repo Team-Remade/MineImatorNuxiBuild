@@ -33,7 +33,6 @@ public sealed partial class VeldridSceneRenderer
             Size = size;
             Transparent = transparent;
             Faces = new Framebuffer[cube ? 6 : 1];
-            // A D3D11 depth view cannot target one face of a single Veldrid cubemap.
             // Store radial distances in a color cube, reusing one depth buffer across its faces.
             bool colorOutput = cube || transparent;
             _depth = factory.CreateTexture(TextureDescription.Texture2D(size * tiles, size, 1, 1, PixelFormat.R32_Float,

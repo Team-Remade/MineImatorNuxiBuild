@@ -41,21 +41,18 @@ public class VeldridShader : IDisposable
         var vertDesc = new ShaderDescription(ShaderStages.Vertex, vertBytes, "main");
         var fragDesc = new ShaderDescription(ShaderStages.Fragment, fragBytes, "main");
 
-        if (gd.BackendType == GraphicsBackend.Vulkan ||
-            gd.BackendType == GraphicsBackend.Direct3D11 ||
-            gd.BackendType == GraphicsBackend.Metal)
+        if (gd.BackendType == GraphicsBackend.Vulkan)
         {
             var crossCompileOptions = new CrossCompileOptions();
             return gd.ResourceFactory.CreateFromSpirv(vertDesc, fragDesc, crossCompileOptions);
         }
-        else
-        {
-            return
-            [
-                gd.ResourceFactory.CreateShader(vertDesc),
-                gd.ResourceFactory.CreateShader(fragDesc)
-            ];
-        }
+        if (gd.BackendType != GraphicsBackend.OpenGL)
+            throw new NotSupportedException($"Shader compilation is unavailable for {gd.BackendType}.");
+        return
+        [
+            gd.ResourceFactory.CreateShader(vertDesc),
+            gd.ResourceFactory.CreateShader(fragDesc)
+        ];
     }
 
     public static VeldridShader GetOrCreate(
@@ -80,9 +77,7 @@ public class VeldridShader : IDisposable
         var fragDesc = new ShaderDescription(ShaderStages.Fragment, fragBytes, "main");
 
         Shader[] shaders;
-        if (gd.BackendType == GraphicsBackend.Vulkan ||
-            gd.BackendType == GraphicsBackend.Direct3D11 ||
-            gd.BackendType == GraphicsBackend.Metal)
+        if (gd.BackendType == GraphicsBackend.Vulkan)
         {
             // Use SPIRV cross-compilation for modern APIs
             var crossCompileOptions = new CrossCompileOptions();
@@ -90,6 +85,8 @@ public class VeldridShader : IDisposable
         }
         else
         {
+            if (gd.BackendType != GraphicsBackend.OpenGL)
+                throw new NotSupportedException($"Shader compilation is unavailable for {gd.BackendType}.");
             shaders = new[]
             {
                 gd.ResourceFactory.CreateShader(vertDesc),

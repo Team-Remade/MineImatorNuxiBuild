@@ -21,22 +21,20 @@ and camera effect stacks still edit the first selected object.
 
 Open the renderer dropdown in the main viewport toolbar to switch between the
 **Lantern**, the default raster renderer, and **NuxT**, an experimental progressive path tracer.
-NuxT uses the selected Vulkan or Direct3D 11 compute device and is unavailable
-on OpenGL. If native GPU tracing fails, the status
-reports the fallback to CPU tracing. The same **Renderer** choice is
+NuxT uses the Vulkan compute device and is unavailable on OpenGL. If native GPU
+tracing fails, the status reports the fallback to CPU tracing. The same **Renderer** choice is
 at the top of **Properties > Render Settings**. It is saved with your app
 preferences rather than the project, so the renderer you pick is used for every
 project and every later session. Start directly in NuxT for one session with
 `dotnet run --project .\MineImatorSimplyRemade\MineImatorSimplyRemade.csproj -- --renderer=nuxt`
 (or force OpenGL with `--renderer=opengl`); without the flag the saved choice is used.
-Startup automatically tries Direct3D 11 followed by Vulkan on Windows, and Vulkan
-on other platforms, including macOS. Metal is not yet supported. OpenGL is the
-compatibility fallback when no native backend initializes. A saved NuxT choice
-does not enable path tracing on that fallback.
+Startup tries Vulkan, then uses OpenGL as the compatibility fallback when the
+native backend cannot initialize. A saved NuxT choice does not enable path
+tracing on that fallback.
 
-To override Lantern's automatic backend, launch with `--renderer=vulkan`
-or, on Windows, `--renderer=d3d11`. The backend label above the viewport shows which
-renderer drew the scene. The **Rendered** view supports shadow maps (including tinted
+To override Lantern's automatic backend, launch with `--renderer=vulkan`.
+The backend label above the viewport shows which renderer drew the scene. The
+**Rendered** view supports shadow maps (including tinted
 shadows), ambient occlusion, indirect lighting, and camera effects including Outline.
 In raster mode, custom shader graphs and screen-space reflection/refraction still switch the scene to
 OpenGL. With either Veldrid option, the main editor and detached ImGui panels present
@@ -64,8 +62,8 @@ feeds, and image/video exports.
 Image and video exports use the selected backend too. They render the output
 camera at the requested size, without editor overlays, and preserve transparency
 for formats that support it. Choose **NuxT** and **Rendered → Combined** to path
-trace on that device. Vulkan loads precompiled SPIR-V; Direct3D 11 loads Shader
-Model 5 bytecode. Vulkan prepares only the shader nodes needed by the scene.
+trace on that device. Vulkan loads precompiled SPIR-V and prepares only the
+shader nodes needed by the scene.
 Drivers can still take time to prepare a new graph or fog pipeline on its first
 use. OpenGL is still needed for unsupported raster materials and
 the startup splash; the editor uses SDL2 for windowing and input.

@@ -24,8 +24,7 @@ internal sealed class VeldridNuxTPrograms : IDisposable
     internal VeldridNuxTPrograms(GraphicsDevice device)
     {
         Device = device;
-        if (!device.Features.ComputeShader ||
-            device.BackendType is not (GraphicsBackend.Vulkan or GraphicsBackend.Direct3D11))
+        if (!device.Features.ComputeShader || device.BackendType != GraphicsBackend.Vulkan)
             throw new NotSupportedException($"NuxT compute is unavailable on {device.BackendType}.");
         var factory = device.ResourceFactory;
         Layouts = new ResourceLayout[3];
@@ -50,10 +49,8 @@ internal sealed class VeldridNuxTPrograms : IDisposable
             new(name, kind, ShaderStages.Compute);
     }
 
-    private static byte[] LoadBinary(string variant, GraphicsBackend backend)
+    private static byte[] LoadBinary(string variant)
     {
-        bool vk = backend == GraphicsBackend.Vulkan;
-        if (!vk && backend != GraphicsBackend.Direct3D11) throw new NotSupportedException(backend.ToString());
         string prefix = $"MineImatorSimplyRemade.assets.shaders.compiled.NuxT.{variant}.";
 
         Stream Open(string suffix) => typeof(VeldridNuxTPrograms).Assembly.GetManifestResourceStream(prefix + suffix)
@@ -61,13 +58,15 @@ internal sealed class VeldridNuxTPrograms : IDisposable
                                           $"Missing {prefix}{suffix}. Run BuildNuxTShaders.py.");
 
         using var manifest = new StreamReader(Open("sha256"));
-        string? source = manifest.ReadLine(), spirv = manifest.ReadLine(), dxbc = manifest.ReadLine();
-        using var stream = Open(vk ? "spv" : "dxbc");
+        string? source = manifest.ReadLine(), spirv = manifest.ReadLine();
+        if (manifest.ReadLine() != null)
+            throw new InvalidDataException($"Unexpected entries in NuxT {variant} shader manifest.");
+        using var stream = Open("spv");
         byte[] bytes = new byte[checked((int)stream.Length)];
         stream.ReadExactly(bytes);
-        if (source != SourceHash.Value || (vk ? spirv : dxbc) != Convert.ToHexStringLower(SHA256.HashData(bytes)))
+        if (source != SourceHash.Value || spirv != Convert.ToHexStringLower(SHA256.HashData(bytes)))
             throw new InvalidDataException(
-                $"Stale or corrupt NuxT {variant} {backend} shader; run BuildNuxTShaders.py.");
+                $"Stale or corrupt NuxT {variant} Vulkan shader; run BuildNuxTShaders.py.");
         return bytes;
     }
 
@@ -84,9 +83,8 @@ internal sealed class VeldridNuxTPrograms : IDisposable
         var timer = Stopwatch.StartNew();
         if (!_shaders.TryGetValue(variant, out var shader))
         {
-            byte[] binary = LoadBinary(variant, Device.BackendType);
+            byte[] binary = LoadBinary(variant);
             shader = Device.ResourceFactory.CreateShader(new ShaderDescription(ShaderStages.Compute, binary, "main"));
-            // D3D11 retains the shader object, not just its compiled instructions.
             _shaders.Add(variant, shader);
         }
 
@@ -195,10 +193,6 @@ internal sealed unsafe class VeldridNuxTCompute : IDisposable
                      (PixelFormat.R32_SInt, TextureUsage.Sampled)
                  })
         {
-            // Veldrid's D3D11 Sampled probe requires filterable sampling. Integer SRVs
-            // only need ShaderLoad here (texelFetch); CreateTexture/View checks the real capability.
-            if (_device.BackendType == GraphicsBackend.Direct3D11 &&
-                format is PixelFormat.R32_G32_B32_A32_SInt or PixelFormat.R32_SInt) continue;
             if (!_device.GetPixelFormatSupport(format, TextureType.Texture2D, usage, out var props))
                 throw new NotSupportedException($"{Backend} does not support NuxT {format} ({usage}).");
             limit = Math.Min(limit, checked((int)Math.Min(props.MaxWidth, props.MaxHeight)));

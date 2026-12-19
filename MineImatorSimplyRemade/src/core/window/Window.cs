@@ -268,7 +268,6 @@ public class Window : IDisposable
             bool initialized = VeldridContext.GraphicsDevice?.BackendType switch
             {
                 Veldrid.GraphicsBackend.Vulkan => ImGuiImplSDL2.InitForVulkan(platformWindow),
-                Veldrid.GraphicsBackend.Direct3D11 => ImGuiImplSDL2.InitForD3D(platformWindow),
                 _ => ImGuiImplSDL2.InitForOther(platformWindow)
             };
             if (!initialized)

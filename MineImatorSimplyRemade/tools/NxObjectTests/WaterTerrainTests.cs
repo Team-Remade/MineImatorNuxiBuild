@@ -444,7 +444,7 @@ internal static partial class Program
 
                 if (testVeldrid)
                 {
-                    using var device = Veldrid.GraphicsDevice.CreateD3D11(new Veldrid.GraphicsDeviceOptions(
+                    using var device = Veldrid.GraphicsDevice.CreateVulkan(new Veldrid.GraphicsDeviceOptions(
                         debug: false, swapchainDepthFormat: null, syncToVerticalBlank: false,
                         resourceBindingModel: Veldrid.ResourceBindingModel.Improved,
                         preferDepthRangeZeroToOne: true, preferStandardClipSpaceYDirection: true));

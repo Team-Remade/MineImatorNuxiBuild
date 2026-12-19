@@ -28,15 +28,8 @@ public static class main
     private static GL _gl;
     private static GL? _startupGl;
 
-    internal static Veldrid.GraphicsBackend[] GetStartupBackends(string? renderer, bool windows) => renderer switch
-    {
-        "opengl" => [],
-        "d3d11" => [Veldrid.GraphicsBackend.Direct3D11],
-        "vulkan" => [Veldrid.GraphicsBackend.Vulkan],
-        // Metal needs material and compute shader support before it can be a macOS default.
-        _ => windows ? [Veldrid.GraphicsBackend.Vulkan, ]
-            : [Veldrid.GraphicsBackend.Vulkan]
-    };
+    internal static Veldrid.GraphicsBackend[] GetStartupBackends(string? renderer, bool windows) =>
+        renderer == "opengl" ? [] : [Veldrid.GraphicsBackend.Vulkan];
 
     private static unsafe int Main(string[] args)
     {
@@ -78,9 +71,9 @@ public static class main
         {
             string? rendererArgument = args.FirstOrDefault(arg => arg.StartsWith("--renderer=", StringComparison.OrdinalIgnoreCase))?
                 .Split('=', 2)[1].ToLowerInvariant();
-            if (rendererArgument is not (null or "opengl" or "vulkan" or "d3d11" or "nuxt"))
+            if (rendererArgument is not (null or "opengl" or "vulkan" or "nuxt"))
             {
-                Console.Error.WriteLine("Supported renderers: --renderer=opengl, --renderer=vulkan, --renderer=d3d11, --renderer=nuxt");
+                Console.Error.WriteLine("Supported renderers: --renderer=opengl, --renderer=vulkan, --renderer=nuxt");
                 return 1;
             }
 

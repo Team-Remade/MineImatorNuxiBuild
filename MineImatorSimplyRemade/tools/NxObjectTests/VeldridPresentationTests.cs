@@ -42,14 +42,14 @@ internal static partial class Program
             window.GlContext.MakeCurrent();
             using var gl = GL.GetApi(SdlPlatform.GetGlProcAddress);
             window.SetGL(gl);
-            foreach (var backend in new[] { GraphicsBackend.Direct3D11, GraphicsBackend.Vulkan })
+            foreach (var backend in new[] { GraphicsBackend.Vulkan })
             {
                 if (!GraphicsDevice.IsBackendSupported(backend)) continue;
                 SdlPlatform.SetWindowSize(window.WindowHandle.SdlWindowHandle, 240, 140);
                 window.EnableVeldridPresentation(backend);
                 var rendererChoice = new PanelViewport { UseNuxTRenderer = true };
                 Check(PanelViewport.IsNuxTAvailable && rendererChoice.UseNuxTRenderer,
-                    "A live Direct3D/Vulkan scene renderer enables NuxT selection");
+                    "A live Vulkan scene renderer enables NuxT selection");
                 Check(window.WindowHandle != window.GlContextHandle && SdlGlContext.CurrentContext == window.GlContext.Context,
                     "The visible window is separate from the retained GL context");
                 window.SetupImgui(null);
@@ -338,6 +338,6 @@ internal static partial class Program
             }
         }
         finally { SdlPlatform.Shutdown(); }
-        Check(ran > 0, "A Vulkan or D3D11 presentation backend is required");
+        Check(ran > 0, "A Vulkan presentation backend is required");
     }
 }

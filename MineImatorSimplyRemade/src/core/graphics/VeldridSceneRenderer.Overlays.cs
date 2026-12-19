@@ -17,8 +17,8 @@ public sealed partial class VeldridSceneRenderer
     private vec3[]? _boxEdges, _ringEdges;
     private static readonly VertexLayoutDescription PositionLayout = new(
         new VertexElementDescription("Position", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float3));
-    // D3D11 caches input layouts by description. Match the live shader signature,
-    // not every attribute in the scene buffer (the UVs follow the 12-byte normal).
+    // Match the live shader signature, not every attribute in the scene buffer
+    // (the UVs follow the 12-byte normal).
     private static readonly VertexLayoutDescription MeshPositionLayout = new(VeldridVertex.LayoutDescription.Stride,
         new VertexElementDescription("Position", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float3));
     private static readonly VertexLayoutDescription MeshPositionUvLayout = new(VeldridVertex.LayoutDescription.Stride,
@@ -109,7 +109,7 @@ public sealed partial class VeldridSceneRenderer
                 if (!Camera.ClipSegment(ref a, ref b)) continue;
                 vec3 start = a.xyz / a.w, end = b.xyz / b.w;
                 // GL's aliased width-2 lines cover two pixels along the minor screen axis.
-                // Expand explicitly; D3D11 and portable Vulkan line lists are only one pixel wide.
+                // Expand explicitly because portable line lists are only one pixel wide.
                 var delta = end - start;
                 if (delta.x == 0 && delta.y == 0) continue;
                 vec3 offset = MathF.Abs(delta.x) * final.Width >= MathF.Abs(delta.y) * final.Height

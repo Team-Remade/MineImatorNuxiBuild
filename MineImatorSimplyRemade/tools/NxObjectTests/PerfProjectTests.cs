@@ -119,7 +119,7 @@ internal static partial class Program
     /// <summary>
     /// Restores a saved project read-only and renders timeline frames through the preview viewport,
     /// printing wall-time per frame and the FrameProfiler stage breakdown.
-    /// Usage: --perf-project "path\to\project.nxProj" [frames] [width] [height] [startFrame] [capture.png] [d3d11|vulkan]
+    /// Usage: --perf-project "path\to\project.nxProj" [frames] [width] [height] [startFrame] [capture.png] [vulkan]
     /// </summary>
     private static unsafe void PerfProject(string projectPath, int frames, uint width, uint height, int startFrame,
         string? capturePath = null, Veldrid.GraphicsBackend? nativeBackend = null)

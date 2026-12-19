@@ -109,7 +109,7 @@ public partial class Viewport
         enabled && rendered && combined;
 
     public static bool IsNuxTAvailable => VeldridContext.SceneRenderer != null &&
-        VeldridContext.GraphicsDevice?.BackendType is Veldrid.GraphicsBackend.Direct3D11 or Veldrid.GraphicsBackend.Vulkan;
+        VeldridContext.GraphicsDevice?.BackendType == Veldrid.GraphicsBackend.Vulkan;
 
     public string? GetNuxTStatus(Viewport renderView)
     {

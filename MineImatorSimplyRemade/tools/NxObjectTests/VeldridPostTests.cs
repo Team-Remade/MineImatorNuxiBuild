@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Text;
 using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.mdl;
@@ -9,7 +10,7 @@ using CoreShader = MineImatorSimplyRemade.core.mdl.Shader;
 
 internal static partial class Program
 {
-    /// <summary>CPU only: every fixed native raster program has embedded SPIR-V and DXBC.</summary>
+    /// <summary>CPU only: every fixed native raster program has embedded Vulkan SPIR-V.</summary>
     private static void VeldridGlslAdapterCompile(Fixture fixture)
     {
         var mesh = new Mesh(null!);
@@ -32,15 +33,23 @@ internal static partial class Program
         Check(bendKey != VeldridSceneRenderer.GetBendGeometryKey(bentMesh),
             "changing bend parameters invalidates cached geometry");
 
-        foreach (var (name, vertex, fragment) in VeldridRasterBinaries.Sources())
+        var rasterSources = VeldridRasterBinaries.Sources().ToArray();
+        foreach (BuiltInRasterShader shader in BuiltInShaderCatalog.RasterShaders)
+            Check(rasterSources.Any(source => source.Name.StartsWith(
+                    $"{shader.VertexShader}/{shader.FragmentShader} ", StringComparison.Ordinal)),
+                $"{shader.Key}: included in the Vulkan raster catalog");
+        foreach (var (name, vertex, fragment) in rasterSources)
         {
-            var vulkan = VeldridRasterBinaries.Load(GraphicsBackend.Vulkan, vertex, fragment);
-            var d3d = VeldridRasterBinaries.Load(GraphicsBackend.Direct3D11, vertex, fragment);
+            var vulkan = VeldridRasterBinaries.Load(vertex, fragment);
             Check(vulkan.Vertex.AsSpan().StartsWith(new byte[] { 3, 2, 35, 7 }) &&
                   vulkan.Fragment.AsSpan().StartsWith(new byte[] { 3, 2, 35, 7 }), $"{name}: invalid SPIR-V");
-            Check(d3d.Vertex.AsSpan().StartsWith("DXBC"u8) &&
-                  d3d.Fragment.AsSpan().StartsWith("DXBC"u8), $"{name}: invalid DXBC");
         }
+        using (Stream archiveStream = typeof(VeldridRasterBinaries).Assembly.GetManifestResourceStream(
+                   "MineImatorSimplyRemade.assets.shaders.compiled.raster-shaders.zip")!)
+        using (var archive = new ZipArchive(archiveStream, ZipArchiveMode.Read))
+            Check(archive.Entries.Count > rasterSources.Length &&
+                  archive.Entries.All(entry => entry.FullName.EndsWith(".spv", StringComparison.Ordinal)),
+                "Embedded fixed raster binaries contain Vulkan SPIR-V only");
 
         // std140 layout: vec3 followed by a float shares one 16-byte slot, arrays use a 16-byte stride, bools are uints.
         var layout = VeldridGlslAdapter.Adapt(
@@ -116,24 +125,21 @@ internal static partial class Program
                 $"{label}: the interpreter keeps exactly the requested instructions");
         }
 
-        // Variants compile without a device (SPIR-V for Vulkan, unoptimized DXBC for Direct3D 11) and are cached on disk.
+        // Variants compile without a device to SPIR-V and are cached on disk.
         string? previousCache = VeldridMaterialShaders.CacheDirectory;
         string cache = Path.Combine(Path.GetTempPath(), "nx-material-cache-" + Guid.NewGuid().ToString("N"));
         VeldridMaterialShaders.CacheDirectory = cache;
         try
         {
             var key = new VeldridMaterialShaders.Key(0, Volume: false, Displacement: false);
-            foreach (var backend in OperatingSystem.IsWindows()
-                         ? new[] { GraphicsBackend.Vulkan, GraphicsBackend.Direct3D11 } : [GraphicsBackend.Vulkan])
+            foreach (var backend in new[] { GraphicsBackend.Vulkan })
             {
                 var built = VeldridMaterialShaders.Compile(key, backend, flipClipY: true);
                 var loaded = VeldridMaterialShaders.Compile(key, backend, flipClipY: true);
                 Check(!built.FromCache && loaded.FromCache && built.Vertex.SequenceEqual(loaded.Vertex) &&
                       built.Fragment.SequenceEqual(loaded.Fragment), $"{backend} material variant round-trips through the disk cache");
-                Check(backend == GraphicsBackend.Vulkan
-                        ? BitConverter.ToUInt32(built.Fragment, 0) == 0x07230203
-                        : Encoding.ASCII.GetString(built.Fragment, 0, 4) == "DXBC",
-                    $"{backend} material variant holds the backend's bytecode");
+                Check(BitConverter.ToUInt32(built.Fragment, 0) == 0x07230203,
+                    $"{backend} material variant holds SPIR-V bytecode");
                 string file = Directory.GetFiles(Path.Combine(cache, backend.ToString())).Single();
                 File.WriteAllBytes(file, File.ReadAllBytes(file)[..32]);
                 Check(!VeldridMaterialShaders.Compile(key, backend, flipClipY: true).FromCache,
@@ -143,7 +149,7 @@ internal static partial class Program
                 "void main() { vec4 frac = vec4(1.0); color = frac; }\n", "names", ShaderStages.Fragment, new GlslCompileOptions(true)).SpirvBytes;
             byte[] stripped = VeldridMaterialShaders.StripDebugInformation(named);
             Check(stripped.Length < named.Length && !Encoding.ASCII.GetString(stripped).Contains("frac", StringComparison.Ordinal),
-                "Stripped SPIR-V carries no GLSL names into HLSL");
+                "Cached SPIR-V omits debug names");
         }
         finally
         {
@@ -188,9 +194,9 @@ internal static partial class Program
                 debug: false, swapchainDepthFormat: null, syncToVerticalBlank: false,
                 resourceBindingModel: ResourceBindingModel.Improved,
                 preferDepthRangeZeroToOne: true, preferStandardClipSpaceYDirection: true);
-            Device = backend == GraphicsBackend.Vulkan
-                ? GraphicsDevice.CreateVulkan(options)
-                : GraphicsDevice.CreateD3D11(options);
+            if (backend != GraphicsBackend.Vulkan)
+                throw new NotSupportedException($"Graphics tests support only Vulkan, not {backend}.");
+            Device = GraphicsDevice.CreateVulkan(options);
             Processor = new VeldridPostProcessor(Device);
             _commands = Device.ResourceFactory.CreateCommandList();
         }
@@ -234,7 +240,7 @@ internal static partial class Program
         }
     }
 
-    /// <summary>Runs every Veldrid pixel check on each backend the machine supports (D3D11 is Windows-only).</summary>
+    /// <summary>Runs every Veldrid pixel check on Vulkan.</summary>
     private enum VeldridChecks { Full, Overlays, Picking, Materials }
 
     private static void VeldridPostGraphics(Fixture fixture) => RunVeldridGraphics(VeldridChecks.Full);
@@ -243,10 +249,10 @@ internal static partial class Program
     {
         int ran = 0;
         var sceneFailures = new List<string>();
-        // One OpenGL context for every backend: the application caches compiled programs in statics that belong to
+        // One OpenGL context for Vulkan: the application caches compiled programs in statics that belong to
         // the context that created them, so a second context in the same process would reuse dead program ids.
         using var oracle = new GlPostOracle(96, 64);
-        foreach (var backend in new[] { GraphicsBackend.Direct3D11, GraphicsBackend.Vulkan })
+        foreach (var backend in new[] { GraphicsBackend.Vulkan })
         {
             if (!GraphicsDevice.IsBackendSupported(backend))
             {
@@ -281,7 +287,7 @@ internal static partial class Program
             VeldridChainParity(harness, oracle);
             VeldridBackdropParity(renderer, harness, oracle);
         }
-        Check(ran > 0, "At least one Veldrid backend (Direct3D 11 or Vulkan) must be available to run this check");
+        Check(ran > 0, "A Vulkan device must be available to run this check");
         Check(sceneFailures.Count == 0, string.Join(Environment.NewLine, sceneFailures));
     }
 

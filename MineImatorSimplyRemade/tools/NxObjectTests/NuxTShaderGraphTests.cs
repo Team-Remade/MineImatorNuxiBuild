@@ -99,17 +99,15 @@ internal static partial class Program
         viewport.UseNuxTRenderer = false;
         NuxTAssert(!viewport.UseNuxTRenderer, "The viewport must switch back to Lantern.");
 
-        NuxTAssert(main.GetStartupBackends(null, windows: true).SequenceEqual(
-                [Veldrid.GraphicsBackend.Direct3D11, Veldrid.GraphicsBackend.Vulkan]),
-            "Windows must try Direct3D 11, then Vulkan, before OpenGL.");
+        NuxTAssert(main.GetStartupBackends(null, windows: true).SequenceEqual([Veldrid.GraphicsBackend.Vulkan]),
+            "Windows must try Vulkan before falling back to OpenGL.");
         NuxTAssert(main.GetStartupBackends(null, windows: false).SequenceEqual([Veldrid.GraphicsBackend.Vulkan]),
-            "Other platforms must try Vulkan before OpenGL until Metal is supported.");
+            "Other platforms must try Vulkan before falling back to OpenGL.");
         foreach (bool windows in new[] { false, true })
         {
             NuxTAssert(main.GetStartupBackends("nuxt", windows).SequenceEqual(main.GetStartupBackends(null, windows)),
                 "The NuxT command line option must select the platform-native backend, not OpenGL.");
             NuxTAssert(main.GetStartupBackends("opengl", windows).Length == 0 &&
-                main.GetStartupBackends("d3d11", windows).SequenceEqual([Veldrid.GraphicsBackend.Direct3D11]) &&
                 main.GetStartupBackends("vulkan", windows).SequenceEqual([Veldrid.GraphicsBackend.Vulkan]),
                 "Explicit API overrides must bypass automatic backend selection.");
         }

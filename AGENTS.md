@@ -28,19 +28,18 @@ Do not remove these resources to work around startup failures. The build require
 `MineImatorSimplyRemade\assets\ffmpeg\win-x64.zip`; if missing, restore the bundled
 archive or use [UpdateBundledFfmpeg.ps1](MineImatorSimplyRemade/tools/UpdateBundledFfmpeg.ps1).
 
-Fixed native raster shaders use embedded Vulkan SPIR-V and Direct3D 11 SM5
-DXBC. The app selects them by the adapted source fingerprint. After editing a
-native raster shader or its adapter, regenerate the binaries on Windows and
-rebuild the app:
+Fixed native raster shaders use embedded Vulkan SPIR-V. The app selects them by
+the adapted source fingerprint. After editing a native raster shader or its
+adapter, regenerate the binaries and rebuild the app:
 
 ```powershell
 dotnet run --project .\MineImatorSimplyRemade\MineImatorSimplyRemade.csproj -- --bake-raster-shaders .\MineImatorSimplyRemade\assets\shaders\compiled\raster-shaders.zip
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --veldrid-glsl
 ```
 
-The raster bake uses Veldrid.SPIRV and the Windows D3D compiler without creating
-a graphics context. Custom native material graphs still specialize and compile
-on demand. OpenGL compatibility programs also prepare on first use.
+The raster bake uses Veldrid.SPIRV without creating a graphics context. Custom
+native material graphs still specialize and compile on demand. OpenGL compatibility
+programs also prepare on first use.
 
 Publishing uses the embedded native shaders by default. Set
 `-p:SkipShaderPrecompile=false` to also generate the optional driver-specific
@@ -83,20 +82,18 @@ python .\MineImatorSimplyRemade\tools\BuildNuxTShaders.py
 python .\MineImatorSimplyRemade\tools\BuildNuxTShaders.py --check
 ```
 
-Regeneration needs the Vulkan SDK (`glslc`, `spirv-opt`, `spirv-val`, `spirv-cross`)
-and the Windows SDK's **FXC** for D3D11 `cs_5_0` DXBC, not D3D12 DXIL. `--variant`
-limits the build to one feature level; `--vulkan-only` requires no FXC. Prefer
-`--check` for an existing checkout: the complete SM5 fog bytecode is 4,052,492
-bytes and FXC `/O3` can take hours to regenerate it. This bake never runs during
-an ordinary build or test. `--check` verifies that the two Vulkan specialization
-IDs are actually present in the graph modules, not just that their hashes match. Runtime
-checks the expanded source and binary fingerprints before constructing a pipeline.
+Regeneration needs the Vulkan SDK (`glslc`, `spirv-opt`, `spirv-val`, `spirv-cross`).
+`--variant` limits the build to one feature level. Prefer `--check` for an existing
+checkout. This bake never runs during an ordinary build or test. `--check` verifies
+that the two Vulkan specialization IDs are actually present in the graph modules,
+not just that their hashes match. Runtime checks the expanded source and binary
+fingerprints before constructing a pipeline.
 The shaders use samplerless data textures, a std140 parameter block, a read/write
-accumulation buffer and a write-only RGBA8 output. Keep the D3D shader alive as
-long as its pipeline. Each viewport/export owns its accumulation. Vulkan specializes
+accumulation buffer and a write-only RGBA8 output. Keep each shader module alive
+as long as its pipeline. Each viewport/export owns its accumulation. Vulkan specializes
 two 32-bit masks (constant IDs 0/1) to the instruction kinds present in the compiled
-graphs; this removes unused nodes before driver code generation. D3D11 loads optimized
-`cs_5_0` DXBC directly instead. Up to 16 recently used pipelines share the device's
+graphs; this removes unused nodes before driver code generation. Up to 16 recently
+used pipelines share the device's
 shader modules. Changing just a graph's values doesn't create a new pipeline.
 Unlinked fog outputs have no VM instructions. `ConstantVolumes` removes the
 interpreter only when **every** graph uploaded with the scene has zero compiled
@@ -109,11 +106,11 @@ sample with the unspecialized SPIR-V, versus 8.7 s with opcode specialization;
 its next sample took 1.2 ms. The full graph test also exercises high mask bits
 with Separate XYZ and Path. These are driver- and scene-specific measurements, not
 a deadline or a guarantee for graphs that need many instruction types.
-The first combined native graph regression with fresh Direct3D fog bytecode took
+The first combined native graph regression with fresh Vulkan shader binaries took
 533 s on this machine. A subsequent fresh process with warm driver caches took
-14.3 s for both APIs (37 graph/fog cases per API, plus the compute checks).
-Measure through pixel readback: command submission and pipeline creation alone
-did not include all the Direct3D driver's first-use work.
+14.3 s for the 37 graph/fog cases plus the compute checks. Measure through pixel
+readback: command submission and pipeline creation alone do not include all
+first-use driver work.
 
 At runtime, the app keeps its own aggregate cache at
 `%LOCALAPPDATA%\SimplyRemadeNuxi\shader-cache\<driver fingerprint>\shader-program-cache.bin`.
@@ -297,7 +294,7 @@ Coverage and prerequisites:
   legacy schematics, including the terrain format used by world imports.
 - `--material-colors`: object/camera color-operation persistence, duplication,
   undo, inheritance, timeline channels, reset defaults, and ImGui controls.
-- `--material-colors-graphics`: OpenGL 3.3 and Windows D3D11; exact RGB/HSV
+- `--material-colors-graphics`: OpenGL 3.3 and Vulkan; exact RGB/HSV
   operation pixels, stacking/clamping, alpha, PBR parity, previews, and PNG export.
 - `--shader-graph`: graph validation, project archive/library roundtrips, duplication, and ImGui socket interactions.
 - `--shader-graph-graphics`: OpenGL 3.3 sphere renders for all presets, including
@@ -311,12 +308,11 @@ Coverage and prerequisites:
   (exact pixels, merged draw/mesh counts, interleaved meshes staying in scene order, opt-in
   reordering), plus a mutation check that changes every public `Mesh` and `StandardMaterial`
   setting and requires `Mesh.CanInstanceWith` to notice it.
-- `--veldrid-glsl`: no GPU; every fixed native raster program has embedded SPIR-V and DXBC matching
+- `--veldrid-glsl`: no GPU; every fixed native raster program has embedded Vulkan SPIR-V matching
   its adapted source fingerprint, and the std140 layout rules hold. It also
   checks conditional shader branches, named uniform blocks and literal-index sampler arrays, and
   runs in the default suite.
-- `--veldrid-post-graphics`: OpenGL 3.3 plus Direct3D 11 and Vulkan (a backend the machine does
-  not support is skipped). Veldrid pixelate against its CPU reference; the scene renderer's
+- `--veldrid-post-graphics`: OpenGL 3.3 plus Vulkan. Veldrid pixelate against its CPU reference; the scene renderer's
   row order against OpenGL with a lopsided quad (centre pixels cannot catch a vertical flip);
   static geometry buffer reuse and `Mesh.GeometryVersion` invalidation; `VeldridCameraEffects`
   passes for Bloom, Depth of Field, Glow, Lens Dirt, Watermark and the other camera effects against
@@ -324,7 +320,7 @@ Coverage and prerequisites:
   and background image against `RenderSky` and `RenderBackgroundPlane` with injected synthetic
   textures. Most effects match within one level; Lens Dirt allows two levels.
   Film grain, FXAA and the star field are allowed a small fraction of outlier pixels because
-  their hashes and thresholds round differently on each API. All backends share one OpenGL
+  their hashes and thresholds round differently between OpenGL and Vulkan. Both paths share one OpenGL
   context, because the application caches compiled programs in statics tied to the context
   that created them. The scene-pass cases compare the live Veldrid viewport with a rendered
   OpenGL camera preview: shadow maps and caster toggles, AO/exclusions, depth and normal
@@ -334,18 +330,18 @@ Coverage and prerequisites:
   masks, pick-only proxies, skinning, resize, gizmo hover/drag, billboards, all three
   light guides, bones and particle/fluid bounds. Line comparisons allow one pixel of
   rasterizer-dependent displacement and check coverage in both directions.
-- `--veldrid-picking-graphics`: compares native hits, placement positions/normals and
-  depth-of-field focus distances with OpenGL on each supported scene backend. Covers
+- `--veldrid-picking-graphics`: compares Vulkan hits, placement positions/normals and
+  depth-of-field focus distances with OpenGL. Covers
   alpha masks and hashing, helpers and bones, skinned geometry, combined Array copies,
   viewport edges, ground, point focus and nearest/farthest visible depth.
-- `--veldrid-presentation-graphics`: desktop SDL2/OpenGL plus D3D11 or Vulkan. Presents
+- `--veldrid-presentation-graphics`: desktop SDL2/OpenGL plus Vulkan. Presents
   real main and detached swapchains and checks the same UI draw data on a readable
   target (swapchain images are not portably readable). Covers clipped images, font
   pixels, native scene orientation, same-handle asset reload/resize, dynamic GL images,
   explicit thumbnail capture (including selection edges), queued editor clicks, native selection/light
   presentation without a scene readback or GL UI import, and runtime recovery. A deliberate bad
   native image ID logs a presentation failure before the OpenGL recovery assertion.
-- `--veldrid-camera-graphics`: D3D11/Vulkan camera screens and preview pixels, stable
+- `--veldrid-camera-graphics`: Vulkan camera screens and preview pixels, stable
   512x512 feeds, feedback, actual dock/pop presentation, preview resize, picking/focus,
   HDR-to-RGBA8 conversion, main thumbnail isolation, native export, GL fallback
   history, and a raster graph export on OpenGL.
@@ -358,7 +354,7 @@ Coverage and prerequisites:
   binaries on each supported device, measures pipeline creation separately from a
   real sample **through GPU readback**, compares Basic with the CPU (including tile boundaries), and checks
   graph image emission and fog radiance. Use `--variant Basic|SurfaceGraphs|Volumes|ConstantVolumes`
-  and/or `--backend Direct3D11|Vulkan` to limit the run; use `--no-build` after
+  and/or `--backend Vulkan` to limit the run; use `--no-build` after
   building to exclude asset copying and C# compilation from wall time. The existing
   `--nuxt-graphics` checks the **OpenGL** implementation and still exercises its driver.
   Add `--graph-suite` to run the same detailed graph and fog pixel assertions
@@ -560,7 +556,7 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 CPU checks cover shutter-angle persistence, copies, dirty detection, keyframes,
 neighboring-pose sampling/restoration, frame-zero forward sampling, camera cuts,
 and the ImGui slider. Graphics checks require OpenGL 3.3 and at least one of
-Direct3D 11 or Vulkan; they verify camera translation, rotation and zoom, static
+Vulkan; they verify camera translation, rotation and zoom, static
 and zero-shutter no-ops, determinism, alpha, and native pixel parity.
 
 ### Cinematic bars camera regression checks
@@ -781,7 +777,7 @@ neighbour's, and checking them one by one was the largest per-mesh cost.
 
 Native renderer profiling:
 
-- `--perf-project` also accepts `[capture.png] [d3d11|vulkan]` after `startFrame`.
+- `--perf-project` also accepts `[capture.png] [vulkan]` after `startFrame`.
   Supply a full capture path inside the repository when selecting a native backend.
   Native runs wait for material preparation, render offscreen without the compatibility
   image bridge, and wait for the selected GPU after each measured frame. OpenGL runs
@@ -984,20 +980,18 @@ The implementation does not embed either source's code or assets.
 
 ## Experimental Veldrid scene renderer
 
-Lantern is the default raster renderer. Startup tries Direct3D 11 then Vulkan on
-Windows, or Vulkan elsewhere (including macOS; Metal is not implemented), before
-falling back to OpenGL. NuxT is available in the app only with a live Direct3D 11
-or Vulkan scene renderer, not on OpenGL. The low-level OpenGL NuxT regression
-harness remains available for shader checks. Explicit API overrides from the repository root:
+Lantern is the default raster renderer. Startup tries Vulkan before falling back
+to OpenGL. NuxT is available in the app only with a live Vulkan scene renderer,
+not on OpenGL. The low-level OpenGL NuxT regression harness remains available for
+shader checks. Explicit API overrides from the repository root:
 
 ```powershell
 dotnet run --project .\MineImatorSimplyRemade\MineImatorSimplyRemade.csproj -- --renderer=opengl
 dotnet run --project .\MineImatorSimplyRemade\MineImatorSimplyRemade.csproj -- --renderer=vulkan
-dotnet run --project .\MineImatorSimplyRemade\MineImatorSimplyRemade.csproj -- --renderer=d3d11
 ```
 
-Direct3D 11 is Windows-only. This is an incremental migration, not a GL-free
-renderer. Veldrid renders the main viewport (sky, background image, geometry,
+This is an incremental migration, not a GL-free renderer. Veldrid renders the
+main viewport (sky, background image, geometry,
 lighting, fog and the camera effects listed below) into an offscreen target and
 submits real GPU draw commands. Static, non-deforming mesh buffers persist across
 frames and are invalidated by `Mesh.GeometryVersion`; dynamic geometry stays
@@ -1031,8 +1025,7 @@ What the Veldrid viewport covers:
   Selection silhouettes ignore scene depth and use the same poses, cutouts, animation
   and wind as the scene. The native `pick.vert` variant reads already-deformed positions
   and UVs with a compact input layout matching the real offsets and full scene stride.
-  D3D11 caches input layouts by description: do not bind the full scene layout to a
-  shader with a different input signature. Wide light-guide lines use clipped quads
+  Wide light-guide lines use clipped quads
   (two triangles per segment) so they do not depend on device line widths.
   OpenGL and Veldrid consume the same gizmo geometry, colours, visibility and
   selection/instance traversal. Hit testing and the subsequent 2D ImGui overlays stay shared.
@@ -1120,12 +1113,10 @@ How the port works:
   [Veldrid.ImGui](https://www.nuget.org/packages/Veldrid.ImGui/) renders ImGui.NET draw
   data and uses SDL2 integration. It is not a drop-in backend for this editor's
   Hexa.NET.ImGui/SDL2 contexts and does not implement 3D overlays or selection masks.
-- Direct3D cannot compile implicit-derivative lookups (`texture()`) inside divergent loops, so
-  `sky.frag` and the directional/point shadow lookups in `simple.frag` use `textureLod(..., 0.0)`
-  for their mipmap-less textures. Use explicit levels for lookups inside loops in any shader
-  Veldrid must run. Guard graph-only varyings in **both** stages of `simple.*`: leaving an
-  unused vertex output before the live UV and shadow coordinates breaks D3D11 interpolation
-  even though shader compilation and the shadow depth texture are correct.
+- `sky.frag` and the directional/point shadow lookups in `simple.frag` use `textureLod(..., 0.0)`
+  for their mipmap-less textures. Use explicit levels for lookups inside loops in shaders
+  Veldrid must run. Guard graph-only varyings in **both** stages of `simple.*` so their
+  interfaces remain compatible across Vulkan shader compilation and pipeline creation.
 
 To port another OpenGL effect: add a builder to `VeldridCameraEffects` that mirrors the OpenGL
 pass's settings, skip rules and uniforms; add a case to `VeldridEffectParity`

@@ -364,7 +364,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
                     ComparisonKind.Less),
                 RasterizerState = new RasterizerStateDescription(cull,
                     _wireframe ? PolygonFillMode.Wireframe : PolygonFillMode.Solid,
-                    // Targets are stored bottom row first, which mirrors the rasterized picture on Direct3D/Vulkan.
+                    // Targets are stored bottom row first, which mirrors the rasterized picture on native APIs.
                     VeldridFullscreenPass.FlipClipY(_device) ? FrontFace.Clockwise : FrontFace.CounterClockwise, true, false),
                 PrimitiveTopology = PrimitiveTopology.TriangleList,
                 ResourceLayouts = [_layout],

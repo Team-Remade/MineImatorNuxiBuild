@@ -555,7 +555,7 @@ internal static partial class Program
             block.Upload();
             panel.TransparentShadows = true;
             caster.MaterialSettings!.Transparency = 0.45f;
-            // Stochastic channel coverage rounds differently in HLSL. Bound its outliers as well as mean error.
+            // Stochastic channel coverage rounds differently between OpenGL and Vulkan. Bound its outliers as well as mean error.
             var colored = Compare("Tinted directional shadows", 8, 0.025);
             panel.TransparentShadows = false;
             var opaque = Compare("Return to depth-only shadows");
@@ -863,7 +863,8 @@ internal static partial class Program
             });
             Check(!expected.SequenceEqual(input), $"Chain ({label}): the OpenGL passes change the image");
 
-            object?[] arguments = [camera, new Camera(), null!, width, height, true, true, VeldridSceneRenderer.View.Main, false];
+            object?[] arguments = [camera, new Camera(), null!, width, height, true, true,
+                VeldridSceneRenderer.View.Main, null, false];
             var effects = (List<IVeldridPostEffect>)oracle.Call("BuildVeldridEffects", arguments)!;
             Check(!(bool)arguments[^1]!, $"Chain ({label}): no OpenGL tail without a watermark");
             // Colour management, colour correction, camera material, vignette, chromatic aberration, distort, heat
@@ -905,7 +906,7 @@ internal static partial class Program
         Check(!expected.SequenceEqual(input), "VHS OpenGL pass changes the image");
 
         int backendsRun = 0;
-        foreach (var backend in new[] { GraphicsBackend.Direct3D11, GraphicsBackend.Vulkan })
+        foreach (var backend in new[] { GraphicsBackend.Vulkan })
         {
             if (!GraphicsDevice.IsBackendSupported(backend))
             {
@@ -929,7 +930,7 @@ internal static partial class Program
         uint width = oracle.Width, height = oracle.Height;
         byte[] input = MakeParityImage(width, height);
         // outlierFraction > 0 is only for effects driven by chaotic arithmetic hashes (film grain): OpenGL and
-        // Direct3D round a few intermediate values differently, which flips the noise at fract() wrap-arounds.
+        // Vulkan round a few intermediate values differently, which flips the noise at fract() wrap-arounds.
         void Case(string name, int tolerance, Func<byte[]> openGl, Func<IReadOnlyList<IVeldridPostEffect>> veldrid,
             double outlierFraction = 0)
         {

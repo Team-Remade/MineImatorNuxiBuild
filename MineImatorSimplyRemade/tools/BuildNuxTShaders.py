@@ -2,10 +2,8 @@
 
 import argparse
 import hashlib
-import os
 from pathlib import Path
 import re
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -48,16 +46,6 @@ def native_source(source, constant_graphs):
         if count != 1:
             raise ValueError("ConstantVolumes needs exactly one graph interpreter")
     return source.replace("imageStore(AccumulationImage, pixel, accumulated);", "sums[pixel.y * uWidth + pixel.x] = accumulated;")
-
-
-def fxc_path():
-    if shutil.which("fxc"):
-        return shutil.which("fxc")
-    kits = Path(os.environ.get("ProgramFiles(x86)", "")) / "Windows Kits" / "10" / "bin"
-    versions = sorted(kits.glob("*/x64/fxc.exe"), key=lambda p: tuple(map(int, p.parents[1].name.split("."))))
-    if not versions:
-        raise FileNotFoundError("D3D11 requires Windows SDK fxc.exe (cs_5_0 DXBC, not DXIL).")
-    return versions[-1]
 
 
 def specialize_opcodes(source):
@@ -106,7 +94,6 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Check fingerprints without running a compiler")
     parser.add_argument("--variant", choices=VARIANTS, help="Rebuild/check one feature variant")
-    parser.add_argument("--vulkan-only", action="store_true", help="Generate/check only SPIR-V (does not need Windows/FXC)")
     args = parser.parse_args()
     source = expand("nuxt.comp")
     fingerprint = digest(source.encode())
@@ -114,9 +101,8 @@ def main():
         stem = "NuxT." + variant
         manifest = OUTPUT / (stem + ".sha256")
         if args.check:
-            extensions = (".spv",) if args.vulkan_only else (".spv", ".dxbc")
-            expected = [fingerprint] + [digest((OUTPUT / (stem + ext)).read_bytes()) for ext in extensions]
-            if manifest.read_text().splitlines()[:len(expected)] != expected:
+            expected = [fingerprint, digest((OUTPUT / (stem + ".spv")).read_bytes())]
+            if manifest.read_text().splitlines() != expected:
                 raise ValueError(f"Stale {stem} programs; regenerate them with {Path(__file__).name}")
             check_spirv((OUTPUT / (stem + ".spv")).read_bytes(), variant)
             print(f"{stem}: source and requested binaries verified")
@@ -124,7 +110,7 @@ def main():
         start = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="nuxt-") as work:
             tmp = Path(work)
-            comp, raw, spv, hlsl, dxbc = [tmp / (stem + ext) for ext in (".comp", ".raw", ".spv", ".hlsl", ".dxbc")]
+            comp, raw, spv = [tmp / (stem + ext) for ext in (".comp", ".raw", ".spv")]
             native = native_source(source, variant == "ConstantVolumes")
             specialize = variant in ("SurfaceGraphs", "Volumes")
             comp.write_text(specialize_opcodes(native) if specialize else native, encoding="utf-8")
@@ -142,38 +128,10 @@ def main():
             data = spv.read_bytes()
             check_spirv(data, variant)
             OUTPUT.mkdir(exist_ok=True)
-            previous = manifest.read_text().splitlines() if manifest.is_file() else []
-            dx_hash = previous[2] if len(previous) == 3 and previous[0] == fingerprint else "-"
             (OUTPUT / spv.name).write_bytes(data)
-            manifest.write_text("\n".join([fingerprint, digest(data), dx_hash]) + "\n", encoding="ascii")
-            if args.vulkan_only:
-                continue
-            # Cross-compile the function-preserving module; FXC applies its own SM5 optimizer.
-            dx_input = spv if graphs else raw
-            if specialize:
-                # D3D11 has no pipeline specialization constants. Bake the complete instruction set.
-                comp.write_text(native, encoding="utf-8")
-                subprocess.run([*glslc, comp, "-o", raw], check=True)
-                dx_input = tmp / "dx-input.spv"
-                subprocess.run(["spirv-opt", "--target-env=vulkan1.0", *passes, "--compact-ids", raw, "-o", dx_input], check=True)
-            subprocess.run(["spirv-cross", dx_input, "--hlsl", "--shader-model", "50", "--output", hlsl], check=True)
-            if graphs:
-                # FXC otherwise replicates nested noise/path loops at every graph evaluation site.
-                code = re.sub(r"(?m)^([ \t]*)(for|while) \(", r"\1[loop] \2 (", hlsl.read_text())
-                hlsl.write_text(code, encoding="utf-8")
-            print(f"{stem}: compiling SM5 DXBC with FXC /O3 (offline)", flush=True)
-            subprocess.run([fxc_path(), "/nologo", "/O3", "/Gfp", "/T", "cs_5_0", "/E", "main", "/Fo", dxbc, hlsl], check=True)
-            # FXC can take hours. Don't overwrite a newer Vulkan-only build when it finishes.
-            hashes = manifest.read_text().splitlines()
-            if (len(hashes) != 3 or hashes[0] != fingerprint or digest(expand("nuxt.comp").encode()) != fingerprint
-                    or hashes[1] != digest((OUTPUT / spv.name).read_bytes())):
-                raise ValueError(f"{stem}: shader inputs or package changed during DXBC compilation; not publishing a mismatched pair")
-            data = dxbc.read_bytes()
-            (OUTPUT / dxbc.name).write_bytes(data)
-            hashes[2] = digest(data)
-            manifest.write_text("\n".join(hashes) + "\n", encoding="ascii")
-            print(f"{stem}: {(OUTPUT / spv.name).stat().st_size:,} bytes SPIR-V, {dxbc.stat().st_size:,} bytes DXBC "
-                  f"in {time.monotonic() - start:.1f}s", flush=True)
+            manifest.write_text("\n".join([fingerprint, digest(data)]) + "\n", encoding="ascii")
+            print(f"{stem}: {(OUTPUT / spv.name).stat().st_size:,} bytes SPIR-V in {time.monotonic() - start:.1f}s",
+                  flush=True)
 
 
 if __name__ == "__main__":
