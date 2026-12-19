@@ -56,6 +56,7 @@ public sealed class RigidBodySimulation : IDisposable
     private readonly ObjectVsBroadPhaseLayerFilterMask _objectVsBroadPhase;
     private readonly PhysicsSystem _system;
     private readonly JobSystem _jobs;
+    private readonly TempAllocator _tempAllocator;
     private readonly BodyInterface _bodies;
     private readonly SimBody[] _simBodies;
     private readonly Dictionary<RigidBodyFluid, FluidCollider> _fluidColliders = [];
@@ -236,6 +237,7 @@ public sealed class RigidBodySimulation : IDisposable
             _system.Settings = physics;
             _system.Gravity = ToNumerics(world.Gravity);
             _jobs = new JobSystemThreadPool();
+            _tempAllocator = TempAllocator.CreateMalloc();
             _bodies = _system.BodyInterface;
             _simBodies = new SimBody[sources.Count];
             var groups = new Dictionary<int, uint>();
@@ -518,7 +520,7 @@ public sealed class RigidBodySimulation : IDisposable
                         Quaternion.Slerp(kinematicStart[i].Rotation, kinematicEnd[i].Rotation, s), dt);
                 }
                 foreach (var fluid in fluids) ApplyBuoyancy(fluid, dt);
-                var error = _system.Update(dt, 1, _jobs);
+                var error = _system.Update(dt, 1, _tempAllocator, _jobs);
                 if (error != PhysicsUpdateError.None)
                     throw new InvalidDataException($"Rigid body solver capacity exceeded ({error}). Reduce overlapping bodies.");
             }
@@ -795,6 +797,7 @@ public sealed class RigidBodySimulation : IDisposable
         _fluidColliders.Clear();
         _system?.Dispose();
         _jobs?.Dispose();
+        _tempAllocator?.Dispose();
         for (int i = _disposables.Count - 1; i >= 0; i--) _disposables[i].Dispose();
         _disposables.Clear();
     }

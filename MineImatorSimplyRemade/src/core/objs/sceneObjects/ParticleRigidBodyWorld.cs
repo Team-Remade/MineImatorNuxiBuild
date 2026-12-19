@@ -15,6 +15,7 @@ internal sealed class ParticleRigidBodyWorld : IDisposable
     private readonly ObjectVsBroadPhaseLayerFilterMask _objectVsBroadPhase;
     private readonly PhysicsSystem _system;
     private readonly JobSystemThreadPool _jobs;
+    private readonly TempAllocator _tempAllocator;
     private readonly BodyInterface _bodies;
     private readonly ConcurrentDictionary<BodyID, Vector3> _contacts = new();
     private IReadOnlyList<ClothTriangle> _colliders = [];
@@ -26,6 +27,7 @@ internal sealed class ParticleRigidBodyWorld : IDisposable
         _jobs = new JobSystemThreadPool(new JobSystemThreadPoolConfig { numThreads = 1 });
         try
         {
+            _tempAllocator = TempAllocator.CreateMalloc();
             _pairFilter = new ObjectLayerPairFilterMask();
             _broadPhase = new BroadPhaseLayerInterfaceMask(1);
             _broadPhase.ConfigureLayer(new BroadPhaseLayer(0), 3, 0);
@@ -42,6 +44,7 @@ internal sealed class ParticleRigidBodyWorld : IDisposable
         }
         catch
         {
+            _tempAllocator?.Dispose();
             _jobs.Dispose();
             throw;
         }
@@ -114,7 +117,7 @@ internal sealed class ParticleRigidBodyWorld : IDisposable
     public void Step()
     {
         _contacts.Clear();
-        var error = _system.Update(ParticlePresetSimulation.TimeStep, 1, _jobs);
+        var error = _system.Update(ParticlePresetSimulation.TimeStep, 1, _tempAllocator, _jobs);
         if (error != PhysicsUpdateError.None)
             throw new InvalidOperationException($"Particle rigid body step failed: {error}.");
     }
@@ -156,6 +159,7 @@ internal sealed class ParticleRigidBodyWorld : IDisposable
     {
         _system.Dispose();
         _jobs.Dispose();
+        _tempAllocator.Dispose();
     }
 
     private static Vector3 ToVector(vec3 value) => new(value.x, value.y, value.z);

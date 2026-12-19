@@ -48,6 +48,9 @@ public static class main
 
         // Set up file logging (logs\latest.log + up to 5 rotated logs\previous-N.log)
         // as early as possible so startup output is captured too.
+        if (OperatingSystem.IsWindows())
+            WindowsLogConsole.Initialize();
+
         Logger.Initialize();
 
         SentrySdk.Init(options =>
@@ -65,8 +68,6 @@ public static class main
 
             // This option is recommended. It enables Sentry's "Release Health" feature.
             options.AutoSessionTracking = true;
-            // Enable logs to be sent to Sentry
-            options.EnableLogs = true;
         });
 
         // Catch unhandled exceptions on background threads too (e.g. Task continuations),
