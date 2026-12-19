@@ -387,9 +387,49 @@ internal static partial class Program
                 {
                     root.SetExplicitMaterialSettings();
                     root.ApplyMaterialSettingsToMeshes();
+                    Check(root.MaterialSettings.AutoEmissionColor.x == 1f &&
+                          root.MaterialSettings.AutoEmissionColor.y == 1f &&
+                          root.MaterialSettings.AutoEmissionColor.z == 1f &&
+                          root.MaterialSettings.AutoEmissionEnergy == 1f,
+                        "Auto-emission defaults preserve white tint and block light levels");
+                    Check(root.Visuals.Where(mesh => mesh.AutoEmissionLevel > 0).All(mesh =>
+                            mesh.EmissionColor.x == 1f && mesh.EmissionColor.y == 1f && mesh.EmissionColor.z == 1f &&
+                            Math.Abs(mesh.EmissionEnergy - mesh.AutoEmissionLevel / 7.5f) < 0.0001f),
+                        "Default auto emission keeps metadata levels as the base energy");
                     ExpectPositions(root, block);
                     Check(lights.All(light => light.range > 3f && light.range < 8f),
-                        "Range is block-sized, independent of the 40-block distance between emitters");
+                        "Default proxy range is block-sized, independent of the 40-block distance between emitters");
+                    root.MaterialSettings.AutoEmissionColor = new vec4(0.25f, 0.5f, 0.75f, 1f);
+                    root.MaterialSettings.AutoEmissionEnergy = 2.5f;
+                    root.ApplyMaterialSettingsToMeshes();
+                    var emittingMeshes = root.Visuals.Where(mesh => mesh.AutoEmissionLevel > 0).ToArray();
+                    Check(emittingMeshes.All(mesh =>
+                            Math.Abs(mesh.EmissionColor.x - 0.25f) < 0.0001f &&
+                            Math.Abs(mesh.EmissionColor.y - 0.5f) < 0.0001f &&
+                            Math.Abs(mesh.EmissionColor.z - 0.75f) < 0.0001f &&
+                            Math.Abs(mesh.EmissionEnergy - mesh.AutoEmissionLevel / 7.5f * 2.5f) < 0.0001f),
+                        "Auto-emission tint and multiplier apply without replacing metadata levels");
+                    Collect(root);
+                    Check(lights.Count == 2 && lights.All(light =>
+                            Math.Abs(light.color.x - 0.25f) < 0.0001f &&
+                            Math.Abs(light.color.y - 0.5f) < 0.0001f &&
+                            Math.Abs(light.color.z - 0.75f) < 0.0001f),
+                        "Auto-emission tint is used by proxy lights");
+                    Check(lights.All(light => emittingMeshes.Any(mesh =>
+                            mesh.AutoEmissionCenters.Any(center =>
+                                ((root.GetWorldMatrix() * new vec4(center, 1f)).xyz - light.pos).Length < 0.0001f) &&
+                            Math.Abs(light.indirectEnergy - mesh.AutoEmissionLevel / 7.5f * 2.5f) < 0.0001f)),
+                        "Proxy-light energy follows the block metadata level and multiplier");
+
+                    root.MaterialSettings.AutoEmissionEnergy = 0f;
+                    root.ApplyMaterialSettingsToMeshes();
+                    Check(emittingMeshes.All(mesh => mesh.EmissionEnabled && mesh.EmissionEnergy == 0f),
+                        "Zero auto-emission energy disables the emitted contribution");
+                    Collect(root);
+                    Equal(0, lights.Count, "Zero auto-emission energy removes proxy lights");
+                    root.MaterialSettings.AutoEmissionEnergy = 2.5f;
+                    root.ApplyMaterialSettingsToMeshes();
+                    Collect(root);
                     if (block == "glowstone")
                     {
                         Check(root.Visuals.Where(mesh => mesh.AutoEmissionCenters.Count > 0)
@@ -439,6 +479,8 @@ internal static partial class Program
                     root.ApplyMaterialSettingsToMeshes();
                     Collect(root);
                     Equal(root.Visuals.Count, lights.Count, "Manual emission retains one light per mesh");
+                    Check(root.Visuals.All(mesh => mesh.EmissionColor == vec3.Ones && mesh.EmissionEnergy == 1f),
+                        "Auto-emission controls do not change manual fallback emission");
                     foreach (var mesh in root.Visuals)
                     {
                         vec3 expected = (root.GetWorldMatrix() * new vec4(mesh.BoundingSphereCenter, 1f)).xyz;
@@ -449,12 +491,43 @@ internal static partial class Program
                     root.MaterialSettings.EmissionEnabled = false;
                     root.ApplyMaterialSettingsToMeshes();
                     ExpectPositions(root, block + " re-enabled");
+                    if (block == "glowstone")
+                    {
+                        var fingerprintMethod = typeof(ProjectSceneSerializer).Assembly
+                            .GetType("MineImatorSimplyRemade.core.project.SceneObjectFingerprint")!
+                            .GetMethod("Compute", BindingFlags.Static | BindingFlags.Public)!;
+                        ulong Fingerprint() => (ulong)fingerprintMethod.Invoke(null, [new List<SceneObject> { root }])!;
+                        ulong originalFingerprint = Fingerprint();
+                        root.MaterialSettings.AutoEmissionColor = new vec4(0.3f, 0.5f, 0.75f, 1f);
+                        Check(Fingerprint() != originalFingerprint, "Auto-emission color participates in object fingerprints");
+                        root.MaterialSettings.AutoEmissionColor = new vec4(0.25f, 0.5f, 0.75f, 1f);
+                        originalFingerprint = Fingerprint();
+                        root.MaterialSettings.AutoEmissionEnergy = 3f;
+                        Check(Fingerprint() != originalFingerprint, "Auto-emission energy participates in object fingerprints");
+                        root.MaterialSettings.AutoEmissionEnergy = 2.5f;
+                    }
                     var snapshot = ProjectSceneSerializer.SerializeObjectForLibrary(root);
+                    Check(snapshot.AutoEmissionColor is { X: 0.25f, Y: 0.5f, Z: 0.75f } && snapshot.AutoEmissionEnergy == 2.5f,
+                        "Auto-emission color and energy are saved");
+                    var legacyEntry = System.Text.Json.JsonSerializer.Deserialize("""{"hasMaterialOverrides":true}""",
+                        MineImatorSimplyRemade.AppJsonContext.Default.ProjectSceneObjectEntry)!;
+                    Check(legacyEntry.AutoEmissionColor is { X: 1f, Y: 1f, Z: 1f, W: 1f } &&
+                          legacyEntry.AutoEmissionEnergy == 1f,
+                        "Older saved objects default to the previous white, 1x auto emission");
                     var restored = ProjectSceneSerializer.SpawnObjectFromEntry(snapshot, viewport, spawn) ??
                         throw new InvalidOperationException("Failed restoring emissive terrain");
                     try
                     {
                         ExpectPositions(restored, block + " restored from saved source");
+                        Check(restored.MaterialSettings.AutoEmissionColor is { x: 0.25f, y: 0.5f, z: 0.75f } &&
+                              restored.MaterialSettings.AutoEmissionEnergy == 2.5f,
+                            "Auto-emission color and energy restore from saved objects");
+                        Check(restored.Visuals.Where(mesh => mesh.AutoEmissionLevel > 0).All(mesh =>
+                                Math.Abs(mesh.EmissionColor.x - 0.25f) < 0.0001f &&
+                                Math.Abs(mesh.EmissionColor.y - 0.5f) < 0.0001f &&
+                                Math.Abs(mesh.EmissionColor.z - 0.75f) < 0.0001f &&
+                                Math.Abs(mesh.EmissionEnergy - mesh.AutoEmissionLevel / 7.5f * 2.5f) < 0.0001f),
+                            "Restored auto-emission settings reach imported meshes");
                     }
                     finally
                     {

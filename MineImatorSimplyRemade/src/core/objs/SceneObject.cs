@@ -82,6 +82,8 @@ public class MaterialSettings
     public float SubsurfaceHighlightStrength = 0.6f;
     public bool EmissionIndirectOnly = false;
     public bool AutoEmission = true;
+    public vec4 AutoEmissionColor = new(1f);
+    public float AutoEmissionEnergy = 1f;
     public MaterialGlintMode GlintMode = MaterialGlintMode.None;
     public float GlintScale = 1f;
     public float GlintSpeed = 1f;
@@ -147,6 +149,8 @@ public class MaterialSettings
             SubsurfaceHighlightStrength = this.SubsurfaceHighlightStrength,
             EmissionIndirectOnly = this.EmissionIndirectOnly,
             AutoEmission = this.AutoEmission,
+            AutoEmissionColor = this.AutoEmissionColor,
+            AutoEmissionEnergy = this.AutoEmissionEnergy,
             GlintMode = this.GlintMode,
             GlintScale = this.GlintScale,
             GlintSpeed = this.GlintSpeed,
@@ -1171,8 +1175,10 @@ public class SceneObject
             if (useAutoEmission)
             {
                 mesh.EmissionEnabled = true;
-                mesh.EmissionColor = vec3.Ones;
-                mesh.EmissionEnergy = Math.Clamp(mesh.AutoEmissionLevel / 7.5f, 0f, 10f);
+                mesh.EmissionColor = settings.AutoEmissionColor.xyz;
+                float energyMultiplier = float.IsFinite(settings.AutoEmissionEnergy)
+                    ? Math.Max(settings.AutoEmissionEnergy, 0f) : 1f;
+                mesh.EmissionEnergy = mesh.AutoEmissionLevel / 7.5f * energyMultiplier;
             }
             else
             {

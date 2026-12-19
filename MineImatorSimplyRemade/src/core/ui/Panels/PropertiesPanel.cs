@@ -1261,6 +1261,8 @@ public partial class PropertiesPanel : UiPanel
             SubsurfaceHighlightStrength = source.SubsurfaceHighlightStrength,
             EmissionIndirectOnly = source.EmissionIndirectOnly,
             AutoEmission = source.AutoEmission,
+            AutoEmissionColor = new ProjectVec4 { X = source.AutoEmissionColor.X, Y = source.AutoEmissionColor.Y, Z = source.AutoEmissionColor.Z, W = source.AutoEmissionColor.W },
+            AutoEmissionEnergy = source.AutoEmissionEnergy,
             GlintMode = source.GlintMode,
             GlintScale = source.GlintScale,
             GlintSpeed = source.GlintSpeed,
@@ -5500,6 +5502,32 @@ public partial class PropertiesPanel : UiPanel
                     }
                     RegisterMaterialPropertyContext("material.auto_emission", m => m.AutoEmission,
                         (m, value) => m.AutoEmission = value, true, RebuildAutoEmission);
+                }
+
+                if (mat?.AutoEmission ?? true)
+                {
+                    vec4 autoColor = mat?.AutoEmissionColor ?? new vec4(1f);
+                    var color = new Vector3(autoColor.r, autoColor.g, autoColor.b);
+                    if (ImGui.ColorEdit3(Localization.Label("text.panel.properties.auto_emission_color", "Auto Emission Color"), ref color, ImGuiColorEditFlags.NoInputs))
+                    {
+                        ApplyMaterialEdit(m => m.AutoEmissionColor = new vec4(color.X, color.Y, color.Z, 1f));
+                    }
+                    RegisterMaterialPropertyContext("material.auto_emission_color", m => m.AutoEmissionColor,
+                        (m, value) => m.AutoEmissionColor = new vec4(
+                            Math.Clamp(value.x, 0f, 1f), Math.Clamp(value.y, 0f, 1f),
+                            Math.Clamp(value.z, 0f, 1f), 1f), new vec4(1f));
+                    if (ImGui.IsItemHovered())
+                        ImGui.SetTooltip(Localization.T("text.panel.properties.auto_emission_color_tooltip"));
+
+                    float autoEnergy = mat?.AutoEmissionEnergy ?? 1f;
+                    if (ImGui.SliderFloat(Localization.Label("text.panel.properties.auto_emission_energy", "Auto Emission Energy"), ref autoEnergy, 0f, 10f))
+                    {
+                        ApplyMaterialEdit(m => m.AutoEmissionEnergy = autoEnergy);
+                    }
+                    RegisterMaterialPropertyContext("material.auto_emission_energy", m => m.AutoEmissionEnergy,
+                        (m, value) => m.AutoEmissionEnergy = Math.Clamp(value, 0f, 10f), 1f);
+                    if (ImGui.IsItemHovered())
+                        ImGui.SetTooltip(Localization.T("text.panel.properties.auto_emission_energy_tooltip"));
                 }
 
                 // Emission color (no alpha)

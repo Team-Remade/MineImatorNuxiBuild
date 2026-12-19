@@ -493,6 +493,8 @@ public static class ProjectSceneSerializer
             entry.SubsurfaceHighlightStrength = obj.MaterialSettings.SubsurfaceHighlightStrength;
             entry.EmissionIndirectOnly = obj.MaterialSettings.EmissionIndirectOnly;
             entry.AutoEmission = obj.MaterialSettings.AutoEmission;
+            entry.AutoEmissionColor = ToProjectVec4(obj.MaterialSettings.AutoEmissionColor);
+            entry.AutoEmissionEnergy = obj.MaterialSettings.AutoEmissionEnergy;
             entry.GlintMode = obj.MaterialSettings.GlintMode;
             entry.GlintScale = obj.MaterialSettings.GlintScale;
             entry.GlintSpeed = obj.MaterialSettings.GlintSpeed;
@@ -1311,6 +1313,9 @@ public static class ProjectSceneSerializer
             material.SubsurfaceHighlightStrength = Math.Max(0f, entry.SubsurfaceHighlightStrength);
             material.EmissionIndirectOnly = entry.EmissionIndirectOnly;
             material.AutoEmission = entry.AutoEmission;
+            material.AutoEmissionColor = ToVec4(entry.AutoEmissionColor);
+            material.AutoEmissionEnergy = float.IsFinite(entry.AutoEmissionEnergy)
+                ? Math.Clamp(entry.AutoEmissionEnergy, 0f, 10f) : 1f;
             material.GlintMode = Enum.IsDefined(typeof(MaterialGlintMode), entry.GlintMode)
                 ? entry.GlintMode : MaterialGlintMode.None;
             material.GlintScale = float.IsFinite(entry.GlintScale) ? Math.Clamp(entry.GlintScale, 0.001f, 1000f) : 1f;

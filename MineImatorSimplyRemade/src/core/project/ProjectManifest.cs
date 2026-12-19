@@ -702,6 +702,8 @@ public class ProjectSceneObjectEntry
     public float SubsurfaceHighlightStrength { get; set; } = 0.6f;
     public bool EmissionIndirectOnly { get; set; } = false;
     public bool AutoEmission { get; set; } = true;
+    public ProjectVec4 AutoEmissionColor { get; set; } = new() { X = 1f, Y = 1f, Z = 1f, W = 1f };
+    public float AutoEmissionEnergy { get; set; } = 1f;
     public MaterialGlintMode GlintMode { get; set; } = MaterialGlintMode.None;
     public float GlintScale { get; set; } = 1f;
     public float GlintSpeed { get; set; } = 1f;
