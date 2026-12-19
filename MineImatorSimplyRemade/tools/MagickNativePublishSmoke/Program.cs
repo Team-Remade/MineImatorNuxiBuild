@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using GlmSharp;
 using ImageMagick;
+using MineImatorSimplyRemade.core.audio;
 using MineImatorSimplyRemade.core.startup;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
@@ -50,13 +51,41 @@ if (image.Width != 1 || image.Height != 1)
 
 Console.WriteLine("Magick decoded a 1x1 BMP using the embedded native library.");
 
-var world = mat4.Translate(new vec3(0, 2, 0));
-var body = new RigidBodySource("smoke", new() { Shape = RigidBodyShape.Box }, world,
-    [new(-0.25f, 1.75f, -0.25f), new(0.25f, 2.25f, 0.25f)], []);
-using var simulation = new RigidBodySimulation([body], new());
-simulation.Step(1f / 30f, [new(world, Dynamic: true)], [], fluidStartSeconds: 0);
-float height = simulation.GetWorld(0).m31;
-if (!float.IsFinite(height) || height >= 2f)
-    throw new InvalidOperationException($"Jolt did not simulate the falling body: Y = {height}.");
+if (args.Contains("--audio", StringComparer.Ordinal))
+{
+    using var audio = new AudioEngine();
+    audio.Initialize();
+    if (!audio.IsInitialized)
+        throw new InvalidOperationException("OpenAL Soft could not initialize; set ALSOFT_DRIVERS=null for a silent smoke test.");
 
-Console.WriteLine("Jolt simulated a falling rigid body using the embedded native library.");
+    var clip = new AudioClip(new byte[44100 * 4], 44100, 2, 16, 1, "publish-smoke");
+    AudioSourceHandle source = audio.CreateSource(clip);
+    if (!source.IsValid)
+        throw new InvalidOperationException("OpenAL Soft could not upload a test source buffer.");
+
+    try
+    {
+        audio.PlaySource(source);
+        if (!audio.IsSourcePlaying(source))
+            throw new InvalidOperationException("OpenAL Soft did not start the test source.");
+    }
+    finally
+    {
+        audio.DestroySource(source);
+    }
+
+    Console.WriteLine("OpenAL Soft played a test source using the embedded native library.");
+}
+else
+{
+    var world = mat4.Translate(new vec3(0, 2, 0));
+    var body = new RigidBodySource("smoke", new() { Shape = RigidBodyShape.Box }, world,
+        [new(-0.25f, 1.75f, -0.25f), new(0.25f, 2.25f, 0.25f)], []);
+    using var simulation = new RigidBodySimulation([body], new());
+    simulation.Step(1f / 30f, [new(world, Dynamic: true)], [], fluidStartSeconds: 0);
+    float height = simulation.GetWorld(0).m31;
+    if (!float.IsFinite(height) || height >= 2f)
+        throw new InvalidOperationException($"Jolt did not simulate the falling body: Y = {height}.");
+
+    Console.WriteLine("Jolt simulated a falling rigid body using the embedded native library.");
+}

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Silk.NET.OpenAL;
 
 namespace MineImatorSimplyRemade.core.audio;
 
@@ -13,10 +12,8 @@ public sealed unsafe class AudioEngine : IDisposable
     private const int ChannelCount   = 2;            // stereo output
     private const int BitsPerSample  = 16;
 
-    private AL? _al;
-    private ALContext? _alc;
-    private Device* _device;
-    private Context* _context;
+    private IntPtr _device;
+    private IntPtr _context;
     private bool _initialized;
     private bool _disposed;
 
@@ -31,26 +28,29 @@ public sealed unsafe class AudioEngine : IDisposable
 
         try
         {
-            _al  = AL.GetApi(true);
-            _alc = ALContext.GetApi(true);
+            _device = OpenALSoftNative.AlcOpenDevice(null);
+            if (_device == IntPtr.Zero) return;
+
+            _context = OpenALSoftNative.AlcCreateContext(_device, null);
+            if (_context == IntPtr.Zero)
+            {
+                ReleaseNativeHandles();
+                return;
+            }
+
+            if (OpenALSoftNative.AlcMakeContextCurrent(_context) == 0)
+            {
+                ReleaseNativeHandles();
+                return;
+            }
+
+            OpenALSoftNative.AlcProcessContext(_context);
+            _initialized = true;
         }
         catch
         {
-            _al = null;
-            _alc = null;
-            return;
+            ReleaseNativeHandles();
         }
-
-        _device = _alc!.OpenDevice(null);
-        if (_device == null) return;
-
-        _context = _alc.CreateContext(_device, null);
-        if (_context == null) return;
-
-        _alc.MakeContextCurrent(_context);
-        _alc.ProcessContext(_context);
-
-        _initialized = true;
     }
 
     public AudioClip? LoadClip(string filePath)
@@ -87,87 +87,149 @@ public sealed unsafe class AudioEngine : IDisposable
 
     public AudioSourceHandle CreateSource(AudioClip clip)
     {
-        if (!_initialized || _al == null)
-            return new AudioSourceHandle(0, clip, valid: false);
+        if (!_initialized)
+            return new AudioSourceHandle(0, 0, clip, valid: false);
 
-        uint buffer = _al.GenBuffer();
+        ClearOpenALErrors();
+        uint buffer = 0;
+        OpenALSoftNative.AlGenBuffers(1, &buffer);
+        if (buffer == 0 || OpenALSoftNative.AlGetError() != OpenALSoftNative.AlNoError)
+        {
+            DeleteBuffer(buffer);
+            return new AudioSourceHandle(0, 0, clip, valid: false);
+        }
+
         fixed (byte* p = clip.PcmData)
-            _al.BufferData(buffer, BufferFormat.Stereo16, p, clip.PcmData.Length, SampleRate);
-        uint source = _al.GenSource();
-        _al.SetSourceProperty(source, SourceInteger.Buffer, (int)buffer);
-        return new AudioSourceHandle(source, clip, valid: true);
+            OpenALSoftNative.AlBufferData(buffer, OpenALSoftNative.AlFormatStereo16, p, clip.PcmData.Length, SampleRate);
+        if (OpenALSoftNative.AlGetError() != OpenALSoftNative.AlNoError)
+        {
+            DeleteBuffer(buffer);
+            return new AudioSourceHandle(0, 0, clip, valid: false);
+        }
+
+        uint source = 0;
+        OpenALSoftNative.AlGenSources(1, &source);
+        if (source == 0 || OpenALSoftNative.AlGetError() != OpenALSoftNative.AlNoError)
+        {
+            DeleteSource(source);
+            DeleteBuffer(buffer);
+            return new AudioSourceHandle(0, 0, clip, valid: false);
+        }
+
+        OpenALSoftNative.AlSourcei(source, OpenALSoftNative.AlBuffer, (int)buffer);
+        if (OpenALSoftNative.AlGetError() != OpenALSoftNative.AlNoError)
+        {
+            DeleteSource(source);
+            DeleteBuffer(buffer);
+            return new AudioSourceHandle(0, 0, clip, valid: false);
+        }
+
+        return new AudioSourceHandle(source, buffer, clip, valid: true);
     }
 
     public void DestroySource(AudioSourceHandle handle)
     {
-        if (!_initialized || _al == null || !handle.IsValid) return;
-        _al.SourceStop(handle.SourceId);
-        _al.DeleteSource(handle.SourceId);
+        if (!_initialized || !handle.IsValid) return;
+        OpenALSoftNative.AlSourceStop(handle.SourceId);
+        DeleteSource(handle.SourceId);
+        DeleteBuffer(handle.BufferId);
     }
 
     public void SetSourceVolume(AudioSourceHandle handle, float volume)
     {
-        if (!_initialized || _al == null || !handle.IsValid) return;
-        _al.SetSourceProperty(handle.SourceId, SourceFloat.Gain, Math.Clamp(volume, 0f, 1f));
+        if (!_initialized || !handle.IsValid) return;
+        OpenALSoftNative.AlSourcef(handle.SourceId, OpenALSoftNative.AlGain, Math.Clamp(volume, 0f, 1f));
     }
 
     public void SetSourceLooping(AudioSourceHandle handle, bool loop)
     {
-        if (!_initialized || _al == null || !handle.IsValid) return;
-        _al.SetSourceProperty(handle.SourceId, SourceBoolean.Looping, loop);
+        if (!_initialized || !handle.IsValid) return;
+        OpenALSoftNative.AlSourcei(handle.SourceId, OpenALSoftNative.AlLooping, loop ? 1 : 0);
     }
 
     public void SetSourcePitch(AudioSourceHandle handle, float pitch)
     {
         if (!float.IsFinite(pitch) || pitch <= 0)
             throw new ArgumentOutOfRangeException(nameof(pitch));
-        if (!_initialized || _al == null || !handle.IsValid) return;
-        _al.SetSourceProperty(handle.SourceId, SourceFloat.Pitch, pitch);
+        if (!_initialized || !handle.IsValid) return;
+        OpenALSoftNative.AlSourcef(handle.SourceId, OpenALSoftNative.AlPitch, pitch);
     }
 
     public void SetSourceOffsetSeconds(AudioSourceHandle handle, float seconds)
     {
-        if (!_initialized || _al == null || !handle.IsValid) return;
-        _al.SetSourceProperty(handle.SourceId, SourceFloat.SecOffset, Math.Max(0f, seconds));
+        if (!_initialized || !handle.IsValid) return;
+        OpenALSoftNative.AlSourcef(handle.SourceId, OpenALSoftNative.AlSecondsOffset, Math.Max(0f, seconds));
     }
 
     public void PlaySource(AudioSourceHandle handle)
     {
-        if (!_initialized || _al == null || !handle.IsValid) return;
-        _al.SourcePlay(handle.SourceId);
+        if (!_initialized || !handle.IsValid) return;
+        OpenALSoftNative.AlSourcePlay(handle.SourceId);
     }
 
     public void PauseSource(AudioSourceHandle handle)
     {
-        if (!_initialized || _al == null || !handle.IsValid) return;
-        _al.SourcePause(handle.SourceId);
+        if (!_initialized || !handle.IsValid) return;
+        OpenALSoftNative.AlSourcePause(handle.SourceId);
     }
 
     public void StopSource(AudioSourceHandle handle)
     {
-        if (!_initialized || _al == null || !handle.IsValid) return;
-        _al.SourceStop(handle.SourceId);
+        if (!_initialized || !handle.IsValid) return;
+        OpenALSoftNative.AlSourceStop(handle.SourceId);
     }
 
     public bool IsSourcePlaying(AudioSourceHandle handle)
     {
-        if (!_initialized || _al == null || !handle.IsValid) return false;
-        _al.GetSourceProperty(handle.SourceId, GetSourceInteger.SourceState, out int state);
-        return (SourceState)state == SourceState.Playing;
+        if (!_initialized || !handle.IsValid) return false;
+        return OpenALSoftNative.GetSourceInteger(handle.SourceId, OpenALSoftNative.AlSourceState) == OpenALSoftNative.AlPlaying;
     }
 
     public bool IsSourcePaused(AudioSourceHandle handle)
     {
-        if (!_initialized || _al == null || !handle.IsValid) return false;
-        _al.GetSourceProperty(handle.SourceId, GetSourceInteger.SourceState, out int state);
-        return (SourceState)state == SourceState.Paused;
+        if (!_initialized || !handle.IsValid) return false;
+        return OpenALSoftNative.GetSourceInteger(handle.SourceId, OpenALSoftNative.AlSourceState) == OpenALSoftNative.AlPaused;
     }
 
     public float GetSourceOffsetSeconds(AudioSourceHandle handle)
     {
-        if (!_initialized || _al == null || !handle.IsValid) return 0f;
-        _al.GetSourceProperty(handle.SourceId, SourceFloat.SecOffset, out float offset);
-        return offset;
+        if (!_initialized || !handle.IsValid) return 0f;
+        return OpenALSoftNative.GetSourceFloat(handle.SourceId, OpenALSoftNative.AlSecondsOffset);
+    }
+
+    private static void ClearOpenALErrors()
+    {
+        while (OpenALSoftNative.AlGetError() != OpenALSoftNative.AlNoError) { }
+    }
+
+    private static void DeleteSource(uint source)
+    {
+        if (source != 0)
+            OpenALSoftNative.AlDeleteSources(1, &source);
+    }
+
+    private static void DeleteBuffer(uint buffer)
+    {
+        if (buffer != 0)
+            OpenALSoftNative.AlDeleteBuffers(1, &buffer);
+    }
+
+    private void ReleaseNativeHandles()
+    {
+        if (_context != IntPtr.Zero)
+        {
+            try { OpenALSoftNative.AlcMakeContextCurrent(IntPtr.Zero); } catch { }
+            try { OpenALSoftNative.AlcDestroyContext(_context); } catch { }
+            _context = IntPtr.Zero;
+        }
+
+        if (_device != IntPtr.Zero)
+        {
+            try { OpenALSoftNative.AlcCloseDevice(_device); } catch { }
+            _device = IntPtr.Zero;
+        }
+
+        _initialized = false;
     }
 
     private static AudioClip? DecodeWithFfmpeg(string filePath)
@@ -217,30 +279,13 @@ public sealed unsafe class AudioEngine : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        if (!_initialized) return;
 
         lock (_lock)
         {
             _clipCache.Clear();
         }
 
-        if (_alc != null && _context != null)
-        {
-            _alc.MakeContextCurrent(null);
-            _alc.DestroyContext(_context);
-            _context = null;
-        }
-        if (_alc != null && _device != null)
-        {
-            _alc.CloseDevice(_device);
-            _device = null;
-        }
-
-        _alc?.Dispose();
-        _al?.Dispose();
-        _alc = null;
-        _al = null;
-        _initialized = false;
+        ReleaseNativeHandles();
     }
 }
 
@@ -270,12 +315,19 @@ public sealed class AudioClip
 public readonly struct AudioSourceHandle
 {
     public readonly uint       SourceId;
+    public readonly uint       BufferId;
     public readonly AudioClip  Clip;
     public readonly bool       IsValid;
 
     public AudioSourceHandle(uint sourceId, AudioClip clip, bool valid)
+        : this(sourceId, 0, clip, valid)
+    {
+    }
+
+    public AudioSourceHandle(uint sourceId, uint bufferId, AudioClip clip, bool valid)
     {
         SourceId = sourceId;
+        BufferId = bufferId;
         Clip     = clip;
         IsValid  = valid;
     }

@@ -8,7 +8,6 @@ using MineImatorSimplyRemade.core.audio;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui.Panels;
-using Silk.NET.OpenAL;
 
 internal static partial class Program
 {
@@ -208,6 +207,8 @@ internal static partial class Program
         using var engine = new AudioEngine();
         engine.Initialize();
         Check(engine.IsInitialized, "OpenAL device initialization (use ALSOFT_DRIVERS=null for silent checks)");
+        Check(OpenALSoftNative.GetRendererName()?.Contains("OpenAL Soft", StringComparison.OrdinalIgnoreCase) == true,
+            "Native renderer is OpenAL Soft");
         typeof(Services).GetProperty(nameof(Services.AudioEngine))!.SetValue(null, engine);
         try
         {
@@ -227,9 +228,10 @@ internal static partial class Program
                     typeof(Timeline).GetField("_isPlaying", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(timeline, true);
                     timeline.SetCurrentFrame(10);
                     Check(engine.IsSourcePlaying(track.Source), "Native playback starts at the imported frame");
-                    var al = (AL)typeof(AudioEngine).GetField("_al", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(engine)!;
-                    al.GetSourceProperty(track.Source.SourceId, SourceFloat.Pitch, out float pitch);
-                    Near(2, pitch, "Native OpenAL source receives imported pitch");
+                    Near(2, OpenALSoftNative.GetSourceFloat(track.Source.SourceId, OpenALSoftNative.AlPitch),
+                        "Native OpenAL source receives imported pitch");
+                    Check(OpenALSoftNative.AlIsSource(track.Source.SourceId) != 0 && OpenALSoftNative.AlIsBuffer(track.Source.BufferId) != 0,
+                        "Native source and uploaded buffer are allocated");
                     Check(Math.Abs(engine.GetSourceOffsetSeconds(track.Source) - 0.5f) < 0.08f, "Native playback starts at source trim");
                     timeline.SetCurrentFrame(14);
                     Check(Math.Abs(engine.GetSourceOffsetSeconds(track.Source) - 0.3f) < 0.08f, "Seeking wraps pitched source time in loop extension");
@@ -238,7 +240,11 @@ internal static partial class Program
                 }
                 finally
                 {
+                    uint sourceId = track.Source.SourceId;
+                    uint bufferId = track.Source.BufferId;
                     timeline.RemoveAudioTrack(track);
+                    Check(OpenALSoftNative.AlIsSource(sourceId) == 0 && OpenALSoftNative.AlIsBuffer(bufferId) == 0,
+                        "Removing a track releases its native source and buffer");
                 }
             });
         }
