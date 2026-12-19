@@ -1,9 +1,46 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using GlmSharp;
 using Silk.NET.OpenGL;
 
 namespace MineImatorSimplyRemade.core.mdl;
+
+[StructLayout(LayoutKind.Explicit, Size = ByteSize)]
+public struct FillLightUniforms
+{
+    public const int Capacity = 8;
+    internal const int ShadowCapacity = 2;
+    private const int MatrixOffset = 16 + Capacity * 32;
+    internal const int ByteSize = MatrixOffset + ShadowCapacity * 64;
+
+    [InlineArray(Capacity * 2)]
+    private struct LightVectors { private vec4 _first; }
+
+    [InlineArray(ShadowCapacity)]
+    private struct ShadowMatrices { private mat4 _first; }
+
+    [FieldOffset(0)] private int _count;
+    [FieldOffset(4)] private int _shadowCount;
+    [FieldOffset(16)] private LightVectors _vectors;
+    [FieldOffset(MatrixOffset)] private ShadowMatrices _matrices;
+
+    internal readonly bool IsFull => _count == Capacity;
+    internal readonly int Count => _count;
+    internal readonly int ShadowCount => _shadowCount;
+
+    internal void Add(vec3 directionToLight, vec3 radiance, bool castsShadows = false)
+    {
+        float slot = castsShadows && _shadowCount < ShadowCapacity ? ++_shadowCount : 0f;
+        _vectors[_count * 2] = new vec4(directionToLight, slot);
+        _vectors[_count * 2 + 1] = new vec4(radiance, 0f);
+        _count++;
+    }
+
+    internal readonly vec4 DirectionAndShadowSlot(int index) => _vectors[index * 2];
+    internal void SetShadowMatrix(int slot, mat4 matrix) => _matrices[slot - 1] = matrix;
+}
 
 /// <summary>
 /// Manages a single shared GL uniform buffer object (UBO) for scene-constant
@@ -14,28 +51,8 @@ namespace MineImatorSimplyRemade.core.mdl;
 /// baked in) before upload, so the shader reads them directly as-is — matching
 /// the original per-mesh uniform behaviour exactly.
 ///
-/// std140 layout (size = 320 bytes):
-///   mat4  uView                  [  0.. 63]
-///   mat4  uProj                  [ 64..127]
-///   mat4  uLightSpaceMatrix      [128..191]
-///   vec3  uAmbient               [192..203]
-///   float _pad0                  [204..207]
-///   vec3  uLightDir              [208..219]
-///   float _pad1                  [220..223]
-///   vec3  uLightColor            [224..235]
-///   float _pad2                  [236..239]
-///   vec3  uSunFillLightDir       [240..251]
-///   float _pad3                  [252..255]
-///   vec3  uSunFillLightColor     [256..267]
-///   float _pad4                  [268..271]
-///   vec3  uMoonFillLightDir      [272..283]
-///   float _pad5                  [284..287]
-///   vec3  uMoonFillLightColor    [288..299]
-///   float _pad6                  [300..303]
-///   int   uShadowDebugMode       [304..307]
-///   int   uMainLightCastsShadows [308..311]
-///   int   uSunFillLightCastsShadows [312..315]
-///   int   uMoonFillLightCastsShadows [316..319]
+/// The std140 block stores the matrix and built-in lighting in the first
+/// 192 bytes, followed by the custom fill counts, vec4 direction/color pairs and shadow matrices.
 /// </summary>
 public sealed class SceneUniformBuffer : IDisposable
 {
@@ -43,7 +60,8 @@ public sealed class SceneUniformBuffer : IDisposable
     private uint _ubo;
     private const uint BindingPoint = 0;
 
-    private readonly byte[] _data = new byte[192];
+    private const int FillLightsOffset = 192;
+    private readonly byte[] _data = new byte[FillLightsOffset + FillLightUniforms.ByteSize];
     private int _lastHash;
     private readonly HashSet<uint> _linkedPrograms = new();
 
@@ -100,7 +118,8 @@ public sealed class SceneUniformBuffer : IDisposable
         int   shadowDebugMode,
         bool  mainLightCastsShadows,
         bool  sunFillLightCastsShadows,
-        bool  moonFillLightCastsShadows)
+        bool  moonFillLightCastsShadows,
+        in FillLightUniforms fillLights = default)
     {
         EnsureBufferCreated();
 
@@ -116,6 +135,7 @@ public sealed class SceneUniformBuffer : IDisposable
         WriteInt(180, mainLightCastsShadows ? 1 : 0);
         WriteInt(184, sunFillLightCastsShadows ? 1 : 0);
         WriteInt(188, moonFillLightCastsShadows ? 1 : 0);
+        MemoryMarshal.Write(_data.AsSpan(FillLightsOffset), in fillLights);
 
         int hash = HashData();
         if (hash != _lastHash)

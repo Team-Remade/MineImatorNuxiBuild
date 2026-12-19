@@ -138,21 +138,21 @@ public partial class PropertiesPanel
         ImGui.BeginDisabled(baking);
         Vector3 gravity = new(world.GravityX, world.GravityY, world.GravityZ);
         float speed = world.Speed;
-        int substeps = world.Substeps, iterations = world.SolverIterations, start = world.StartFrame;
+        int substeps = world.Substeps, iterations = world.SolverIterations;
         bool changed = ImGui.DragFloat3(Localization.T("text.rigid_body.gravity"), ref gravity, 0.1f, -1000f, 1000f, "%.2f",
             ImGuiSliderFlags.AlwaysClamp);
         changed |= ImGui.DragFloat(Localization.T("text.rigid_body.speed"), ref speed, 0.01f, 0f, 100f, "%.2f",
             ImGuiSliderFlags.AlwaysClamp);
         changed |= ImGui.SliderInt(Localization.T("text.rigid_body.substeps"), ref substeps, 1, 100);
         changed |= ImGui.SliderInt(Localization.T("text.rigid_body.iterations"), ref iterations, 1, 100);
-        changed |= ImGui.DragInt(Localization.T("text.rigid_body.start_frame"), ref start, 1f, 0,
-            Math.Max(0, Timeline?.MaxFrames ?? 0), "%d", ImGuiSliderFlags.AlwaysClamp);
+        var range = new SimulationBakeRange(world.StartFrame, world.EndFrame);
+        changed |= DrawSimulationBakeRange(ref range);
         if (changed)
         {
             var updated = world with
             {
                 GravityX = gravity.X, GravityY = gravity.Y, GravityZ = gravity.Z, Speed = speed,
-                Substeps = substeps, SolverIterations = iterations, StartFrame = Math.Max(0, start)
+                Substeps = substeps, SolverIterations = iterations, StartFrame = range.StartFrame, EndFrame = range.EndFrame
             };
             try
             {
@@ -184,5 +184,67 @@ public partial class PropertiesPanel
         }
         ImGui.PopID();
         ImGui.TreePop();
+    }
+
+    private bool DrawSimulationBakeRange(ref SimulationBakeRange range)
+    {
+        int max = Math.Clamp(Timeline?.MaxFrames ?? 0, 0, 1000000);
+        var (start, end) = range.Resolve(max);
+        bool timelineEnd = range.EndFrame == null;
+        bool changed = ImGui.SliderInt(Localization.T("text.physics.bake_start"), ref start, 0, max,
+            "%d", ImGuiSliderFlags.AlwaysClamp);
+        changed |= ImGui.Checkbox(Localization.T("text.physics.bake_timeline_end"), ref timelineEnd);
+        ImGui.BeginDisabled(timelineEnd);
+        changed |= ImGui.SliderInt(Localization.T("text.physics.bake_end"), ref end, 0, max,
+            "%d", ImGuiSliderFlags.AlwaysClamp);
+        ImGui.EndDisabled();
+        if (changed) range = new(start, timelineEnd ? null : Math.Max(start, end));
+        return changed;
+    }
+
+    private void DrawRagdollModifier(SceneObject owner, int index)
+    {
+        var modifier = owner.Modifiers[index];
+        bool enabled = modifier.Enabled;
+        ImGui.BeginDisabled(Viewport?.IsPhysicsBaking == true);
+        string channel = $"modifier.{modifier.Id}.enabled";
+        if (ImGui.Checkbox(Localization.DisplayLabel("Enabled"), ref enabled))
+        {
+            owner.Modifiers[index] = modifier with { Enabled = enabled };
+            Timeline?.RecordAutoKeyframe(owner, channel);
+            ProjectManager.Instance.SetDirty(true);
+        }
+        RegisterPropertyContext(channel);
+        ImGui.EndDisabled();
+        UiText.Wrapped(Localization.T("text.ragdoll.help"));
+        if (modifier.RagdollBakes?.Values.FirstOrDefault() is { } bake)
+        {
+            if (RigidBodyEvaluation.IsRagdollStale(owner, modifier, Timeline?.Framerate ?? 30f))
+                UiText.Wrapped(Localization.T("text.ragdoll.stale"));
+            else ImGui.TextUnformatted(Localization.Format("text.rigid_body.baked_range", bake.StartFrame,
+                bake.StartFrame + bake.Frames.Length - 1));
+        }
+        DrawRigidBodyWorld();
+    }
+
+    private void DrawRagdollBone(SceneObject obj)
+    {
+        if (obj is not BoneSceneObject bone) return;
+        for (var parent = bone.Parent; parent != null; parent = parent.Parent)
+        {
+            if (!RigidBodyEvaluation.IsRagdollModel(parent)) continue;
+            if (!ImGui.CollapsingHeader(Localization.T("text.ragdoll.title"))) return;
+            bool excluded = bone.ExcludeFromRagdoll;
+            ImGui.BeginDisabled(Viewport?.IsPhysicsBaking == true);
+            if (ImGui.Checkbox(Localization.T("text.ragdoll.exclude_bone"), ref excluded))
+            {
+                bone.ExcludeFromRagdoll = excluded;
+                Timeline?.ApplyKeyframesAtCurrentFrame();
+                ProjectManager.Instance.SetDirty(true);
+            }
+            if (ImGui.IsItemHovered()) UiText.Tooltip(Localization.T("text.ragdoll.exclude_bone_help"));
+            ImGui.EndDisabled();
+            return;
+        }
     }
 }

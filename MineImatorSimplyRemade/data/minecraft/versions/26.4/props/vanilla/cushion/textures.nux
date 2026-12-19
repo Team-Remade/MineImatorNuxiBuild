@@ -1,0 +1,13 @@
+{
+  "default": "..\\..\\..\\textures\\entity\\cushion\\red_cushion.png",
+  "variants": [
+    {
+      "name": "Default",
+      "file": "..\\..\\..\\textures\\entity\\cushion\\red_cushion.png"
+    },
+    {
+      "name": "Custom",
+      "custom": true
+    }
+  ]
+}

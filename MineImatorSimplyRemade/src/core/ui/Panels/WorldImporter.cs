@@ -4,12 +4,12 @@ using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.project;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemade.core.world;
 using MineImatorSimplyRemade.gizmo;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using NativeFileDialogSharp;
-using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
 using StbImageSharp;
 
@@ -34,14 +34,13 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
     private readonly PreviewRenderer _renderer = new(gl, 512) { AutoRotateSpeed = 0, Distance = 2.2f };
     private readonly Camera _camera = new() { Far = 4096 };
     private readonly Input _flightInput = new(24);
-    private WindowHandle* _flightWindow;
+    private IntPtr _flightWindow;
     private vec3 _worldOrigin;
     private bool _cameraInitialized;
     private int? _initialHeight;
     private bool _streamingPaused;
     private bool _restartStreaming;
     private Vector2 _viewportPosition, _viewportSize;
-    public Glfw? GlfwApi { get; set; }
     public bool IsOpen => _open;
     private bool _open;
     private List<MinecraftWorld> _worlds = [];
@@ -536,8 +535,7 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
         string? invalid = SelectionError();
         if (invalid != null) UiText.Wrapped(Localization.DisplayText(invalid));
         else if (Selection.Count > LargeSelectionWarningThreshold)
-            UiText.Wrapped(Localization.Label("text.panel.world_importer.large_selection_warning",
-                "Large selections use substantial memory and may take a long time to import and build."));
+            UiText.Wrapped(Localization.T("text.panel.world_importer.large_selection_warning"));
         if (ImGui.Button(Localization.Label("text.panel.world_importer.done", "Done"))) ImGui.CloseCurrentPopup();
         ImGui.EndPopup();
     }
@@ -629,8 +627,7 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
         if (ImGui.Button(Localization.Label("text.panel.world_importer.import_selected_area", "Import selected area"), new Vector2(240, 42))) StartRead(preview: false);
         ImGui.EndDisabled();
         if (SelectionError() == null && Selection.Count > LargeSelectionWarningThreshold && ImGui.IsItemHovered())
-            UiText.Tooltip(Localization.Label("text.panel.world_importer.large_selection_warning",
-                "Large selections use substantial memory and may take a long time to import and build."));
+            UiText.Tooltip(Localization.T("text.panel.world_importer.large_selection_warning"));
         if (!ProjectManager.Instance.HasProject)
             ImGui.TextUnformatted(Localization.T("text.panel.world_importer.open_a_project_before_importing"));
         else if (_unknown.Length > 0 && !_allowUnknown)
@@ -724,9 +721,7 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
             }
             gl.GenTextures(1, out _playerHeadTexture);
             gl.BindTexture(GLEnum.Texture2D, _playerHeadTexture);
-            fixed (byte* data = pixels)
-                gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, (uint)pixelsPerSide, (uint)pixelsPerSide, 0,
-                    GLEnum.Rgba, GLEnum.UnsignedByte, data);
+            graphics.VeldridTextureAssets.Upload(gl, _playerHeadTexture, pixels, (uint)pixelsPerSide, (uint)pixelsPerSide);
             gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
             gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
             gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)GLEnum.ClampToEdge);
@@ -761,31 +756,12 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
                 continue;
             var a = corners[i];
             var b = corners[i | bit];
-            if (!ClipSelectionEdge(ref a, ref b)) continue;
+            if (!Camera.ClipSegment(ref a, ref b)) continue;
             var start = position + new Vector2(a.x / a.w + 1, 1 - a.y / a.w) * size * 0.5f;
             var end = position + new Vector2(b.x / b.w + 1, 1 - b.y / b.w) * size * 0.5f;
             edges.Add((start, end));
         }
         return edges;
-    }
-
-    private static bool ClipSelectionEdge(ref vec4 a, ref vec4 b)
-    {
-        // Clip in homogeneous space before dividing by W, including edges crossing behind the eye.
-        for (int plane = 0; plane < 6; plane++)
-        {
-            int axis = plane / 2;
-            int sign = (plane & 1) == 0 ? 1 : -1;
-            float da = a.w + sign * a[axis], db = b.w + sign * b[axis];
-            if (da < 0 && db < 0) return false;
-            if (da < 0 || db < 0)
-            {
-                var intersection = a + (b - a) * (da / (da - db));
-                if (da < 0) a = intersection;
-                else b = intersection;
-            }
-        }
-        return a.w > 0 && b.w > 0;
     }
 
     private (int X, int Y, int Z)? Pick(Vector2 mouse, Vector2 position, Vector2 size)
@@ -930,12 +906,16 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
         if (!focused ||
             !ImGui.IsMouseDown(ImGuiMouseButton.Right) || io.WantTextInput || Keybinds.IsCapturing || !_cameraInitialized)
             StopFlying();
-        if (!focused || io.WantTextInput || Keybinds.IsCapturing || GlfwApi == null || !_cameraInitialized) return;
-        var handle = (WindowHandle*)ImGui.GetWindowViewport().PlatformHandle;
-        if (handle == null) return;
+        if (!focused || io.WantTextInput || Keybinds.IsCapturing || !_cameraInitialized) return;
+        IntPtr handle = SdlPlatform.GetWindowFromPlatformHandle((IntPtr)ImGui.GetWindowViewport().PlatformHandle);
+        if (handle == IntPtr.Zero)
+        {
+            StopFlying();
+            return;
+        }
         if (_flightInput.IsFreeFlyActive && _flightWindow != handle) StopFlying();
         _flightWindow = handle;
-        _flightInput.ProcessFreeFlyInput(_camera, GlfwApi, handle, _viewportPosition, _viewportSize, io.MousePos,
+        _flightInput.ProcessFreeFlyInput(_camera, handle, _viewportPosition, _viewportSize, io.MousePos,
             hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Right), ImGui.IsMouseReleased(ImGuiMouseButton.Right),
             Keybinds.Down("flyForward"), Keybinds.Down("flyBackward"),
             Keybinds.Down("flyLeft"), Keybinds.Down("flyRight"),
@@ -957,7 +937,7 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
     private void StopFlying()
     {
         _flightInput.StopFreeFly();
-        _flightWindow = null;
+        _flightWindow = IntPtr.Zero;
     }
 
     private void CancelReading()
@@ -1626,7 +1606,7 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
         _specialBlocks = null;
         ClearPreview();
         _renderer.Dispose();
-        if (_playerHeadTexture != 0) gl.DeleteTexture(_playerHeadTexture);
+        if (_playerHeadTexture != 0) graphics.VeldridTextureAssets.Delete(gl, _playerHeadTexture);
         _playerHeadTexture = 0;
         _playerHeadTextureLoaded = false;
     }

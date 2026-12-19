@@ -6,9 +6,19 @@ namespace MineImatorSimplyRemade.core.ui.Panels;
 
 public partial class Timeline
 {
-    internal void SampleClothFrame(int frame, Action sample) => SamplePhysicsFrame(frame, sample, includeWiggle: true);
+    internal void SampleClothFrame(int frame, Action sample) =>
+        SamplePhysicsFrameCore(frame, sample, includeWiggle: true, wiggleSampler: null);
 
-    internal void SamplePhysicsFrame(int frame, Action sample, bool includeWiggle)
+    internal void SampleClothFrameWithWiggleSampler(int frame, Action sample, WiggleSamplingState wiggleSampler) =>
+        SamplePhysicsFrameCore(frame, sample, includeWiggle: true, wiggleSampler);
+
+    internal void SamplePhysicsFrame(int frame, Action sample, bool includeWiggle) =>
+        SamplePhysicsFrameCore(frame, sample, includeWiggle, wiggleSampler: null);
+
+    internal void SamplePhysicsFrameWithWiggleSampler(int frame, Action sample, bool includeWiggle,
+        WiggleSamplingState wiggleSampler) => SamplePhysicsFrameCore(frame, sample, includeWiggle, wiggleSampler);
+
+    private void SamplePhysicsFrameCore(int frame, Action sample, bool includeWiggle, WiggleSamplingState? wiggleSampler)
     {
         using var profile = FrameProfiler.Shared.Measure(ProfileStage.ClothTimelineSampling);
         static bool GeometryChannel(string path) => path.StartsWith("position.", StringComparison.Ordinal) ||
@@ -41,7 +51,7 @@ public partial class Timeline
             _currentFrame = frame;
             ApplyKeyframeChannels(GeometryChannel, owners);
             if (Viewport != null) InverseKinematicsSolver.Evaluate(Viewport.SceneObjects, _currentFrame, Framerate);
-            if (includeWiggle) Viewport?.UpdateWiggle(requireBake: true);
+            if (includeWiggle) Viewport?.UpdateWiggleWithSamplingState(throwOnError: true, samplingState: wiggleSampler);
             sample();
         }
         finally
@@ -49,6 +59,7 @@ public partial class Timeline
             _currentFrame = previous;
             foreach (var (owner, path, value) in saved) SetPropertyValue(owner, path, value);
             if (Viewport != null) InverseKinematicsSolver.Evaluate(Viewport.SceneObjects, _currentFrame, Framerate);
+            if (includeWiggle) Viewport?.UpdateWiggle();
         }
     }
 }

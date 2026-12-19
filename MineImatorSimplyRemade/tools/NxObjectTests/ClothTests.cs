@@ -7,6 +7,7 @@ using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -293,19 +294,12 @@ internal static partial class Program
         var roots = manifest.SceneObjects.Where(root => Entries(root).Any(entry =>
             entry.Modifiers?.Any(m => m.Type == SceneModifierType.Cloth && m.Enabled) == true)).ToArray();
         Check(roots.Length != 0, "Project contains enabled cloth");
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Cloth project regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Cloth project regression", 64, 64);
+        Check(glContext != null, "OpenGL context");
         var meshes = new HashSet<Mesh>();
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             var loader = MineImatorLoader.Instance;
             loader.Initialize(gl);
             MineImatorSimplyRemade.BlockRegistry.Initialize();
@@ -370,8 +364,7 @@ internal static partial class Program
         finally
         {
             foreach (var mesh in meshes) mesh.Dispose();
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 
@@ -634,6 +627,23 @@ internal static partial class Program
                 "Clear bake removes saved frames and restores source geometry");
             At(30);
             Check(ReferenceEquals(mesh.Vertices, mesh.RenderVertices), "Cleared cloth stays unsimulated during playback");
+            var project = ProjectManager.Instance.Manifest.Settings;
+            var previousRange = project.ClothBakeRange;
+            try
+            {
+                project.ClothBakeRange = new(7, 18);
+                Check(BakeClothAndWait(viewport), "Cloth bakes an explicit range: " + viewport.ClothError);
+                var ranged = obj.Modifiers[0].ClothBake!;
+                Equal(7, ranged.StartFrame, "Cloth records its nonzero start");
+                Equal(12, ranged.Frames.Length, "Cloth includes both selected endpoints");
+                Check(mesh.RenderVertices.SequenceEqual(ranged.GetMeshVertices(18, 0)), "Cloth holds its final deformation");
+                At(6);
+                Check(ReferenceEquals(mesh.Vertices, mesh.RenderVertices), "Seeking before start restores cloth source geometry");
+                At(7);
+                for (int i = 0; i < patch.Vertices.Length; i++)
+                    Near(patch.Vertices[i], mesh.RenderVertices[i], "Cloth begins from undeformed source geometry");
+            }
+            finally { project.ClothBakeRange = previousRange; }
         }
         finally { instance.SetValue(null, previous); }
     }
@@ -774,8 +784,8 @@ internal static partial class Program
                 "Collider and timeline edits never rebuild cloth in playback");
             playhead.SetValue(timeline, 11);
             update();
-            Check(viewport.ClothError != null && ReferenceEquals(mesh.Vertices, mesh.RenderVertices),
-                "Frames outside the saved bake report an error rather than simulating");
+            Check(viewport.ClothError == null && mesh.RenderVertices.SequenceEqual(cached!.GetMeshVertices(10, 0)),
+                "Frames after the bake hold the last geometry instead of simulating");
             playhead.SetValue(timeline, 0);
             timeline.SetFrameRate(60);
             update();
@@ -816,7 +826,7 @@ internal static partial class Program
             timeline.AddKeyframeForProperty(obj, "bend.x", 10);
             typeof(Timeline).GetField("_currentFrame", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(timeline, 10);
             var build = typeof(MineImatorSimplyRemade.core.graphics.VeldridSceneRenderer)
-                .GetMethod("BuildVertices", BindingFlags.Static | BindingFlags.NonPublic)!;
+                .GetMethod("BuildVertices", BindingFlags.Static | BindingFlags.NonPublic, null, [typeof(Mesh)], null)!;
             vec3[] Evaluated() => ((MineImatorSimplyRemade.core.graphics.VeldridVertex[])build.Invoke(null, [mesh])!)
                 .Select(v => v.Position).ToArray();
             var bent = Evaluated();
@@ -881,13 +891,13 @@ internal static partial class Program
             var collect = typeof(Viewport).GetMethod("CollectClothColliders", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var sample = typeof(Timeline).GetMethod("SampleClothFrame", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var build = typeof(MineImatorSimplyRemade.core.graphics.VeldridSceneRenderer)
-                .GetMethod("BuildVertices", BindingFlags.Static | BindingFlags.NonPublic)!;
+                .GetMethod("BuildVertices", BindingFlags.Static | BindingFlags.NonPublic, null, [typeof(Mesh)], null)!;
             var objects = new SceneObject[] { bent, root, bone };
             foreach (int frame in new[] { 0, 10, 5, 10 })
             {
                 Action check = () =>
                 {
-                    var triangles = (List<ClothTriangle>)collect.Invoke(viewport, [objects, new HashSet<Mesh>()])!;
+                    var triangles = (List<ClothTriangle>)collect.Invoke(viewport, [objects, new HashSet<Mesh>(), null])!;
                     Equal(2, triangles.Count, "Animated collider collection preserves both meshes");
                     var vertices = (MineImatorSimplyRemade.core.graphics.VeldridVertex[])build.Invoke(null, [bentMesh])!;
                     var expectedBent = vertices.Select(v => (bent.GetWorldMatrix() * new vec4(v.Position, 1)).xyz).ToArray();
@@ -1032,18 +1042,11 @@ internal static partial class Program
 
     private static unsafe void ClothGraphics(Fixture f)
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Cloth GPU regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Cloth GPU regression", 64, 64);
+        Check(glContext != null, "OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var ubo = new SceneUniformBuffer(gl);
             Mesh.SceneUBO = ubo;
             Mesh.ShadowsEnabled = false;
@@ -1102,7 +1105,7 @@ internal static partial class Program
         finally
         {
             Mesh.SceneUBO = null;
-            glfw.DestroyWindow(window); glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 
@@ -1148,8 +1151,69 @@ internal static partial class Program
                     Near(surface.Vertices[vertex.Vertex], result[vertex.Vertex], "Dense plane pins remain fixed");
                 Check(result.All(p => float.IsFinite(p.x) && float.IsFinite(p.y) && float.IsFinite(p.z)), "Dense loader plane remains finite");
                 ClothCpuBentPlane(gl, texture);
+                CpuBentPlaneRefresh(gl, texture);
             }
             finally { gl.DeleteTexture(texture); }
+    }
+
+    /// <summary>
+    /// CPU-bent planes are rebuilt when their bend changes. A keyframe pass applies each axis separately, so
+    /// the rebuild is batched; an unchanged angle must not rebuild, and replaced meshes must release their GPU buffers.
+    /// </summary>
+    private static void CpuBentPlaneRefresh(Silk.NET.OpenGL.GL gl, uint texture)
+    {
+        var meshes = new HashSet<Mesh>();
+        try
+        {
+            MineImatorLoader.Instance.Initialize(gl);
+            var vao = typeof(Mesh).GetField("_vao", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            MiBoneSceneObject Build()
+            {
+                var shape = new MiShape { Type = "plane", ThreeD = true, Bend = true, From = [0, 0, 0], To = [8, 8, 0] };
+                var bone = BendBone("Refreshed CPU-bent plane", new(45, 0, 0));
+                bone.RegisterShapeData(new()
+                {
+                    PartName = "plane", ShapeIndex = 0, Shape = shape, Model = new() { TextureSize = [32, 32] },
+                    TextureId = texture, AccumulatedScale = vec3.Ones, ModelBendStyle = BendStyle.Realistic
+                });
+                bone.RegenerateMeshes(false);
+                meshes.UnionWith(bone.Visuals);
+                return bone;
+            }
+            var bone = Build();
+            var reference = Build();
+            var original = bone.Visuals.Single();
+            Check(original.GpuBend == null, "Refresh fixture uses the CPU-bent plane path");
+            Check((uint)vao.GetValue(original)! != 0, "A built mesh owns GPU buffers");
+
+            using (MiBoneSceneObject.BeginBendRefreshBatch())
+            {
+                bone.SetEditableBendAngle(new(20, 0, 0));
+                bone.SetEditableBendAngle(new(70, 0, 0));
+                Check(ReferenceEquals(original, bone.Visuals.Single()), "A bend batch defers the rebuild");
+            }
+            var rebuilt = bone.Visuals.Single();
+            meshes.UnionWith(bone.Visuals);
+            Check(!ReferenceEquals(original, rebuilt), "Ending the batch rebuilds the bent geometry");
+            Check((uint)vao.GetValue(original)! == 0, "The replaced mesh releases its GPU buffers");
+
+            reference.SetEditableBendAngle(new(70, 0, 0));
+            meshes.UnionWith(reference.Visuals);
+            var expected = reference.Visuals.Single();
+            Equal(expected.Vertices.Count, rebuilt.Vertices.Count, "Batched and immediate rebuilds have the same vertex count");
+            for (int i = 0; i < expected.Vertices.Count; i++)
+                Near(expected.Vertices[i], rebuilt.Vertices[i], "A batched rebuild matches an immediate one");
+
+            bone.SetEditableBendAngle(new(70, 0, 0));
+            Check(ReferenceEquals(rebuilt, bone.Visuals.Single()), "Setting the current bend again does not rebuild");
+            using (MiBoneSceneObject.BeginBendRefreshBatch())
+                bone.SetEditableBendAngle(new(70, 0, 0));
+            Check(ReferenceEquals(rebuilt, bone.Visuals.Single()), "A batch that leaves the bend unchanged does not rebuild");
+            bone.SetEditableBendAngle(new(10, 0, 0));
+            Check(!ReferenceEquals(rebuilt, bone.Visuals.Single()), "Changing the bend outside a batch still rebuilds");
+            meshes.UnionWith(bone.Visuals);
+        }
+        finally { foreach (var mesh in meshes) mesh.Dispose(); }
     }
 
     private static void ClothCpuBentPlane(Silk.NET.OpenGL.GL gl, uint texture)

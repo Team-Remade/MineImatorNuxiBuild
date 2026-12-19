@@ -26,7 +26,8 @@ public partial class Timeline
     {
         if ((IsWindowHovered || HasEditFocus) && !RetimingBlocksInput && !ImGui.IsAnyItemActive() &&
             !_isDraggingKeyframe && !_isDragSelecting && !_isDraggingPlayhead &&
-            !_isDraggingPlaybackRegion && !_isDraggingMarker && !_isDraggingAudioClip &&
+            !_isDraggingPlaybackRegion && _draggedPlaybackRegionHandle < 0 &&
+            !_isDraggingMarker && !_isDraggingAudioClip &&
             Keybinds.Pressed("scaleKeyframes"))
             BeginKeyframeRetiming(KeyframeRetimingMode.Scale, _currentFrame, 0);
     }

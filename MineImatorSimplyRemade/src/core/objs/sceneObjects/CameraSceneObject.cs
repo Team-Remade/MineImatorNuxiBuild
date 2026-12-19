@@ -175,8 +175,14 @@ public class CameraSceneObject : SceneObject
             case CameraEffectType.HeatDistort:
                 Effects.Add(new CameraEffect { Type = CameraEffectType.HeatDistort });
                 break;
+            case CameraEffectType.Vhs:
+                Effects.Add(new CameraEffect { Type = CameraEffectType.Vhs });
+                break;
             case CameraEffectType.CinematicBars:
                 Effects.Add(new CameraEffect { Type = CameraEffectType.CinematicBars });
+                break;
+            case CameraEffectType.MotionBlur:
+                Effects.Add(new CameraEffect { Type = CameraEffectType.MotionBlur });
                 break;
         }
     }
@@ -195,9 +201,11 @@ public class CameraSceneObject : SceneObject
             Distort = source.Distort.Clone(),
             Pixelate = source.Pixelate.Clone(),
             HeatDistort = source.HeatDistort.Clone(),
+            Vhs = source.Vhs.Clone(),
             CinematicBars = source.CinematicBars.Clone(),
             Outline = source.Outline.Clone(),
             ColorCorrection = source.ColorCorrection.Clone(),
+            MotionBlur = source.MotionBlur.Clone(),
             Shake = new CameraShakeSettings
             {
                 Mode = source.Shake.Mode,

@@ -154,9 +154,7 @@ public static class TerrainAtlas
         byte[] pixels = OpaqueLeaves ? CreateOpaqueLeafPixels(source.Pixels) : source.Pixels;
         int previous = _gl.GetInteger(GLEnum.TextureBinding2D);
         _gl.BindTexture(GLEnum.Texture2D, texture);
-        fixed (byte* data = pixels)
-            _gl.TexSubImage2D(GLEnum.Texture2D, 0, 0, 0, (uint)source.Width, (uint)source.Height,
-                PixelFormat.Rgba, GLEnum.UnsignedByte, data);
+        core.graphics.VeldridTextureAssets.Upload(_gl, texture, pixels, (uint)source.Width, (uint)source.Height, replacePixels: true);
         _gl.BindTexture(GLEnum.Texture2D, (uint)previous);
         if (Textures.TryGetValue(source.Key, out uint atlasTexture) && atlasTexture == texture)
             TilePixels[source.Key] = pixels;
@@ -233,7 +231,7 @@ public static class TerrainAtlas
 
         // Reinitialize safely when called multiple times.
         foreach (uint tex in Textures.Values)
-            _gl.DeleteTexture(tex);
+            core.graphics.VeldridTextureAssets.Delete(_gl, tex);
         Textures.Clear();
         TilePixels.Clear();
         AnimatedTextures.Clear();
@@ -517,18 +515,13 @@ public static class TerrainAtlas
         if (Textures.TryGetValue(key, out uint oldTexId) && oldTexId != 0)
         {
             _leafTextures.Remove(oldTexId);
-            _gl.DeleteTexture(oldTexId);
+            core.graphics.VeldridTextureAssets.Delete(_gl, oldTexId);
         }
 
         uint texId = _gl.GenTexture();
         _gl.BindTexture(GLEnum.Texture2D, texId);
 
-        fixed (byte* ptr = pixels)
-        {
-            _gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba,
-                           (uint)width, (uint)height, 0,
-                           PixelFormat.Rgba, GLEnum.UnsignedByte, ptr);
-        }
+        core.graphics.VeldridTextureAssets.Upload(_gl, texId, pixels, (uint)width, (uint)height);
 
         var wrapMode = hasAnim ? TextureWrapMode.ClampToEdge : TextureWrapMode.Repeat;
         _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Nearest);

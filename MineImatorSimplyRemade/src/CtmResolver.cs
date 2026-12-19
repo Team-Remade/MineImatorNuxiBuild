@@ -1,186 +1,196 @@
+using GlmSharp;
+
 namespace MineImatorSimplyRemade;
 
-public class CtmResolvedTile
+internal static class CtmResolver
 {
-    public uint TextureId { get; init; }
-    public float UMin { get; init; }
-    public float VMin { get; init; }
-    public float UMax { get; init; }
-    public float VMax { get; init; }
-    public int TileIndex { get; init; }
-}
+    // OptiFine's 47-tile template, in tile order. Bits: L, R, T, B, TL, TR, BR, BL.
+    private static ReadOnlySpan<byte> StandardMasks =>
+    [
+        0, 2, 3, 1, 10, 9, 14, 11, 47, 79, 159, 63,
+        8, 74, 203, 137, 6, 5, 7, 13, 31, 143, 207, 111,
+        12, 110, 255, 157, 78, 139, 46, 75, 191, 127, 175, 95,
+        4, 38, 55, 21, 39, 29, 23, 141, 223, 239, 15
+    ];
 
-public static class CtmResolver
-{
-    public static CtmResolvedTile? Resolve(string blockName, string textureKey, string faceName,
-                                           int tx, int ty, int tz,
-                                           int tileX, int tileY, int tileZ,
-                                           string resourcePackId)
+    internal static int TileCount(CtmProperties rule)
     {
-        var rule = CtmAtlas.FindRule(blockName, textureKey, resourcePackId, rule => FaceMatchesRule(faceName, rule));
-        if (rule == null)
+        long count = rule.Method switch
         {
-            return null;
-        }
-
-        int tileIndex = ComputeTileIndex(rule, faceName, tx, ty, tz, tileX, tileY, tileZ);
-
-        if (tileIndex < 0 || tileIndex >= rule.Tiles.Count)
-        {
-            tileIndex = 0;
-        }
-
-        uint texId = CtmAtlas.ResolveTileTexture(rule, tileIndex, resourcePackId, blockName);
-        if (texId == 0)
-        {
-            return null;
-        }
-
-
-        return new CtmResolvedTile
-        {
-            TextureId = texId,
-            UMin = 0f,
-            VMin = 0f,
-            UMax = 1f,
-            VMax = 1f,
-            TileIndex = tileIndex
+            "ctm" => 47,
+            "ctm_compact" => 5,
+            "horizontal" or "vertical" => 4,
+            "fixed" or "top" => 1,
+            "random" => rule.Tiles.Count,
+            "repeat" when rule.Width > 0 && rule.Height > 0 => (long)rule.Width * rule.Height,
+            _ => 0
         };
+        return count <= rule.Tiles.Count ? (int)count : 0;
     }
+
+    internal static bool TryResolve(string blockName, string textureKey, string faceName, string worldFaceName,
+        ivec3 cell, ivec3 size, ivec3 right, ivec3 down, string resourcePackId, uint baseTexture, Span<uint> textures)
+    {
+        var rule = FindRule(blockName, textureKey, faceName, resourcePackId);
+        if (rule == null)
+            return false;
+
+        Span<int> tiles = stackalloc int[4];
+        string selectionFace = rule.Method is "repeat" or "random" ? worldFaceName : faceName;
+        if (!TrySelectTiles(rule, new RepeatedNeighbors(cell, size), selectionFace, cell, right, down, tiles))
+            return false;
+
+        for (int i = 0; i < tiles.Length; i++)
+        {
+            int previous = tiles[..i].IndexOf(tiles[i]);
+            uint texture = previous >= 0 ? textures[previous] :
+                CtmProperties.UsesBaseTile(rule.Tiles[tiles[i]]) ? baseTexture :
+                CtmAtlas.ResolveTileTexture(rule, tiles[i], resourcePackId, blockName);
+            if (texture == 0)
+                return false;
+            textures[i] = texture;
+        }
+        return true;
+    }
+
+    internal static CtmProperties? FindRule(string blockName, string textureKey, string faceName, string resourcePackId) =>
+        CtmAtlas.FindRule(blockName, textureKey, resourcePackId, rule => FaceMatchesRule(faceName, rule));
 
     private static bool FaceMatchesRule(string faceName, CtmProperties rule)
     {
         if (rule.Faces.Count == 0)
             return true;
 
-        foreach (var f in rule.Faces)
+        foreach (var face in rule.Faces)
         {
-            string lower = f.ToLowerInvariant();
-            if (lower == faceName)
-                return true;
-            if (lower == "sides" && IsSideFace(faceName))
-                return true;
-            if (lower == "all")
-                return true;
-            if (lower == "top" && faceName == "up")
-                return true;
-            if (lower == "bottom" && faceName == "down")
+            string lower = face.ToLowerInvariant();
+            if (lower == faceName || lower == "all" ||
+                lower == "sides" && IsSideFace(faceName) ||
+                lower == "top" && faceName == "up" ||
+                lower == "bottom" && faceName == "down")
                 return true;
         }
-
         return false;
     }
 
-    private static bool IsSideFace(string faceName) => faceName is "north" or "south" or "east" or "west";
+    internal static bool IsSideFace(string faceName) => faceName is "north" or "south" or "east" or "west";
 
-    private static int ComputeTileIndex(CtmProperties rule, string faceName,
-                                        int tx, int ty, int tz,
-                                        int tileX, int tileY, int tileZ)
+    internal interface INeighbors
     {
-        string method = rule.Method;
-
-        return method switch
-        {
-            "horizontal" => ComputeHorizontalTileIndex(faceName, tx, ty, tz, tileX, tileY, tileZ),
-            "vertical" => ComputeVerticalTileIndex(faceName, tx, ty, tz, tileX, tileY, tileZ),
-            "top" when faceName == "up" => ComputeCompactTileIndex(faceName, tx, ty, tz, tileX, tileY, tileZ),
-            _ => ComputeCompactTileIndex(faceName, tx, ty, tz, tileX, tileY, tileZ)
-        };
+        bool Connects(ivec3 offset);
     }
 
-    private static int ComputeHorizontalTileIndex(string faceName, int tx, int ty, int tz,
-                                                  int tileX, int tileY, int tileZ)
+    private readonly record struct RepeatedNeighbors(ivec3 Cell, ivec3 Size) : INeighbors
     {
-        var (upDir, rightDir) = GetFaceAxes(faceName);
-        bool left  = IsConnected(tx, ty, tz, rightDir[0], rightDir[1], rightDir[2], tileX, tileY, tileZ);
-        bool right = IsConnected(tx, ty, tz, -rightDir[0], -rightDir[1], -rightDir[2], tileX, tileY, tileZ);
-
-        // Matches OptiFine/Continuity: { 3, 2, 0, 1 }
-        // bit 0 = left, bit 1 = right
-        return (left, right) switch
-        {
-            (false, false) => 3,
-            (true, false)  => 2,
-            (false, true)  => 0,
-            (true, true)   => 1,
-        };
+        public bool Connects(ivec3 offset) => InBounds(Cell + offset, Size);
     }
 
-    private static int ComputeVerticalTileIndex(string faceName, int tx, int ty, int tz,
-                                                int tileX, int tileY, int tileZ)
+    internal static bool TrySelectTiles<T>(CtmProperties rule, T neighbors, string faceName, ivec3 cell,
+        ivec3 right, ivec3 down, Span<int> tiles) where T : struct, INeighbors
     {
-        var (upDir, rightDir) = GetFaceAxes(faceName);
-        bool down = IsConnected(tx, ty, tz, -upDir[0], -upDir[1], -upDir[2], tileX, tileY, tileZ);
-        bool up   = IsConnected(tx, ty, tz,  upDir[0],  upDir[1],  upDir[2], tileX, tileY, tileZ);
-
-        // Matches OptiFine/Continuity: { 3, 2, 0, 1 }
-        // bit 0 = down, bit 1 = up
-        return (down, up) switch
+        switch (rule.Method)
         {
-            (false, false) => 3,
-            (true, false)  => 2,
-            (false, true)  => 0,
-            (true, true)   => 1,
-        };
+            case "top":
+                if (!IsSideFace(faceName) || !neighbors.Connects(new ivec3(0, 1, 0))) return false;
+                tiles.Clear();
+                break;
+            case "repeat":
+                (int u, int v) = faceName switch
+                {
+                    "north" => (-cell.x - 1, -cell.y),
+                    "south" => (cell.x, -cell.y),
+                    "west" => (cell.z, -cell.y),
+                    "east" => (-cell.z - 1, -cell.y),
+                    "down" => (cell.x, -cell.z - 1),
+                    "up" => (cell.x, cell.z),
+                    _ => (0, 0)
+                };
+                tiles.Fill(Wrap(v, rule.Height) * rule.Width + Wrap(u, rule.Width));
+                break;
+            case "random":
+                tiles.Fill(RandomTile(rule, cell, faceName));
+                break;
+            default:
+                SelectTiles(rule.Method, neighbors, right, down, tiles);
+                break;
+        }
+        return true;
+
+        static int Wrap(int value, int size) => (value % size + size) % size;
     }
 
-    private static int ComputeCompactTileIndex(string faceName, int tx, int ty, int tz,
-                                               int tileX, int tileY, int tileZ)
+    private static int RandomTile(CtmProperties rule, ivec3 cell, string faceName)
     {
-        var (upDir, rightDir) = GetFaceAxes(faceName);
-        bool top = IsConnected(tx, ty, tz, -upDir[0], -upDir[1], -upDir[2], tileX, tileY, tileZ);
-        bool bottom = IsConnected(tx, ty, tz, upDir[0], upDir[1], upDir[2], tileX, tileY, tileZ);
-        bool left = IsConnected(tx, ty, tz, rightDir[0], rightDir[1], rightDir[2], tileX, tileY, tileZ);
-        bool right = IsConnected(tx, ty, tz, -rightDir[0], -rightDir[1], -rightDir[2], tileX, tileY, tileZ);
-
-        // Check corners (only relevant when both adjacent edges are connected)
-        bool topLeft = top && left && IsConnected(tx, ty, tz, upDir[0] - rightDir[0], upDir[1] - rightDir[1], upDir[2] - rightDir[2], tileX, tileY, tileZ);
-        bool topRight = top && right && IsConnected(tx, ty, tz, upDir[0] + rightDir[0], upDir[1] + rightDir[1], upDir[2] + rightDir[2], tileX, tileY, tileZ);
-        bool bottomLeft = bottom && left && IsConnected(tx, ty, tz, -upDir[0] - rightDir[0], -upDir[1] - rightDir[1], -upDir[2] - rightDir[2], tileX, tileY, tileZ);
-        bool bottomRight = bottom && right && IsConnected(tx, ty, tz, -upDir[0] + rightDir[0], -upDir[1] + rightDir[1], -upDir[2] + rightDir[2], tileX, tileY, tileZ);
-
-        bool allEdges = top && bottom && left && right;
-        bool allCorners = topLeft && topRight && bottomLeft && bottomRight;
-
-        switch (allEdges)
+        uint face = faceName switch { "down" => 0, "up" => 1, "north" => 2, "south" => 3, "west" => 4, "east" => 5, _ => 6 };
+        face = rule.Symmetry switch { "all" => 0, "opposite" => face & ~1u, _ => face };
+        ulong hash = unchecked((ulong)(long)cell.x * 0x9E3779B185EBCA87UL ^
+            (ulong)(long)cell.y * 0xC2B2AE3D27D4EB4FUL ^ (ulong)(long)cell.z * 0x165667B19E3779F9UL ^ face);
+        hash = unchecked((hash ^ (hash >> 30)) * 0xBF58476D1CE4E5B9UL);
+        hash = unchecked((hash ^ (hash >> 27)) * 0x94D049BB133111EBUL);
+        hash ^= hash >> 31;
+        if (rule.CumulativeWeights is not { } cumulative) return (int)(hash % (ulong)rule.Tiles.Count);
+        long choice = (long)(hash % (ulong)cumulative[^1]);
+        int lo = 0, hi = cumulative.Length - 1;
+        while (lo < hi)
         {
-            // OptiFine/Continuity compact CTM mapping (5 tiles):
-            // 0: fully surrounded (all edges + all corners)
-            // 1: vertical strip (top+bottom, no left/right)
-            // 2: horizontal strip (left+right, no top/bottom)
-            // 3: isolated
-            // 4: outer corners (all edges, not all corners)
-            case true when allCorners:
-                return 0;
-            case true when !allCorners:
-                return 4;
+            int mid = (lo + hi) / 2;
+            if (choice < cumulative[mid]) hi = mid;
+            else lo = mid + 1;
+        }
+        return lo;
+    }
+
+    private static void SelectTiles<T>(string method, T neighbors, ivec3 right, ivec3 down, Span<int> tiles)
+        where T : struct, INeighbors
+    {
+        if (method == "fixed")
+        {
+            tiles.Fill(0);
+            return;
         }
 
-        if (top && bottom && !left && !right) return 1;
-        if (left && right && !top && !bottom) return 2;
-        return 3;
-    }
-
-    private static bool IsConnected(int tx, int ty, int tz, int dx, int dy, int dz,
-                                    int tileX, int tileY, int tileZ)
-    {
-        int nx = tx + dx;
-        int ny = ty + dy;
-        int nz = tz + dz;
-        return nx >= 0 && nx < tileX && ny >= 0 && ny < tileY && nz >= 0 && nz < tileZ;
-    }
-
-    private static (int[] up, int[] right) GetFaceAxes(string face)
-    {
-        return face.ToLowerInvariant() switch
+        if (method == "horizontal")
         {
-            "up"    => ([0, 0, -1], [1, 0, 0]),
-            "down"  => ([0, 0, 1], [1, 0, 0]),
-            "north" => ([0, 1, 0], [-1, 0, 0]),
-            "south" => ([0, 1, 0], [1, 0, 0]),
-            "east"  => ([0, 1, 0], [0, 0, -1]),
-            "west"  => ([0, 1, 0], [0, 0, 1]),
-            _       => ([0, 1, 0], [1, 0, 0]),
-        };
+            tiles.Fill(StripTile(right != ivec3.Zero && neighbors.Connects(-right),
+                right != ivec3.Zero && neighbors.Connects(right)));
+            return;
+        }
+
+        bool top = down != ivec3.Zero && neighbors.Connects(-down);
+        bool bottom = down != ivec3.Zero && neighbors.Connects(down);
+        if (method == "vertical")
+        {
+            tiles.Fill(StripTile(bottom, top));
+            return;
+        }
+
+        bool left = right != ivec3.Zero && neighbors.Connects(-right);
+        bool rightConnected = right != ivec3.Zero && neighbors.Connects(right);
+        // A diagonal matters only when both of its bordering edges connect.
+        bool topLeft = left && top && neighbors.Connects(-right - down);
+        bool topRight = rightConnected && top && neighbors.Connects(right - down);
+        bool bottomRight = rightConnected && bottom && neighbors.Connects(right + down);
+        bool bottomLeft = left && bottom && neighbors.Connects(-right + down);
+        if (method == "ctm")
+        {
+            byte mask = (byte)((left ? 1 : 0) | (rightConnected ? 2 : 0) | (top ? 4 : 0) | (bottom ? 8 : 0) |
+                (topLeft ? 16 : 0) | (topRight ? 32 : 0) | (bottomRight ? 64 : 0) | (bottomLeft ? 128 : 0));
+            tiles.Fill(StandardMasks.IndexOf(mask));
+            return;
+        }
+
+        tiles[0] = CompactTile(left, top, topLeft);
+        tiles[1] = CompactTile(rightConnected, top, topRight);
+        tiles[2] = CompactTile(rightConnected, bottom, bottomRight);
+        tiles[3] = CompactTile(left, bottom, bottomLeft);
     }
+
+    private static int StripTile(bool negative, bool positive) =>
+        positive ? (negative ? 1 : 0) : (negative ? 2 : 3);
+
+    private static int CompactTile(bool horizontal, bool vertical, bool diagonal) =>
+        horizontal ? (vertical ? (diagonal ? 1 : 4) : 3) : (vertical ? 2 : 0);
+
+    private static bool InBounds(ivec3 cell, ivec3 size) =>
+        cell.x >= 0 && cell.x < size.x && cell.y >= 0 && cell.y < size.y && cell.z >= 0 && cell.z < size.z;
 }

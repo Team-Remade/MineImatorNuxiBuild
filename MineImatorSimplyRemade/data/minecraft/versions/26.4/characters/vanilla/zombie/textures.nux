@@ -1,0 +1,13 @@
+{
+  "default": "..\\..\\..\\textures\\entity\\zombie\\zombie.png",
+  "variants": [
+    {
+      "name": "Default",
+      "file": "..\\..\\..\\textures\\entity\\zombie\\zombie.png"
+    },
+    {
+      "name": "Custom",
+      "custom": true
+    }
+  ]
+}

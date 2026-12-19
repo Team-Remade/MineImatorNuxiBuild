@@ -13,6 +13,7 @@ using MineImatorSimplyRemade.core.ui.Panels;
 using MineImatorSimplyRemade.gizmo;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
+using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
 internal static partial class Program
 {
@@ -323,6 +324,132 @@ internal static partial class Program
         Near(angle, obj.Rotation.z, "Rotation affect toggle removes quantization");
     }
 
+    private static void SnapLocalMultiSelection(Fixture fixture)
+    {
+        var camera = SnapCamera();
+        var settings = new SnapSettings { Enabled = false };
+        var parent = new SceneObject { PivotOffset = vec3.Zero };
+        var child = new SceneObject { PivotOffset = vec3.Zero };
+        child.SetLocalPosition(new vec3(2f, 0f, 0f));
+        child.SetLocalRotation(new vec3(0f, 0f, MathF.PI / 2f));
+        parent.AddChild(child);
+
+        var gizmo = SnapDrag(camera, [child, parent], settings, Gizmo3D.TransformPlane.X, local: true);
+        var mouse = SnapScreen(camera, new vec3(1f, 1f, 0f));
+        for (int i = 0; i < 2; i++)
+        {
+            gizmo.ContinueEdit(mouse, camera, SnapImageMin, SnapImageSize);
+            Near(vec3.UnitX, parent.GetWorldPosition(), "Parent moves along its own X axis");
+            Near(new vec3(2f, 1f, 0f), child.GetWorldPosition(), "Child moves along its own X axis, without double movement");
+        }
+        gizmo.EndEdit();
+
+        var first = new SceneObject { PivotOffset = vec3.Zero };
+        first.SetLocalRotation(new vec3(0f, 0f, MathF.PI / 2f));
+        var second = new SceneObject { PivotOffset = vec3.Zero };
+        second.SetLocalPosition(new vec3(2f, 0f, 0f));
+        second.SetLocalRotation(new vec3(.5f, 0f, 0f));
+        var center = vec3.UnitX;
+        gizmo = SnapDrag(camera, [first, second], settings, Gizmo3D.TransformPlane.X,
+            Gizmo3D.TransformMode.Scale, local: true, clickWorld: center + vec3.UnitY);
+        gizmo.ContinueEdit(SnapScreen(camera, center + 1.5f * vec3.UnitY), camera, SnapImageMin, SnapImageSize);
+        Near(new vec3(1.5f, 1f, 1f), first.LocalScale, "Scale drag follows the displayed local X handle");
+        Near(first.LocalScale, second.LocalScale, "Scale affects the same local component on the second object");
+        gizmo.EndEdit();
+
+        gizmo = SnapDrag(camera, [first, second], settings, Gizmo3D.TransformPlane.Z,
+            Gizmo3D.TransformMode.Rotate, local: true, clickWorld: center + vec3.UnitX);
+        gizmo.ContinueEdit(SnapScreen(camera, center + vec3.UnitY), camera, SnapImageMin, SnapImageSize);
+        var direction = second.GetWorldMatrixNoPivot() * new vec4(vec3.UnitX, 0f);
+        Near(new vec3(0f, MathF.Cos(.5f), MathF.Sin(.5f)),
+            new vec3(direction.x, direction.y, direction.z) / 1.5f, "Rotation follows the second object's own Z axis");
+        Near(new vec3(2f, 0f, 0f), second.GetWorldPosition(), "Local rotation leaves the object's origin in place");
+        gizmo.EndEdit();
+    }
+
+    private static void SnapRotationWinding(Fixture fixture)
+    {
+        var camera = new Camera { Target = vec3.Zero, Pitch = glm.Radians(85f), Yaw = 0f, Distance = 10f };
+        var bone = new MiBoneSceneObject { PivotOffset = vec3.Zero };
+        bone.SetLocalRotation(new vec3(0f, glm.Radians(30f), 0f));
+        bone.CommitBasePose();
+        bone.OffsetRotation = new vec3(.3f, 0f, 0f);
+
+        var settings = new SnapSettings { Enabled = true, RotationStep = 15f };
+        var gizmo = SnapDrag(camera, [bone], settings, Gizmo3D.TransformPlane.Y,
+            Gizmo3D.TransformMode.Rotate, clickWorld: vec3.UnitX);
+        foreach (float degrees in new[] { 15f, 45f, 75f, 90f, 105f, 150f, 195f, 240f, 270f, 300f, 345f, 360f, 405f, 360f, 315f })
+        {
+            float angle = glm.Radians(degrees);
+            vec3 cursor = (mat4.RotateY(angle) * new vec4(vec3.UnitX, 0f)).xyz;
+            gizmo.ContinueEdit(SnapScreen(camera, cursor), camera, SnapImageMin, SnapImageSize);
+            Near(new vec3(.3f, angle, 0f), bone.OffsetRotation, $"World Y drag to {degrees} degrees");
+            Near((mat4.RotateY(angle + glm.Radians(30f)) * new vec4(vec3.UnitX, 0f)).xyz,
+                (bone.GetWorldMatrixNoPivot() * new vec4(vec3.UnitX, 0f)).xyz, "Bone faces the dragged orientation");
+        }
+        gizmo.EndEdit();
+
+        camera = SnapCamera();
+        var obj = new SceneObject { PivotOffset = vec3.Zero };
+        obj.SetLocalRotation(new vec3(0f, 0f, glm.Radians(-170f)));
+        gizmo = SnapDrag(camera, [obj], new SnapSettings { Enabled = false }, Gizmo3D.TransformPlane.Z,
+            Gizmo3D.TransformMode.Rotate, local: true, clickWorld: vec3.UnitX);
+        foreach (float degrees in new[] { -30f, -80f, -140f, -200f, -260f, -320f, -380f })
+        {
+            var cursor = (mat4.RotateZ(glm.Radians(degrees)) * new vec4(vec3.UnitX, 0f)).xyz;
+            gizmo.ContinueEdit(SnapScreen(camera, cursor), camera, SnapImageMin, SnapImageSize);
+            Near(new vec3(0f, 0f, glm.Radians(-170f + degrees)), obj.LocalRotation, "Local Z drag retains negative turns");
+        }
+        gizmo.EndEdit();
+    }
+
+    private static void SnapAuthoredRotation(Fixture fixture)
+    {
+        var rest = new vec3(.2f, -.3f, .4f);
+        var bone = CreateBone();
+        bone.AssignObjectId();
+        var viewport = new Viewport();
+        viewport.SceneObjects.Add(bone);
+        var timeline = new Timeline { Viewport = viewport };
+        typeof(Timeline).GetField("_autoKeyframe", SnapPrivate)!.SetValue(timeline, true);
+        var panel = new PropertiesPanel { Timeline = timeline };
+        typeof(PropertiesPanel).GetField("_currentObject", SnapPrivate)!.SetValue(panel, bone);
+        var apply = typeof(PropertiesPanel).GetMethod("ApplyRotation", SnapPrivate)!;
+
+        var start = new vec3(glm.Radians(170f), glm.Radians(85f), glm.Radians(-170f));
+        var end = new vec3(glm.Radians(890f), glm.Radians(95f), glm.Radians(-530f));
+        apply.Invoke(panel, [start]);
+        Near(start, bone.OffsetRotation, "Properties retain the first authored Euler angles");
+        SetFrame(20);
+        apply.Invoke(panel, [end]);
+        Near(end, bone.OffsetRotation, "Properties retain multiple turns beyond the Y pole");
+        SetFrame(10);
+        timeline.ApplyKeyframesAtCurrentFrame();
+        Near((start + end) * .5f, bone.OffsetRotation, "Timeline interpolates full turns instead of the shortest arc");
+        SetFrame(20);
+        timeline.ApplyKeyframesAtCurrentFrame();
+
+        var snapshot = ProjectSceneSerializer.CaptureObjectState(bone);
+        var type = AppJsonContext.Default.ProjectSceneObjectEntry;
+        var saved = JsonSerializer.Deserialize(JsonSerializer.Serialize(snapshot, type), type)!;
+        var restored = CreateBone();
+        ProjectSceneSerializer.ApplyObjectStates(null, [(restored, saved)]);
+        Near(end, restored.OffsetRotation, "Project reload retains the chosen Euler branch and winding");
+        foreach (vec3 axis in new[] { vec3.UnitX, vec3.UnitY, vec3.UnitZ })
+            Near((bone.GetWorldMatrixNoPivot() * new vec4(axis, 0f)).xyz,
+                (restored.GetWorldMatrixNoPivot() * new vec4(axis, 0f)).xyz, "Project reload preserves bone orientation");
+
+        MiBoneSceneObject CreateBone()
+        {
+            var result = new MiBoneSceneObject();
+            result.SetLocalRotation(rest);
+            result.CommitBasePose();
+            return result;
+        }
+
+        void SetFrame(int frame) => typeof(Timeline).GetField("_currentFrame", SnapPrivate)!.SetValue(timeline, frame);
+    }
+
     private static void SnapSceneCollection(Fixture fixture)
     {
         var camera = SnapCamera();
@@ -362,7 +489,7 @@ internal static partial class Program
         void Frame(Vector2 mouse, bool down, bool clicked = false, bool released = false,
             bool ctrl = false, bool fine = false, bool overlays = true)
         {
-            input.ProcessInput(camera, gizmo, SnapImageMin, SnapImageSize, null, null, mouse,
+            input.ProcessInput(camera, gizmo, SnapImageMin, SnapImageSize, IntPtr.Zero, mouse,
                 down, false, false, clicked, false, released, false, 0,
                 false, false, false, false, false, false, false, false,
                 false, false, 1f / 60f, true, ctrl, overlays, snapFine: fine);

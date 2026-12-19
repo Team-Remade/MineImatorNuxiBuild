@@ -16,6 +16,22 @@ internal sealed class SchematicData
     public byte[] AddBlocks { get; private set; } = [];
     public byte[] EmbeddedModels { get; private set; } = [];
 
+    internal static SchematicData FromBuildPalette(int width, int height, int length,
+        Dictionary<int, string> palette, int[] indices, byte[]? legacyBlocks = null,
+        byte[]? legacyMetadata = null, byte[]? legacyAddBlocks = null) => new()
+    {
+        Width = width, Height = height, Length = length, Count = indices.Length,
+        Palette = palette, PaletteIndices = indices,
+        Blocks = legacyBlocks ?? [], Metadata = legacyMetadata ?? [], AddBlocks = legacyAddBlocks ?? []
+    };
+
+    internal int GetLegacyHighBits(int index) =>
+        AddBlocks.Length == 0 ? 0 : (AddBlocks[index >> 1] >> ((index & 1) * 4)) & 0x0f;
+
+    internal int GetLegacyBlockId(int index) => Blocks[index] | (GetLegacyHighBits(index) << 8);
+
+    internal int GetLegacyMetadata(int index) => index < Metadata.Length ? Metadata[index] & 0x0f : 0;
+
     public static SchematicData Load(string path)
     {
         using var source = File.OpenRead(path);

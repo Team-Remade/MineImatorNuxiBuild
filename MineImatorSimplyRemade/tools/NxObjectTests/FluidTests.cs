@@ -3,6 +3,7 @@ using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 using Silk.NET.OpenGL;
@@ -12,19 +13,11 @@ internal static partial class Program
 {
     private static unsafe void FluidGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization failed");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile,
-            Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(96, 96, "Fluid renderer smoke test", null, null);
+        var glContext = SdlGlContext.TryCreate("Fluid renderer smoke test", 96, 96);
         try
         {
-            Check(window != null, "OpenGL context creation failed");
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            Check(glContext != null, "OpenGL context creation failed");
+            using var gl = glContext!.CreateGL();
             using var ubo = new SceneUniformBuffer(gl);
             Mesh.SceneUBO = ubo;
             ubo.Upload(mat4.Identity, new vec3(0.1f), vec3.UnitY, vec3.Zero, vec3.UnitY, vec3.Zero,
@@ -89,8 +82,7 @@ internal static partial class Program
         finally
         {
             Mesh.SceneUBO = null;
-            if (window != null) glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext?.Dispose();
         }
     }
 

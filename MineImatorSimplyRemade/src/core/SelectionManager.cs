@@ -104,7 +104,8 @@ public class SelectionManager
                 Gizmo3D.TransformPlane.View => ["x", "y", "z"],
                 _ => throw new ArgumentOutOfRangeException(nameof(plane), plane, null)
             };
-            if (mode == Gizmo3D.TransformMode.Translate)
+            if (mode == Gizmo3D.TransformMode.Translate ||
+                (mode == Gizmo3D.TransformMode.Rotate && _gizmo?.IsLocalAxisEdit == true))
                 axes = ["x", "y", "z"];
 
             foreach (var obj in SelectedObjects)

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -11,6 +12,7 @@ using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.audio;
 using MineImatorSimplyRemade.core.diagnostics;
+using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.history;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
@@ -19,12 +21,13 @@ using MineImatorSimplyRemade.core.startup;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
 using MineImatorSimplyRemade.core.update;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using NativeFileDialogSharp;
-using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
 using StbImageSharp;
+using Veldrid.Sdl2;
 
 namespace MineImatorSimplyRemade.core.window.windows;
 
@@ -102,7 +105,6 @@ public class MainWindow : Window
     private readonly ProjectManager _projectManager = ProjectManager.Instance;
     private readonly ProjectBackupService _projectBackups = new();
     private readonly Queue<string> _droppedFiles = new();
-    private GlfwCallbacks.DropCallback? _fileDropCallback;
     private readonly Dictionary<string, uint> _thumbnailTextures = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Vector2> _thumbnailDimensions = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _homeSplashPool = new();
@@ -142,14 +144,18 @@ public class MainWindow : Window
     private int _renderFrameTotal = 1;
     private int _renderJobWidth;
     private int _renderJobHeight;
+    private int _renderJobSampleCurrent;
+    private int _renderJobSampleTotal;
     private bool _renderJobShowHiddenObjects;
     private int _renderTimelineRestoreFrame;
     private bool _renderVideoWarmupFrame;
+    private WiggleSamplingState? _renderWiggleSampler;
     private string _renderTempFramesDir = "";
     private Task<string>? _renderEncodeTask;
     private bool _closeRenderPopupRequested;
     private double _renderJobStartedAtSeconds;
     private uint _renderPreviewTexture;
+    private bool _nativeExportPreview;
     private int _renderPreviewWidth;
     private int _renderPreviewHeight;
     private RenderExporter? _renderExporter;
@@ -226,7 +232,8 @@ public class MainWindow : Window
         "tahomai.ttf"
     ];
 
-    public MainWindow(int width, int height, string title, Glfw glfw, GL? gl = null, bool visible = true) : base(width, height, title, glfw, gl!, visible)
+    public MainWindow(int width, int height, string title, GL? gl = null, bool visible = true,
+        int major = 3, int minor = 3) : base(width, height, title, gl, visible, major, minor)
     {
         _appTitle = title;
         _menubar = new Menubar();
@@ -386,6 +393,9 @@ public class MainWindow : Window
         MineImatorLoader.Instance.Initialize(gl);
         ReportStep(6, Localization.T("text.window.main.preparing_runtime"), Localization.T("text.window.main.model_import_systems_ready"), 1f);
 
+        Console.WriteLine("OpenGL compatibility programs will load on first use.");
+        Console.WriteLine("NuxT compute preparation deferred until GPU path tracing is first requested.");
+
         ReportStep(7, Localization.T("text.window.main.constructing_editor_ui"), Localization.T("text.window.main.creating_panels_and_viewports"), 0f);
 
         Viewport? viewport = null;
@@ -449,15 +459,6 @@ public class MainWindow : Window
             timeline.KeyframesRetiming += CaptureKeyframeEditBaselines;
         }
 
-        if (viewport != null)
-        {
-            unsafe
-            {
-                viewport.GlfwApi = Glfw;
-                viewport.GlfwWindow = windowHandle;
-            }
-        }
-
         sceneTree?.Initialize();
         propertiesPanel?.Initialize();
         timeline?.Initialize();
@@ -472,11 +473,13 @@ public class MainWindow : Window
                 ProjectManager = _projectManager,
                 PreferencesPanel = preferencesPanel
             };
-            _worldImporter = new WorldImporter(_spawnMenu, gl) { GlfwApi = Glfw };
+            _worldImporter = new WorldImporter(_spawnMenu, gl);
             _spawnMenu.ImportWorldRequested = _worldImporter.Open;
             if (propertiesPanel != null)
                 propertiesPanel.SpawnMenu = _spawnMenu;
             viewport.SpawnMenu = _spawnMenu;
+            viewport.BuildStructureEditing = obj => CaptureKeyframeEditBaselines([obj]);
+            viewport.BuildModeError = ShowErrorToast;
             if (_contentBrowser != null)
             {
                 _contentBrowser.SpawnMenu = _spawnMenu;
@@ -497,12 +500,7 @@ public class MainWindow : Window
                 MainViewport = viewport,
                 OverlaysEnabled = false
             };
-            unsafe
-            {
-                _cameraViewport.GlfwApiPreview = Glfw;
-                _cameraViewport.GlfwWindowPreview = windowHandle;
-            }
-            _cameraViewport.InitPreviewViewport(320, 200);
+            if (VeldridContext.SceneRenderer == null) _cameraViewport.InitPreviewViewport(320, 200);
             viewport.PreviewViewport = _cameraViewport;
         }
 
@@ -526,7 +524,6 @@ public class MainWindow : Window
 
     protected override void RenderUi()
     {
-        UpdateFileDropCallbacks();
         if (_mainViewport?.IsPhysicsBaking != true) ImportDroppedFiles();
         SyncPreviewViewportPreferenceState();
 
@@ -579,6 +576,7 @@ public class MainWindow : Window
 
         ImGui.End();
 
+        _cameraViewport?.BeginCameraViewsFrame();
         foreach (UiPanel panel in _panels)
         {
             using var panelTiming = FrameProfiler.Shared.Measure(panel switch
@@ -594,6 +592,7 @@ public class MainWindow : Window
             panel.Render();
         }
 
+        _cameraViewport?.RenderNativeDetachedPreview();
         HandleKeyboardShortcuts();
 
         using (FrameProfiler.Shared.Measure(ProfileStage.OtherPanels))
@@ -624,7 +623,15 @@ public class MainWindow : Window
         string glVersion = Silk.NET.Core.Native.SilkMarshal.PtrToString((IntPtr)GL.GetString(StringName.Version)) ?? "Unknown";
         var sceneDevice = MineImatorSimplyRemade.core.graphics.VeldridContext.GraphicsDevice;
         string sceneBackend = sceneDevice == null ? "OpenGL" : $"{sceneDevice.BackendType} ({sceneDevice.DeviceName})";
-        return $"Scene backend: {sceneBackend}\nUI / previews / exports: OpenGL\nGPU (OpenGL): {gpu}\nOpenGL: {glVersion}\nWindow framebuffer: {WindowWidth}x{WindowHeight}\n" +
+        string transfers = VeldridContext.Presenter is { } ui
+            ? $"Native UI window presents: {ui.PresentedWindows}; legacy UI image imports: {ui.LegacyImageReads}; " +
+              $"scene readbacks: {VeldridContext.SceneRenderer?.SceneReadbacks}; pick texels: {VeldridContext.SceneRenderer?.PickTexelsRead}; " +
+              $"focus depth reads: {VeldridContext.SceneRenderer?.FocusDepthReads}; legacy material imports: {VeldridContext.SceneRenderer?.LegacyTextureImports}; " +
+              $"native camera previews/feeds: {VeldridContext.SceneRenderer?.CameraPreviewsRendered}/{VeldridContext.SceneRenderer?.CameraFeedsRendered}; " +
+              $"feed copies to/from GL: {VeldridContext.Assets?.FeedReadbacks}/{VeldridContext.Assets?.FeedUploads}\n"
+            : "";
+        return $"Scene backend: {(_mainViewport?.UsesOpenGlScene == true ? "OpenGL" : sceneBackend)}\nUI: {(VeldridContext.Presenter == null ? "OpenGL" : sceneDevice!.BackendType.ToString())}; camera preview: {(_cameraViewport?.UsesOpenGlScene == true ? "OpenGL" : sceneBackend)}; native export readbacks: {VeldridContext.SceneRenderer?.ExportReadbacks ?? 0}; native NuxT samples: {VeldridContext.SceneRenderer?.NuxTSamplesDispatched ?? 0}\nGPU (OpenGL): {gpu}\nOpenGL: {glVersion}\nWindow framebuffer: {WindowWidth}x{WindowHeight}\n" +
+               transfers +
                $"FPS cap: {_preferencesPanel?.TargetFps ?? 60} (0 = unlimited)\n" +
                $"Main viewport: {_mainViewport?.GetProfilingDescription()}\n" +
                $"Preview: {_cameraViewport?.GetProfilingDescription()}, inline={_cameraViewport?.InlineVisible}, detached={_cameraViewport?.Undocked}\n" +
@@ -648,25 +655,29 @@ public class MainWindow : Window
         _dockSpaceRebuildRequested = true;
     }
 
-    public override unsafe void Dispose()
+    public override void Dispose()
     {
-        UpdateFileDropCallbacks(clear: true);
         _droppedFiles.Clear();
         ShutdownWorldImporter();
         ShutdownViewportFramebuffers();
         base.Dispose();
     }
 
-    public unsafe void ShutdownViewportFramebuffers()
+    public void ShutdownViewportFramebuffers()
     {
-        Glfw.MakeContextCurrent(windowHandle);
+        GlContext.MakeCurrent();
         _mainViewport?.DisposeFramebufferResources();
         _cameraViewport?.DisposeFramebufferResources();
     }
 
-    public unsafe void ShutdownWorldImporter()
+    protected override void OnPresentationWindowRestored(IntPtr old)
     {
-        Glfw.MakeContextCurrent(windowHandle);
+        _mainViewport?.InvalidateNativeThumbnail();
+    }
+
+    public void ShutdownWorldImporter()
+    {
+        GlContext.MakeCurrent();
         _worldImporter?.Dispose();
     }
 
@@ -758,7 +769,8 @@ public class MainWindow : Window
 
         if (Keybinds.Pressed("shadowDebug"))
         {
-            _mainViewport?.ToggleShadowDebugMode();
+            if (_cameraViewport?.DetachedPreviewFocused == true) _cameraViewport.ToggleShadowDebugMode();
+            else _mainViewport?.ToggleShadowDebugMode();
             return;
         }
 
@@ -1875,16 +1887,24 @@ public class MainWindow : Window
 
     private unsafe void RenderRenderProgressSection()
     {
-        float progress = _renderFrameTotal <= 0 ? 0f : Math.Clamp(_renderFrameCurrent / (float)_renderFrameTotal, 0f, 1f);
+        float sampleProgress = _renderJobSampleTotal <= 0
+            ? 0f
+            : Math.Clamp(_renderJobSampleCurrent / (float)_renderJobSampleTotal, 0f, 1f);
+        float progress = _renderFrameTotal <= 0
+            ? 0f
+            : Math.Clamp((_renderFrameCurrent + sampleProgress) / _renderFrameTotal, 0f, 1f);
         double elapsed = Math.Max(0d, GetNowSeconds() - _renderJobStartedAtSeconds);
 
         ImGui.SeparatorText(Localization.T("text.window.main.progress"));
         UiText.Wrapped(_renderJobStatus);
         ImGui.ProgressBar(progress, new Vector2(360f * UiTheme.Scale, 0f), $"{progress * 100f:0.0}%");
         ImGui.TextUnformatted(Localization.Format("text.window.main.frames", _renderFrameCurrent, _renderFrameTotal));
+        if (_renderJobSampleTotal > 0)
+            ImGui.TextUnformatted($"Path-tracing samples: {_renderJobSampleCurrent}/{_renderJobSampleTotal} spp");
         ImGui.TextUnformatted(Localization.Format("text.window.main.elapsed_s", elapsed));
 
-        if (_renderPreviewTexture != 0 && _renderPreviewWidth > 0 && _renderPreviewHeight > 0)
+        bool nativePreview = _nativeExportPreview && VeldridContext.Presenter?.ExportView != null;
+        if ((nativePreview || !_nativeExportPreview && _renderPreviewTexture != 0) && _renderPreviewWidth > 0 && _renderPreviewHeight > 0)
         {
             ImGui.TextUnformatted(Localization.T("text.window.main.preview"));
             float maxWidth = 360f;
@@ -1898,10 +1918,10 @@ public class MainWindow : Window
 
             _cameraViewport?.RenderTransparencyBackground(ImGui.GetCursorScreenPos(), new Vector2(previewWidth, previewHeight));
             ImGui.Image(
-                new ImTextureRef(texId: (ulong)_renderPreviewTexture),
+                new ImTextureRef(texId: nativePreview ? VeldridImGuiRenderer.ExportImage : _renderPreviewTexture),
                 new Vector2(previewWidth, previewHeight),
-                new Vector2(0, 0),
-                new Vector2(1, 1));
+                new Vector2(0, nativePreview ? 1 : 0),
+                new Vector2(1, nativePreview ? 0 : 1));
         }
 
         ImGui.Separator();
@@ -1999,7 +2019,11 @@ public class MainWindow : Window
         try
         {
             IsAnimationRenderExportActive = false;
+            _renderWiggleSampler = null;
+            _renderTempFramesDir = "";
             _renderJobMode = _renderPopupMode;
+            if (_renderJobMode == RenderMode.Video && _timeline != null)
+                _renderTimelineRestoreFrame = _timeline.CurrentFrame;
             _renderExporter = new RenderExporter(_cameraViewport);
             _renderJobActive = true;
             _renderJobFinished = false;
@@ -2008,6 +2032,8 @@ public class MainWindow : Window
             _renderJobStartedAtSeconds = GetNowSeconds();
             _renderJobWidth = width;
             _renderJobHeight = height;
+            _renderJobSampleCurrent = 0;
+            _renderJobSampleTotal = 0;
             _renderJobShowHiddenObjects = _renderPopupShowHiddenObjects;
             _renderFrameCurrent = 0;
             _renderVideoWarmupFrame = false;
@@ -2020,11 +2046,12 @@ public class MainWindow : Window
                 if (_timeline == null)
                     throw new InvalidOperationException(Localization.T("text.window.main.timeline_is_not_initialized"));
 
-                _renderTimelineRestoreFrame = _timeline.CurrentFrame;
                 var range = _timeline.GetAnimationExportRange();
                 _renderFrameStart = range.StartFrame;
                 _renderFrameTotal = range.EndFrame - range.StartFrame + 1;
                 _timeline.SetCurrentFrameForRender(_renderFrameStart);
+                _renderWiggleSampler = new();
+                _cameraViewport.UpdateWiggleWithSamplingState(throwOnError: true, samplingState: _renderWiggleSampler);
                 _renderVideoWarmupFrame = true;
                 _renderTempFramesDir = "";
                 if (isPngSequence)
@@ -2052,9 +2079,13 @@ public class MainWindow : Window
         catch (Exception ex)
         {
             IsAnimationRenderExportActive = false;
+            _renderWiggleSampler = null;
+            if (_renderJobMode == RenderMode.Video && _timeline != null)
+                _timeline.SetCurrentFrame(_renderTimelineRestoreFrame);
             _renderJobActive = false;
             _renderJobFinished = true;
             _renderJobStatus = Localization.Format("text.window.main.render_failed", ex.Message);
+            CleanupRenderTempFrames();
             ShowErrorToast(_renderJobStatus);
         }
     }
@@ -2070,10 +2101,18 @@ public class MainWindow : Window
             {
                 _renderJobStatus = Localization.T("text.window.main.rendering_image");
                 bool rgba = _cameraViewport.TransparentBackground;
-                if (!_cameraViewport.CaptureCurrentView((uint)_renderJobWidth, (uint)_renderJobHeight, _renderPopupHighQuality, out byte[] frame, showHiddenObjects: _renderJobShowHiddenObjects, rgba: rgba))
+                if (!_cameraViewport.CaptureCurrentView((uint)_renderJobWidth, (uint)_renderJobHeight,
+                        _renderPopupHighQuality, out byte[] frame, out bool renderComplete, out int completedSamples,
+                        out int totalSamples, showHiddenObjects: _renderJobShowHiddenObjects, rgba: rgba,
+                        progressiveNuxTExport: true))
                     throw new InvalidOperationException(Localization.T("text.common.failed_to_capture_render_frame"));
 
                 UpdateRenderPreviewTexture(frame, _renderJobWidth, _renderJobHeight, rgba);
+                _renderJobSampleCurrent = completedSamples;
+                _renderJobSampleTotal = totalSamples;
+                if (!renderComplete)
+                    return;
+
                 _renderExporter.ExportImageFromRgb(_renderJobWidth, _renderJobHeight, _renderPopupImageFormat, _renderJobOutputPath, frame, rgba);
 
                 _renderFrameCurrent = 1;
@@ -2095,11 +2134,19 @@ public class MainWindow : Window
             {
                 int timelineFrame = _renderFrameStart + _renderFrameCurrent;
                 _timeline.SetCurrentFrameForRender(timelineFrame);
+                _cameraViewport.UpdateWiggleWithSamplingState(throwOnError: true, samplingState: _renderWiggleSampler);
                 bool rgba = _cameraViewport.TransparentBackground;
-                if (!_cameraViewport.CaptureCurrentView((uint)_renderJobWidth, (uint)_renderJobHeight, _renderPopupHighQuality, out byte[] frame, showHiddenObjects: _renderJobShowHiddenObjects, rgba: rgba))
+                if (!_cameraViewport.CaptureCurrentView((uint)_renderJobWidth, (uint)_renderJobHeight,
+                        _renderPopupHighQuality, out byte[] frame, out bool renderComplete, out int completedSamples,
+                        out int totalSamples, showHiddenObjects: _renderJobShowHiddenObjects, rgba: rgba,
+                        progressiveNuxTExport: true))
                     throw new InvalidOperationException(Localization.Format("text.window.main.failed_to_capture_frame", timelineFrame));
 
                 UpdateRenderPreviewTexture(frame, _renderJobWidth, _renderJobHeight, rgba);
+                _renderJobSampleCurrent = completedSamples;
+                _renderJobSampleTotal = totalSamples;
+                if (!renderComplete)
+                    return;
 
                 if (_renderPopupVideoFormat == "png")
                 {
@@ -2119,6 +2166,8 @@ public class MainWindow : Window
 
                 int justRenderedFrame = _renderFrameCurrent;
                 _renderFrameCurrent++;
+                _renderJobSampleCurrent = 0;
+                _renderJobSampleTotal = 0;
                 _renderJobStatus = Localization.Format("text.window.main.rendered_frame", justRenderedFrame, _renderFrameTotal - 1);
             }
 
@@ -2162,11 +2211,15 @@ public class MainWindow : Window
     private void CompleteRenderJobSuccess()
     {
         IsAnimationRenderExportActive = false;
+        _renderWiggleSampler = null;
         if (_renderJobMode == RenderMode.Video && _timeline != null)
             _timeline.SetCurrentFrame(_renderTimelineRestoreFrame);
+        _cameraViewport?.CancelNuxTExportCapture();
 
         _renderEncodeTask = null;
         _renderExporter = null;
+        _renderJobSampleCurrent = 0;
+        _renderJobSampleTotal = 0;
         _renderJobActive = false;
         _renderJobFinished = true;
         _renderJobStatus = Localization.Format("text.window.main.render_complete", Path.GetFileName(_renderJobOutputPath));
@@ -2178,11 +2231,15 @@ public class MainWindow : Window
     private void CancelRenderJob(string message)
     {
         IsAnimationRenderExportActive = false;
+        _renderWiggleSampler = null;
         if (_renderJobMode == RenderMode.Video && _timeline != null)
             _timeline.SetCurrentFrame(_renderTimelineRestoreFrame);
+        _cameraViewport?.CancelNuxTExportCapture();
 
         _renderEncodeTask = null;
         _renderExporter = null;
+        _renderJobSampleCurrent = 0;
+        _renderJobSampleTotal = 0;
         _renderJobActive = false;
         _renderJobFinished = true;
         _renderJobStatus = message;
@@ -2198,6 +2255,16 @@ public class MainWindow : Window
 
     private unsafe void UpdateRenderPreviewTexture(byte[] rgbPixels, int width, int height, bool rgba = false)
     {
+        if (_cameraViewport?.LastExportNative == true && VeldridContext.Presenter is { } presenter)
+        {
+            presenter.ExportView = VeldridContext.SceneRenderer!.ExportView;
+            _nativeExportPreview = true;
+            _renderPreviewWidth = width;
+            _renderPreviewHeight = height;
+            return;
+        }
+        bool reallocate = _nativeExportPreview || _renderPreviewTexture == 0;
+        _nativeExportPreview = false;
         if (GL == null)
             return;
 
@@ -2218,7 +2285,7 @@ public class MainWindow : Window
         GL.PixelStore(GLEnum.UnpackAlignment, 1);
         fixed (byte* p = rgbPixels)
         {
-            if (_renderPreviewWidth != width || _renderPreviewHeight != height)
+            if (reallocate || _renderPreviewWidth != width || _renderPreviewHeight != height)
             {
                 GL.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, (uint)width, (uint)height, 0, rgba ? PixelFormat.Rgba : PixelFormat.Rgb, GLEnum.UnsignedByte, p);
                 _renderPreviewWidth = width;
@@ -2309,9 +2376,15 @@ public class MainWindow : Window
 
     private void OpenProjectFromDialog()
     {
-        var result = Dialog.FileOpen("nxProj");
+        var result = Dialog.FileOpen("nxProj,miproject");
         if (!result.IsOk || string.IsNullOrWhiteSpace(result.Path))
             return;
+
+        if (IsMineImatorProjectFile(result.Path))
+        {
+            OpenMineImatorProject(result.Path);
+            return;
+        }
 
         if (_projectManager.LoadProject(result.Path))
         {
@@ -2323,6 +2396,34 @@ public class MainWindow : Window
         else
         {
             ShowErrorToast(Localization.T("text.window.main.failed_to_open_project"));
+        }
+    }
+
+    private static bool IsMineImatorProjectFile(string path) =>
+        string.Equals(Path.GetExtension(path), ".miproject", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Opens a Mine-imator .miproject by importing it into a new project.</summary>
+    private void OpenMineImatorProject(string path)
+    {
+        if (_spawnMenu == null || !File.Exists(path))
+        {
+            ShowErrorToast(Localization.T("text.window.main.failed_to_open_project"));
+            return;
+        }
+
+        try
+        {
+            _projectManager.CreateNewProject(Path.GetFileNameWithoutExtension(path));
+            _showProjectHome = false;
+            LoadProjectScene();
+            var root = _spawnMenu.SpawnCustomModelFromPath(path);
+            if (root == null)
+                ShowErrorToast(Localization.T("text.window.main.failed_to_open_project"));
+            RefreshWindowTitle();
+        }
+        catch (Exception ex)
+        {
+            ShowErrorToast(Localization.Format("text.window.main.asset_import_failed", Path.GetFileName(path), ex.Message));
         }
     }
 
@@ -2365,38 +2466,26 @@ public class MainWindow : Window
         ImportAssetFromPath(result.Path);
     }
 
-    private unsafe void UpdateFileDropCallbacks(bool clear = false)
+    protected override unsafe void OnSdlEvent(SDL_Event ev)
     {
-        if (ImGuiContext.Handle == null)
-            return;
-
-        SetContextCurrent();
-        _fileDropCallback ??= OnFilesDropped;
-        // Include detached editor panels, whose GLFW windows are owned by ImGui.
-        var viewports = ImGui.GetPlatformIO().Viewports;
-        for (int i = 0; i < viewports.Size; i++)
-        {
-            var handle = (WindowHandle*)viewports[i].PlatformHandle;
-            if (handle != null)
-                Glfw.SetDropCallback(handle, clear ? null : _fileDropCallback);
-        }
-    }
-
-    private unsafe void OnFilesDropped(WindowHandle* window, int count, nint paths)
-    {
-        // GLFW owns these UTF-8 strings only until this callback returns.
-        for (int i = 0; i < count; i++)
-        {
-            string? path = Marshal.PtrToStringUTF8(((nint*)paths)[i]);
-            if (!string.IsNullOrWhiteSpace(path))
-                _droppedFiles.Enqueue(path);
-        }
+        if (ev.type != SDL_EventType.DropFile) return;
+        SDL_DropEvent drop = Unsafe.As<SDL_Event, SDL_DropEvent>(ref ev);
+        string? path = Marshal.PtrToStringUTF8((IntPtr)drop.file);
+        if (!string.IsNullOrWhiteSpace(path)) _droppedFiles.Enqueue(path);
     }
 
     private void ImportDroppedFiles()
     {
         if (_droppedFiles.Count == 0)
             return;
+
+        if (!_projectManager.HasProject && _droppedFiles.TryPeek(out string? firstDropped) &&
+            IsMineImatorProjectFile(firstDropped))
+        {
+            _droppedFiles.Clear();
+            OpenMineImatorProject(firstDropped);
+            return;
+        }
 
         if (!_projectManager.HasProject)
         {
@@ -2926,13 +3015,7 @@ public class MainWindow : Window
 
             GL.GenTextures(1, out uint texId);
             GL.BindTexture(GLEnum.Texture2D, texId);
-            unsafe
-            {
-                fixed (byte* p = img.Data)
-                {
-                    GL.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, (uint)img.Width, (uint)img.Height, 0, PixelFormat.Rgba, GLEnum.UnsignedByte, p);
-                }
-            }
+            VeldridTextureAssets.Upload(GL, texId, img.Data, (uint)img.Width, (uint)img.Height, linear: true);
 
             GL.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Linear);
             GL.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)TextureMagFilter.Linear);
@@ -2982,7 +3065,7 @@ public class MainWindow : Window
 
         if (_thumbnailTextures.TryGetValue(thumbnailPath, out uint texId))
         {
-            GL.DeleteTextures(1, in texId);
+            VeldridTextureAssets.Delete(GL, texId);
             _thumbnailTextures.Remove(thumbnailPath);
             _thumbnailDimensions.Remove(thumbnailPath);
         }
@@ -3235,13 +3318,13 @@ public class MainWindow : Window
         return false;
     }
 
-    private unsafe void CheckAndHandleUnsavedChanges()
+    private void CheckAndHandleUnsavedChanges()
     {
         if (!_projectManager.HasProject || !_projectManager.IsDirty)
         {
             // No unsaved changes, save preferences and proceed with close
             _preferencesPanel?.SavePreferences();
-            Glfw.SetWindowShouldClose(WindowHandle, true);
+            SetCloseRequested(true);
             return;
         }
 
@@ -3249,7 +3332,7 @@ public class MainWindow : Window
         _showUnsavedChangesDialog = true;
     }
 
-    private unsafe void RenderUnsavedChangesDialog()
+    private void RenderUnsavedChangesDialog()
     {
         if (!_showUnsavedChangesDialog)
             return;
@@ -3299,7 +3382,7 @@ public class MainWindow : Window
                 _showUnsavedChangesDialog = false;
                 _handleCloseWithUnsavedChanges = false;
                 _allowWindowClose = false;
-                Glfw.SetWindowShouldClose(WindowHandle, false);
+                SetCloseRequested(false);
             }
 
             if (offset > 0)
@@ -3312,7 +3395,7 @@ public class MainWindow : Window
                 _showUnsavedChangesDialog = false;
                 _handleCloseWithUnsavedChanges = false;
                 _preferencesPanel?.SavePreferences();
-                Glfw.SetWindowShouldClose(WindowHandle, true);
+                SetCloseRequested(true);
             }
             else if (shouldExit)
             {
@@ -3321,7 +3404,7 @@ public class MainWindow : Window
                 _handleCloseWithUnsavedChanges = false;
                 _allowWindowClose = true;
                 _preferencesPanel?.SavePreferences();
-                Glfw.SetWindowShouldClose(WindowHandle, true);
+                SetCloseRequested(true);
             }
 
             ImGui.EndPopup();

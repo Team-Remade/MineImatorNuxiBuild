@@ -54,8 +54,15 @@ public partial class PropertiesPanel
         if (Viewport == null) return;
         UiText.Wrapped(Localization.T("text.cloth.bake_help"));
         if (owner.Modifiers[index].ClothBake is { } bake)
-            ImGui.TextUnformatted(Localization.Format("text.cloth.baked_range", bake.Frames.Length - 1));
-        ImGui.BeginDisabled(!enabled || Viewport.IsClothBaking || Viewport.IsWiggleBaking);
+            ImGui.TextUnformatted(Localization.Format("text.rigid_body.baked_range", bake.StartFrame, bake.StartFrame + bake.Frames.Length - 1));
+        ImGui.BeginDisabled(!enabled || Viewport.IsPhysicsBaking);
+        var project = ProjectManager.Instance.Manifest.Settings;
+        var range = project.ClothBakeRange;
+        if (DrawSimulationBakeRange(ref range))
+        {
+            project.ClothBakeRange = range;
+            ProjectManager.Instance.SetDirty(true);
+        }
         if (ImGui.Button(Localization.T("text.cloth.bake"))) Viewport.BakeCloth();
         ImGui.EndDisabled();
         ImGui.SameLine();

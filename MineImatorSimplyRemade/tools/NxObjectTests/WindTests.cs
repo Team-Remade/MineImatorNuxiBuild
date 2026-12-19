@@ -8,6 +8,7 @@ using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using Silk.NET.OpenGL;
 using Shader = MineImatorSimplyRemade.core.mdl.Shader;
@@ -18,6 +19,7 @@ internal static partial class Program
     {
         var defaults = JsonSerializer.Deserialize("{}", AppJsonContext.Default.ProjectRenderSettings)!;
         Check(!defaults.WindEnabled, "Old projects keep wind disabled");
+        Check(!defaults.WaterMimicRtx, "Old projects keep the default water appearance");
         Near(.1f, defaults.WindSpeed, "Default speed is 10%");
         Near(.5f, defaults.WindStrength, "Default strength");
         Near(45f, defaults.WindDirection, "Default direction in degrees");
@@ -29,7 +31,10 @@ internal static partial class Program
             var panel = new PropertiesPanel
             {
                 WindEnabled = true, WindSpeed = .37f, WindStrength = .8f,
-                WindDirection = -73f, WindDirectionalSpeed = .62f, WindDirectionalStrength = 2.4f
+                WindDirection = -73f, WindDirectionalSpeed = .62f, WindDirectionalStrength = 2.4f,
+                WaterReflections = false, WaterRoughness = .2f, WaterWaveStrength = .4f,
+                WaterWaveSpeed = .7f, WaterWaveScale = 1.4f, WaterWaveDetail = 3,
+                WaterMimicRtx = true, WaterRtxStyle = 1
             };
             var manifest = new ProjectManifest();
             panel.WriteProjectSettingsToManifest(manifest);
@@ -38,6 +43,7 @@ internal static partial class Program
             var loaded = new PropertiesPanel();
             loaded.LoadProjectSettingsFromManifest(restored);
             Check(loaded.WindEnabled, "Enabled persists");
+            Equal(panel.GetWaterSurface(), loaded.GetWaterSurface(), "Water material and wave controls persist");
             string[] properties = ["WindSpeed", "WindStrength", "WindDirection", "WindDirectionalSpeed", "WindDirectionalStrength"];
             foreach (string property in properties)
                 Equal(typeof(PropertiesPanel).GetField(property)!.GetValue(panel)!,
@@ -63,15 +69,20 @@ internal static partial class Program
         }
         finally { ProjectManager.Instance.Manifest.Settings = saved; }
 
-        var obj = new SceneObject { AffectedByWind = true, TerrainAffectedByWind = false };
+        var oldEntry = JsonSerializer.Deserialize("{}", AppJsonContext.Default.ProjectSceneObjectEntry)!;
+        Check(oldEntry.WaterAffectedByWind, "Older scene objects retain water wind");
+        var obj = new SceneObject { AffectedByWind = true, TerrainAffectedByWind = false, WaterAffectedByWind = false };
         var (archive, _) = fixture.Roundtrip(obj);
-        Check(archive.Root.AffectedByWind && !archive.Root.TerrainAffectedByWind, "Archive preserves both toggles");
+        Check(archive.Root.AffectedByWind && !archive.Root.TerrainAffectedByWind && !archive.Root.WaterAffectedByWind,
+            "Archive preserves all wind toggles");
         var cloneEntry = (ProjectSceneObjectEntry)typeof(PropertiesPanel).GetMethod("CloneLibraryEntryRecursive",
             BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [archive.Root])!;
-        Check(cloneEntry.AffectedByWind && !cloneEntry.TerrainAffectedByWind, "Library preserves toggles");
+        Check(cloneEntry.AffectedByWind && !cloneEntry.TerrainAffectedByWind && !cloneEntry.WaterAffectedByWind,
+            "Library preserves toggles");
         var duplicate = (SceneObject)typeof(SceneTree).GetMethod("CreateSceneObjectDuplicate",
             BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(new SceneTree(), [obj, new Dictionary<string, string>()])!;
-        Check(duplicate.AffectedByWind && !duplicate.TerrainAffectedByWind, "Duplicate preserves toggles");
+        Check(duplicate.AffectedByWind && !duplicate.TerrainAffectedByWind && !duplicate.WaterAffectedByWind,
+            "Duplicate preserves toggles");
         var snapshot = ProjectSceneSerializer.SerializeObjectForLibrary(obj);
         var fingerprint = typeof(ProjectSceneSerializer).Assembly.GetType("MineImatorSimplyRemade.core.project.SceneObjectFingerprint")!
             .GetMethod("Compute", BindingFlags.Static | BindingFlags.Public)!;
@@ -82,6 +93,9 @@ internal static partial class Program
         obj.AffectedByWind = true;
         obj.TerrainAffectedByWind = true;
         Check(before != Hash(), "Terrain wind participates in dirty detection");
+        obj.TerrainAffectedByWind = false;
+        obj.WaterAffectedByWind = true;
+        Check(before != Hash(), "Water wind participates in dirty detection");
         typeof(ProjectSceneSerializer).GetMethod("ApplyEntryToObject", BindingFlags.Static | BindingFlags.NonPublic)!
             .Invoke(null, [obj, snapshot, null]);
         Equal(before, Hash(), "Undo restores wind flags");
@@ -113,6 +127,19 @@ internal static partial class Program
                 "Scene preparation applies global and independent child wind settings");
             Check(wholeMesh.AffectedByWind && !wholeMesh.TerrainAffectedByWind &&
                 !terrainMesh.AffectedByWind && terrainMesh.TerrainAffectedByWind, "Per-object toggles are not conflated");
+            var foliage = new Mesh(null!) { MinecraftTextureKey = "oak_leaves" };
+            child.AddMesh(foliage);
+            child.WaterAffectedByWind = false;
+            var prepare = typeof(Viewport).GetMethod("PrepareSceneEnvironment", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            prepare.Invoke(viewport, [new Camera()]);
+            Check(!terrainMesh.WindActive && foliage.WindActive && terrainMesh.UsesDefaultWaterMaterial,
+                "Stopping water wind leaves foliage and the independent water material active");
+            child.AffectedByWind = true;
+            prepare.Invoke(viewport, [new Camera()]);
+            Check(!terrainMesh.WindActive && foliage.WindActive, "Whole-mesh wind respects the water opt-out");
+            child.AffectedByWind = false;
+            child.WaterAffectedByWind = true;
+            prepare.Invoke(viewport, [new Camera()]);
             var signature = typeof(Viewport).GetMethod("ComputeShadowCacheSignature", BindingFlags.Instance | BindingFlags.NonPublic)!;
             foreach (bool pointLights in new[] { false, true })
             {
@@ -131,19 +158,12 @@ internal static partial class Program
 
     private static unsafe void WindGraphics(bool testVeldrid = false)
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(128, 128, "Wind regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Wind regression", 128, 128);
+        Check(glContext != null, "OpenGL context");
         var previousWind = Mesh.Wind;
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var mesh = new Mesh(gl) { TerrainAffectedByWind = true };
             mesh.Vertices.AddRange([new(.1f, 0, 0), new(.6f, 0, 0), new(.1f, 1, 0)]);
             mesh.Normals.AddRange([vec3.UnitZ, vec3.UnitZ, vec3.UnitZ]);
@@ -287,7 +307,7 @@ internal static partial class Program
                 }
                 if (testVeldrid)
                 {
-                    using var device = Veldrid.GraphicsDevice.CreateD3D11(new Veldrid.GraphicsDeviceOptions(
+                    using var device = Veldrid.GraphicsDevice.CreateVulkan(new Veldrid.GraphicsDeviceOptions(
                         debug: false, swapchainDepthFormat: null, syncToVerticalBlank: false,
                         resourceBindingModel: Veldrid.ResourceBindingModel.Improved,
                         preferDepthRangeZeroToOne: true, preferStandardClipSpaceYDirection: true));
@@ -338,8 +358,7 @@ internal static partial class Program
         finally
         {
             Mesh.Wind = previousWind;
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 }

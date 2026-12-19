@@ -8,6 +8,7 @@ using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemade.core.world;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using Silk.NET.OpenGL;
@@ -16,18 +17,11 @@ internal static partial class Program
 {
     private static unsafe void WaterTerrainGraphics(bool testVeldrid)
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Water terrain regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Water terrain regression", 64, 64);
+        Check(glContext != null, "OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var fixture = new Fixture();
             uint Texture(string key, byte r, byte g, byte b, byte a)
             {
@@ -50,7 +44,7 @@ internal static partial class Program
             try
             {
                 const BindingFlags staticFlags = BindingFlags.Static | BindingFlags.NonPublic;
-                string version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3");
+                string version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.4");
                 typeof(BlockRegistry).GetProperty(nameof(BlockRegistry.VersionRoot))!.SetValue(null, version);
                 var blocks = (List<string>)typeof(BlockRegistry).GetField("_blocks", staticFlags)!.GetValue(null)!;
                 var parse = typeof(BlockRegistry).GetMethod("ParseBlockstate", staticFlags,
@@ -74,7 +68,7 @@ internal static partial class Program
                     while (!build.Advance())
                     {
                         Check(timeout.Elapsed < TimeSpan.FromSeconds(30), "Asynchronous terrain finishes without blocking the UI");
-                        glfw.PollEvents();
+                        SdlPlatform.PumpEvents();
                         if (build.PendingTask is { IsCompleted: false }) Thread.Sleep(1);
                     }
                     return build.TakeResult() ?? throw new InvalidOperationException("Missing asynchronous terrain");
@@ -130,7 +124,7 @@ internal static partial class Program
                         done = denseBuild.Advance();
                         longestStage = Math.Max(longestStage, stage.Elapsed.TotalMilliseconds);
                         Check(timeout.Elapsed < TimeSpan.FromSeconds(30), "Full-height terrain preview finishes");
-                        glfw.PollEvents();
+                        SdlPlatform.PumpEvents();
                         if (!done && denseBuild.PendingTask is { IsCompleted: false }) Thread.Sleep(1);
                     } while (!done);
                     var denseScene = denseBuild.TakeResult()!;
@@ -201,8 +195,8 @@ internal static partial class Program
                 {
                     void CheckBatches()
                     {
-                        Check(terrain.Visuals.Any(m => m.TextureId == waterTexture && m.RequiresTranslucentPass),
-                            "Imported water retains its translucent batch");
+                        Check(terrain.Visuals.Any(m => m.TextureId == waterTexture && m.RequiresTranslucentPass &&
+                            m.UsesDefaultWaterMaterial), "Imported water retains its translucent, reflective material batch");
                         Check(terrain.Visuals.Any(m => m.TextureId == stoneTexture && !m.RequiresTranslucentPass),
                             "Opaque terrain remains separate from water");
                     }
@@ -229,7 +223,7 @@ internal static partial class Program
                 using var preview = new PreviewRenderer(gl, 64) { AutoRotateSpeed = 0 };
                 const BindingFlags instanceFlags = BindingFlags.Instance | BindingFlags.NonPublic;
                 var render = typeof(Viewport).GetMethod("RenderDepthOrdered", instanceFlags)!;
-                var lights = new List<(vec3, vec3, float, float, int, vec3, float, float, float)>();
+                var lights = new List<(vec3, vec3, float, float, int, vec3, float, float, float, float, bool)>();
                 byte[] Read(uint texture)
                 {
                     byte[] pixels = new byte[64 * 64 * 4];
@@ -241,25 +235,39 @@ internal static partial class Program
                 int center = (32 * 64 + 32) * 4;
                 float depth = 0;
                 bool splitAoPasses = false;
+                bool forceUnshaded = true;
+                bool sceneDepthConfigured = false;
                 byte[] Draw(params (Mesh mesh, mat4 model)[] draws)
                 {
                     preview.Render([], "clear", 0, camera: camera);
                     uint fbo = (uint)typeof(PreviewRenderer).GetField("_fbo", instanceFlags)!.GetValue(preview)!;
                     gl.BindFramebuffer(GLEnum.Framebuffer, fbo);
+                    if (!sceneDepthConfigured)
+                    {
+                        // Match the production viewport's depth format so the optical depth blit is valid.
+                        uint rbo = (uint)typeof(PreviewRenderer).GetField("_rbo", instanceFlags)!.GetValue(preview)!;
+                        gl.FramebufferRenderbuffer(GLEnum.Framebuffer, GLEnum.DepthStencilAttachment, GLEnum.Renderbuffer, 0);
+                        gl.BindRenderbuffer(GLEnum.Renderbuffer, rbo);
+                        gl.RenderbufferStorage(GLEnum.Renderbuffer, GLEnum.DepthComponent24, 64, 64);
+                        gl.FramebufferRenderbuffer(GLEnum.Framebuffer, GLEnum.DepthAttachment, GLEnum.Renderbuffer, rbo);
+                        gl.BindRenderbuffer(GLEnum.Renderbuffer, 0);
+                        gl.Clear(ClearBufferMask.DepthBufferBit);
+                        sceneDepthConfigured = true;
+                    }
                     var items = draws.Select(d => (d.model, d.mesh, d.mesh.SortDepth, false, false, false)).ToList();
                     if (splitAoPasses)
                     {
                         var participants = items.Where(d => d.mesh != stone).ToList();
                         var excluded = items.Where(d => d.mesh == stone).ToList();
                         render.Invoke(viewport, [camera.GetViewMatrix(), camera.GetProjectionMatrix(1),
-                            participants, lights, true, false]);
+                            participants, lights, true, false, false]);
                         render.Invoke(viewport, [camera.GetViewMatrix(), camera.GetProjectionMatrix(1),
-                            excluded, lights, true, false]);
+                            excluded, lights, true, false, false]);
                         render.Invoke(viewport, [camera.GetViewMatrix(), camera.GetProjectionMatrix(1),
-                            items, lights, true, true]);
+                            items, lights, true, true, false]);
                     }
                     else
-                        render.Invoke(viewport, [camera.GetViewMatrix(), camera.GetProjectionMatrix(1), items, lights, true, null]);
+                        render.Invoke(viewport, [camera.GetViewMatrix(), camera.GetProjectionMatrix(1), items, lights, forceUnshaded, null, false]);
                     Check(gl.GetBoolean(GLEnum.DepthWritemask), "Scene pass restores depth writes");
                     float value;
                     gl.ReadPixels(32, 32, 1, 1, GLEnum.DepthComponent, GLEnum.Float, &value);
@@ -272,6 +280,121 @@ internal static partial class Program
                     Check(pixels[center] is >= 120 and <= 135 && pixels[center + 2] is >= 120 and <= 135,
                         label + ": water blends over terrain, not the background");
                     Equal((byte)255, pixels[center + 3], label + ": terrain remains fully covered");
+                }
+
+                using (var surface = new PlaneMesh(gl, 3, 3, PlaneOrientation.XZ)
+                       { MinecraftTextureKey = "water_still", WaterAffectedByWind = false, DoubleSided = true, IsTranslucent = true })
+                {
+                    var surfaceCamera = new Camera { Target = vec3.Zero, Pitch = MathF.PI / 4f, Distance = 4f };
+                    var saved = (Mesh.WaterSurface, Mesh.EffectTime, Mesh.GlobalCameraPosition);
+                    byte[] SurfaceAt(float seconds)
+                    {
+                        Mesh.EffectTime = seconds;
+                        preview.Render([surface], "waves", 0, camera: surfaceCamera, isolatedLighting: true);
+                        return Read(preview.ColorTexture);
+                    }
+                    try
+                    {
+                        Mesh.WaterSurface = WaterSurfaceSettings.Default;
+                        byte[] first = SurfaceAt(0f);
+                        Check(!first.SequenceEqual(SurfaceAt(1.5f)),
+                            "Lit water waves change pixels even with water wind disabled");
+                        Check(first.SequenceEqual(SurfaceAt(0f)), "Seeking back reproduces wave pixels");
+                        Mesh.WaterSurface = Mesh.WaterSurface with { Strength = 0f };
+                        byte[] calm = SurfaceAt(0f);
+                        Check(!first.SequenceEqual(calm) && calm.SequenceEqual(SurfaceAt(1.5f)),
+                            "Zero wave strength keeps the water material but stops normal animation");
+
+                        forceUnshaded = false;
+                        camera.Pitch = .25f;
+                        Mesh.GlobalCameraPosition = camera.Position;
+                        byte[] reflected = Draw((surface, mat4.Identity), (stone, behind));
+                        Mesh.WaterSurface = Mesh.WaterSurface with { Enabled = false };
+                        byte[] plain = Draw((surface, mat4.Identity), (stone, behind));
+                        Check(reflected[center] >= plain[center] + 8,
+                            "Default water reflects a red scene object through the production render pass");
+
+                        using var floor = new PlaneMesh(gl, 4, 4, PlaneOrientation.XZ)
+                            { Unlit = true, DoubleSided = true };
+                        var below = mat4.Translate(new vec3(0, -.5f, 0));
+                        camera.Pitch = .85f;
+                        Mesh.GlobalCameraPosition = camera.Position;
+                        Mesh.WaterSurface = WaterSurfaceSettings.Default with { Strength = 0f, MimicRtx = true };
+                        byte[] clear = Draw((surface, mat4.Identity), (floor, below));
+                        Mesh.WaterSurface = Mesh.WaterSurface with { RtxStyle = 1 };
+                        byte[] tinted = Draw((surface, mat4.Identity), (floor, below));
+                        Check(clear[center] >= tinted[center] + 25 && tinted[center + 2] >= tinted[center] + 15,
+                            $"Clear preserves more red than tinted blue-green water ({clear[center]}, {tinted[center]}, {tinted[center + 2]})");
+                        Mesh.WaterSurface = Mesh.WaterSurface with { MimicRtx = false };
+                        byte[] off = Draw((surface, mat4.Identity), (floor, below));
+                        Mesh.WaterSurface = Mesh.WaterSurface with { RtxStyle = 0 };
+                        Check(off.SequenceEqual(Draw((surface, mat4.Identity), (floor, below))),
+                            "Turning off Mimmic RTX restores the same appearance regardless of its saved style");
+
+                        camera.Distance = 1f;
+                        Mesh.GlobalCameraPosition = camera.Position;
+                        Mesh.WaterSurface = WaterSurfaceSettings.Default with { Strength = 0f, MimicRtx = true };
+                        using var stripe = new PlaneMesh(gl, 1, 1, PlaneOrientation.XY)
+                            { BlendColor = new vec4(1f, 0f, 0f, 1f), Unlit = true, DoubleSided = true };
+                        mat4 StripeAt(float row, float height, float distance)
+                        {
+                            float unitsPerPixel = distance * MathF.Tan(camera.FovY * .5f) / 32f;
+                            return camera.GetViewMatrix().Inverse *
+                                mat4.Translate(new vec3(0f, (row - 32f) * unitsPerPixel, -distance)) *
+                                mat4.Scale(new vec3(64f * unitsPerPixel, height * unitsPerPixel, 1f));
+                        }
+                        var foregroundStripe = StripeAt(28f, 3f, .5f);
+                        byte[] baseline = Draw((surface, mat4.Identity));
+                        byte[] foregroundOnly = Draw((stripe, foregroundStripe));
+                        byte[] withForeground = Draw((surface, mat4.Identity), (stripe, foregroundStripe));
+                        Check(foregroundOnly[(28 * 64 + 32) * 4] > 240 &&
+                            Math.Abs(withForeground[center] - baseline[center]) <= 1,
+                            "Refraction must not drag a foreground stripe into the water");
+                        byte[] withUnderwaterStripe = Draw((surface, mat4.Identity), (stripe, StripeAt(28f, 3f, 2f)));
+                        Check(withUnderwaterStripe[center] >= baseline[center] + 25,
+                            "Refraction still offsets a submerged stripe");
+
+                        const float shallowY = -.025f;
+                        float ShallowZ(float row)
+                        {
+                            var ray = camera.ProjectRayNormal(new System.Numerics.Vector2(32f, 64f - row),
+                                System.Numerics.Vector2.Zero, new System.Numerics.Vector2(64f));
+                            return (camera.Position + ray * ((shallowY - camera.Position.y) / ray.y)).z;
+                        }
+                        using var shallowStripe = new PlaneMesh(gl, 3f, 1f, PlaneOrientation.XZ)
+                            { BlendColor = stripe.BlendColor, Unlit = true, DoubleSided = true };
+                        float z1 = ShallowZ(26f), z2 = ShallowZ(30f);
+                        var shallowTransform = mat4.Translate(new vec3(0f, shallowY, (z1 + z2) * .5f)) *
+                            mat4.Scale(new vec3(1f, 1f, MathF.Abs(z1 - z2)));
+                        var shallowBed = mat4.Translate(new vec3(0f, shallowY - .001f, 0f));
+                        byte[] shallowBaseline = Draw((surface, mat4.Identity), (floor, shallowBed));
+                        byte[] shallow = Draw((surface, mat4.Identity), (floor, shallowBed), (shallowStripe, shallowTransform));
+                        int stripePixel = (28 * 64 + 32) * 4;
+                        Check(shallow[stripePixel + 2] < shallowBaseline[stripePixel + 2] - 25 &&
+                            Math.Abs(shallow[center + 2] - shallowBaseline[center + 2]) <= 1,
+                            "A stripe just below the water stays in place instead of creating a detached shoreline strip");
+
+                        foreach (bool top in new[] { false, true })
+                        {
+                            camera.Roll = top ? MathF.PI : 0f;
+                            int edgeRow = top ? 63 : 0, probeRow = top ? 62 : 1;
+                            int edgePixel = (edgeRow * 64 + 32) * 4, probePixel = (probeRow * 64 + 32) * 4;
+                            baseline = Draw((surface, mat4.Identity));
+                            byte[] edge = Draw((surface, mat4.Identity), (stripe, StripeAt(edgeRow + .5f, 1f, 2f)));
+                            Check(edge[edgePixel] >= baseline[edgePixel] + 25 &&
+                                Math.Abs(edge[probePixel] - baseline[probePixel]) <= 1,
+                                $"Refraction must not stretch the {(top ? "top" : "bottom")} row into adjacent water");
+                        }
+                        Check(gl.GetError() == GLEnum.NoError, "Water optics leave OpenGL error-free");
+                    }
+                    finally
+                    {
+                        (Mesh.WaterSurface, Mesh.EffectTime, Mesh.GlobalCameraPosition) = saved;
+                        camera.Pitch = 0f;
+                        camera.Roll = 0f;
+                        camera.Distance = 4f;
+                        forceUnshaded = true;
+                    }
                 }
 
                 byte[] solid = Draw((stone, behind));
@@ -321,7 +444,7 @@ internal static partial class Program
 
                 if (testVeldrid)
                 {
-                    using var device = Veldrid.GraphicsDevice.CreateD3D11(new Veldrid.GraphicsDeviceOptions(
+                    using var device = Veldrid.GraphicsDevice.CreateVulkan(new Veldrid.GraphicsDeviceOptions(
                         debug: false, swapchainDepthFormat: null, syncToVerticalBlank: false,
                         resourceBindingModel: Veldrid.ResourceBindingModel.Improved,
                         preferDepthRangeZeroToOne: true, preferStandardClipSpaceYDirection: true));
@@ -364,8 +487,7 @@ internal static partial class Program
         }
         finally
         {
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 }

@@ -75,13 +75,109 @@ public partial class SpawnMenu : UiPanel
         {
             var obj = spawn();
             if (obj == null) return;
-            obj.SetLocalPosition(position);
-            if (obj is CameraSceneObject camera)
-                camera.SyncCameraToTransform();
-            SelectionManager.Instance?.ClearSelection();
-            SelectionManager.Instance?.SelectObject(obj);
-            core.project.ProjectManager.Instance.SetDirty(true);
+            CompletePlacement(obj, position);
         }, existingObject);
+    }
+
+    public void SpawnSchematicWithCursor(Func<SceneObject?> spawn, SceneObject? existingObject = null)
+    {
+        if (Viewport == null) return;
+        Viewport.CancelObjectPlacement();
+        if (!_placeWithCursor)
+        {
+            spawn();
+            return;
+        }
+
+        _isOpen = false;
+        Viewport.RequestObjectPlacementWithSurface((position, normal) =>
+        {
+            var obj = spawn();
+            if (obj == null) return;
+            vec3 placement = obj.SchematicDimensions is { } dimensions
+                ? CalculateSchematicPlacementPosition(position, normal, dimensions)
+                : obj.SchematicPlacementBoundsMin is { } boundsMin && obj.SchematicPlacementBoundsMax is { } boundsMax
+                    ? CalculateSchematicPlacementPositionFromBounds(position, normal, boundsMin, boundsMax)
+                    : position;
+            CompletePlacement(obj, placement);
+        }, existingObject);
+    }
+
+    private void CompletePlacement(SceneObject obj, vec3 position)
+    {
+        obj.SetLocalPosition(position);
+        if (obj is CameraSceneObject camera)
+            camera.SyncCameraToTransform();
+        SelectionManager.Instance?.ClearSelection();
+        SelectionManager.Instance?.SelectObject(obj);
+        core.project.ProjectManager.Instance.SetDirty(true);
+    }
+
+    internal static vec3 CalculateSchematicPlacementPosition(vec3 position, vec3 surfaceNormal, vec3 size)
+    {
+        float absX = MathF.Abs(surfaceNormal.x), absY = MathF.Abs(surfaceNormal.y), absZ = MathF.Abs(surfaceNormal.z);
+        vec3 normal = absX + absY + absZ < 1e-6f
+            ? vec3.UnitY
+            : absX >= absY && absX >= absZ
+                ? new vec3(MathF.Sign(surfaceNormal.x), 0, 0)
+                : absY >= absZ
+                    ? new vec3(0, MathF.Sign(surfaceNormal.y), 0)
+                    : new vec3(0, 0, MathF.Sign(surfaceNormal.z));
+
+        float CenterX(float coordinate) => MathF.Floor(coordinate + 0.5f);
+        float CenterY(float coordinate) => MathF.Floor(coordinate) + 0.5f;
+        var blockCenter = new vec3(
+            CenterX(position.x - normal.x * 0.5f),
+            CenterY(position.y - normal.y * 0.5f),
+            CenterX(position.z - normal.z * 0.5f));
+        vec3 sourceFace = blockCenter + normal * 0.5f;
+
+        float centeredX = MathF.Floor(size.x * 0.5f) - (size.x - 1f) * 0.5f;
+        float centeredY = MathF.Ceiling(size.y * 0.5f) - 0.5f;
+        float centeredZ = MathF.Floor(size.z * 0.5f) - (size.z - 1f) * 0.5f;
+        var targetFace = new vec3(
+            normal.x > 0 ? -size.x * 0.5f : normal.x < 0 ? size.x * 0.5f : centeredX,
+            normal.y > 0 ? 0f : normal.y < 0 ? size.y : centeredY,
+            normal.z > 0 ? -size.z * 0.5f : normal.z < 0 ? size.z * 0.5f : centeredZ);
+        return sourceFace - targetFace;
+    }
+
+    internal static vec3 CalculateSchematicPlacementPositionFromBounds(vec3 position, vec3 surfaceNormal,
+        vec3 boundsMin, vec3 boundsMax)
+    {
+        float absX = MathF.Abs(surfaceNormal.x), absY = MathF.Abs(surfaceNormal.y), absZ = MathF.Abs(surfaceNormal.z);
+        vec3 normal = absX + absY + absZ < 1e-6f
+            ? vec3.UnitY
+            : absX >= absY && absX >= absZ
+                ? new vec3(MathF.Sign(surfaceNormal.x), 0, 0)
+                : absY >= absZ
+                    ? new vec3(0, MathF.Sign(surfaceNormal.y), 0)
+                    : new vec3(0, 0, MathF.Sign(surfaceNormal.z));
+
+        float CenterX(float coordinate) => MathF.Floor(coordinate + 0.5f);
+        float CenterY(float coordinate) => MathF.Floor(coordinate) + 0.5f;
+        var blockCenter = new vec3(
+            CenterX(position.x - normal.x * 0.5f),
+            CenterY(position.y - normal.y * 0.5f),
+            CenterX(position.z - normal.z * 0.5f));
+        vec3 sourceFace = blockCenter + normal * 0.5f;
+        vec3 center = (boundsMin + boundsMax) * 0.5f;
+        vec3 size = boundsMax - boundsMin;
+
+        float GridOffset(float extent, bool vertical)
+        {
+            float blocks = MathF.Round(extent);
+            if (blocks < 1f || MathF.Abs(extent - blocks) > 0.001f) return 0f;
+            return vertical
+                ? MathF.Ceiling(blocks * 0.5f) - 0.5f - blocks * 0.5f
+                : MathF.Floor(blocks * 0.5f) - (blocks - 1f) * 0.5f;
+        }
+
+        var targetFace = new vec3(
+            normal.x > 0 ? boundsMin.x : normal.x < 0 ? boundsMax.x : center.x + GridOffset(size.x, false),
+            normal.y > 0 ? boundsMin.y : normal.y < 0 ? boundsMax.y : center.y + GridOffset(size.y, true),
+            normal.z > 0 ? boundsMin.z : normal.z < 0 ? boundsMax.z : center.z + GridOffset(size.z, false));
+        return sourceFace - targetFace;
     }
 
     // Retry-prompt state for schematic loads that fail on invalid/corrupt data.
@@ -298,7 +394,7 @@ public partial class SpawnMenu : UiPanel
         _categories = new Dictionary<string, List<string>>
         {
             { "Camera",     new List<string> { "Camera" } },
-            { "Light",      new List<string> { "Point Light", "Spot Light" } },
+            { "Light",      new List<string> { "Point Light", "Spot Light", "Fill Light" } },
             {
                 "Primitives", new List<string>
                 {
@@ -803,8 +899,14 @@ public partial class SpawnMenu : UiPanel
                     return new List<Mesh>();
 
                 string blockName = BlockRegistry.Blocks[_selectedObjectIndex];
+                if (GetBlockBannerModel(blockName) is { } bannerModel)
+                {
+                    _previewCharacter = BuildBlockBanner(blockName, bannerModel);
+                    return new List<Mesh>();
+                }
+
                 int variantIdx   = _selectedVariantIndex >= 0 ? _selectedVariantIndex : 0;
-                var variants     = BlockRegistry.GetVariants(blockName, _spawnResourcePackId);
+                var variants     = GetSpawnBlockVariants(blockName);
                 if (variants.Count == 0) return new List<Mesh>();
                 if (variantIdx >= variants.Count) variantIdx = 0;
 
@@ -918,7 +1020,8 @@ public partial class SpawnMenu : UiPanel
                 {
                     _previewCharacter = NxObjectArchive.CreatePreview(_customArchivePreviews[path], this);
                 }
-                else if (Path.GetExtension(path).Equals(".miobject", StringComparison.OrdinalIgnoreCase))
+                else if (Path.GetExtension(path).Equals(".miobject", StringComparison.OrdinalIgnoreCase) ||
+                         Path.GetExtension(path).Equals(".miproject", StringComparison.OrdinalIgnoreCase))
                     _previewCharacter = SpawnMineImatorObject(path, importBackground: false);
                 else if (Path.GetExtension(path).Equals(".mimodel", StringComparison.OrdinalIgnoreCase))
                     _previewCharacter = SpawnMineImatorModel(path);
@@ -1051,7 +1154,8 @@ public partial class SpawnMenu : UiPanel
     /// to <paramref name="meshes"/>.  Mirrors <see cref="AddBlockMeshes"/> but does
     /// not attach anything to a SceneObject.
     /// </summary>
-    private void AppendBlockMeshesForPreview(List<Mesh> meshes, BlockVariantEntry variant, string blockName = "")
+    private void AppendBlockMeshesForPreview(List<Mesh> meshes, BlockVariantEntry variant, string blockName = "",
+        Func<MinecraftModelMesh.ModelFace, bool>? terrainFace = null)
     {
         if (Gl == null) return;
 
@@ -1070,7 +1174,8 @@ public partial class SpawnMenu : UiPanel
             PreserveAtlasTextureKeys(built);
         }
         else if (resolved != null)
-            built = MinecraftModelMesh.Build(Gl, resolved, variant.RotationX, variant.RotationY, textureSourceId, blockName);
+            built = MinecraftModelMesh.Build(Gl, resolved, variant.RotationX, variant.RotationY, textureSourceId, blockName,
+                1, 1, 1, null, terrainFace);
         else
             built = new List<Mesh>
             {
@@ -1437,8 +1542,8 @@ public partial class SpawnMenu : UiPanel
                     if (result.IsOk && !string.IsNullOrWhiteSpace(result.Path) && File.Exists(result.Path))
                     {
                         // Clean up old texture
-                        if (_selectedPrimitiveTextureId != 0)
-                            Gl?.DeleteTexture(_selectedPrimitiveTextureId);
+                        if (_selectedPrimitiveTextureId != 0 && Gl != null)
+                            graphics.VeldridTextureAssets.Delete(Gl, _selectedPrimitiveTextureId);
 
                         // Load new texture
                         _selectedPrimitiveTexturePath = result.Path;
@@ -1459,8 +1564,8 @@ public partial class SpawnMenu : UiPanel
 
                 if (ImGui.Button(Localization.Label("text.common.clear", "Clear"), new Vector2(-1, 0)))
                 {
-                    if (_selectedPrimitiveTextureId != 0)
-                        Gl?.DeleteTexture(_selectedPrimitiveTextureId);
+                    if (_selectedPrimitiveTextureId != 0 && Gl != null)
+                        graphics.VeldridTextureAssets.Delete(Gl, _selectedPrimitiveTextureId);
                     _selectedPrimitiveTextureId = 0;
                     _selectedPrimitiveTexturePath = "";
                     _selectedVariantIndex = 0;
@@ -1934,7 +2039,7 @@ public partial class SpawnMenu : UiPanel
         {
             string blockName = BlockRegistry.Blocks[_selectedObjectIndex];
             int variantIdx   = _selectedVariantIndex >= 0 ? _selectedVariantIndex : 0;
-            var variants     = BlockRegistry.GetVariants(blockName, _spawnResourcePackId);
+            var variants     = GetSpawnBlockVariants(blockName);
 
             if (variants.Count > 0 && variantIdx < variants.Count)
             {
@@ -2520,7 +2625,7 @@ public partial class SpawnMenu : UiPanel
             var blockList = BlockRegistry.Blocks;
             return _selectedObjectIndex >= 0 &&
                    _selectedObjectIndex < blockList.Count &&
-                   BlockRegistry.GetVariants(blockList[_selectedObjectIndex], _spawnResourcePackId).Count > 0;
+                   GetSpawnBlockVariants(blockList[_selectedObjectIndex]).Count > 0;
         }
 
         if (IsModelCatalogCategory)
@@ -2582,7 +2687,7 @@ public partial class SpawnMenu : UiPanel
             // Reset texture if switching away from textured primitive
             if (_selectedPrimitiveTextureId != 0)
             {
-                Gl?.DeleteTexture(_selectedPrimitiveTextureId);
+                if (Gl != null) graphics.VeldridTextureAssets.Delete(Gl, _selectedPrimitiveTextureId);
                 _selectedPrimitiveTextureId = 0;
             }
             _selectedPrimitiveTexturePath = "";
@@ -2594,7 +2699,7 @@ public partial class SpawnMenu : UiPanel
             // Clean up texture if switching to non-textured primitive
             if (_selectedPrimitiveTextureId != 0)
             {
-                Gl?.DeleteTexture(_selectedPrimitiveTextureId);
+                if (Gl != null) graphics.VeldridTextureAssets.Delete(Gl, _selectedPrimitiveTextureId);
                 _selectedPrimitiveTextureId = 0;
             }
             _selectedPrimitiveTexturePath = "";
@@ -2604,7 +2709,7 @@ public partial class SpawnMenu : UiPanel
     private void OnBlockSelected(string blockName)
     {
         _currentVariants.Clear();
-        var variants = BlockRegistry.GetVariants(blockName, _spawnResourcePackId);
+        var variants = GetSpawnBlockVariants(blockName);
         foreach (var v in variants)
             _currentVariants.Add(v.VariantKey);
     }
@@ -2649,7 +2754,7 @@ public partial class SpawnMenu : UiPanel
 
         string pathToSpawn = ResolveSchematicPathForProject(result.Path);
         string resourcePackId = _spawnResourcePackId;
-        SpawnWithCursor(() => SpawnSchematicFromPathInteractive(pathToSpawn, resourcePackId));
+        SpawnSchematicWithCursor(() => SpawnSchematicFromPathInteractive(pathToSpawn, resourcePackId));
     }
 
     private string ResolveSchematicPathForProject(string sourcePath)
@@ -2743,6 +2848,7 @@ public partial class SpawnMenu : UiPanel
                 root = SpawnMineImatorModel(pathToSpawn, textureOverridePath);
                 break;
             case ".miobject":
+            case ".miproject":
                 try
                 {
                     root = SpawnMineImatorObject(pathToSpawn, registerAsset, importAudio: registerAsset);
@@ -2806,7 +2912,7 @@ public partial class SpawnMenu : UiPanel
 
         AddToCustomModelHistory(pathToSpawn, displayName);
         Viewport.SceneObjects.Add(root);
-        if (ext == ".miobject")
+        if (ext is ".miobject" or ".miproject")
             Timeline.Instance?.LoadKeyframesForAllObjects(new[] { root }.Concat(root.GetAllDescendants()));
         return root;
     }
@@ -2927,7 +3033,7 @@ public partial class SpawnMenu : UiPanel
 
         var warnings = new List<string>();
         var scene = loader.CreateSceneFromMiObject(miObject, SpawnMiObjectItemViaSpawnMenu, warnings.Add,
-            path => BuildSchematicFromPath(path, "", addToScene: false));
+            path => BuildImportedScenery(path));
         if (scene == null) return null;
         if (importBackground)
             Viewport?.PropertiesPanel?.ImportMineImatorBackground(miObject, warnings.Add);
@@ -3158,7 +3264,7 @@ public partial class SpawnMenu : UiPanel
                     _pendingSchematicRetryError = null;
                     _isOpen = false;
                     ImGui.CloseCurrentPopup();
-                    SpawnWithCursor(() => root, root);
+                    SpawnSchematicWithCursor(() => root, root);
                 }
             }
 
@@ -3182,15 +3288,100 @@ public partial class SpawnMenu : UiPanel
     public SceneObject? SpawnSchematicFromPath(string filePath, string resourcePackId = "")
         => BuildSchematicFromPath(filePath, resourcePackId, addToScene: true);
 
+    /// <summary>Builds scenery for a Mine-imator import, honoring the template's repeat and randomize settings.</summary>
+    private SceneObject? BuildImportedScenery(string path)
+    {
+        var repeat = MiObjectFeatureMapper.PendingSceneryRepeat;
+        if (repeat == null) return BuildSchematicFromPath(path, "", addToScene: false);
+        (_sceneryTileX, _sceneryTileY, _sceneryTileZ, _sceneryRandomize) = (repeat.X, repeat.Y, repeat.Z, repeat.Randomize);
+        try
+        {
+            var root = BuildSchematicFromPath(path, "", addToScene: false);
+            if (root != null)
+            {
+                root.TileX = repeat.X;
+                root.TileY = repeat.Y;
+                root.TileZ = repeat.Z;
+                root.SceneryRandomize = repeat.Randomize;
+            }
+            return root;
+        }
+        finally
+        {
+            (_sceneryTileX, _sceneryTileY, _sceneryTileZ, _sceneryRandomize) = (1, 1, 1, false);
+        }
+    }
+
+    // Per-spawn scenery repeat/randomize settings read by BuildSchematicSteps (spawning is synchronous).
+    private int _sceneryTileX = 1, _sceneryTileY = 1, _sceneryTileZ = 1;
+    private bool _sceneryRandomize;
+
+    /// <summary>Spawns a schematic repeated tileX*tileY*tileZ times, optionally with randomized block rotations.</summary>
+    public SceneObject? SpawnSchematicFromPath(string filePath, string resourcePackId,
+        int tileX, int tileY, int tileZ, bool randomize)
+    {
+        (_sceneryTileX, _sceneryTileY, _sceneryTileZ, _sceneryRandomize) = (tileX, tileY, tileZ, randomize);
+        try
+        {
+            var root = SpawnSchematicFromPath(filePath, resourcePackId);
+            if (root != null)
+            {
+                root.TileX = Math.Clamp(tileX, 1, SceneObject.MaxTilesPerAxis);
+                root.TileY = Math.Clamp(tileY, 1, SceneObject.MaxTilesPerAxis);
+                root.TileZ = Math.Clamp(tileZ, 1, SceneObject.MaxTilesPerAxis);
+                root.SceneryRandomize = randomize;
+            }
+            return root;
+        }
+        finally
+        {
+            (_sceneryTileX, _sceneryTileY, _sceneryTileZ, _sceneryRandomize) = (1, 1, 1, false);
+        }
+    }
+
+    /// <summary>
+    /// Mine-imator "randomize": blocks with several weighted model variants (random rotations)
+    /// pick one per position instead of always using the first.
+    /// </summary>
+    private void RandomizeSceneryVariants(VariantRenderInfo?[] voxels, int width, int length,
+        string resourcePackId, Dictionary<string, VariantRenderInfo> variantCache)
+    {
+        var alternatives = new Dictionary<(string Block, string State), VariantRenderInfo[]>();
+        for (int i = 0; i < voxels.Length; i++)
+        {
+            if (voxels[i] is not { } info || info.BlockName is "water" or "lava") continue;
+            var key = (info.BlockName, info.Variant.StateKey ?? info.Variant.VariantKey);
+            if (!alternatives.TryGetValue(key, out var choices))
+            {
+                var weighted = BlockRegistry.GetImportVariants(info.BlockName, resourcePackId)
+                    .Where(v => string.Equals(v.StateKey ?? v.VariantKey, key.Item2, StringComparison.Ordinal))
+                    .ToList();
+                choices = weighted.Count > 1 && weighted.All(v => string.IsNullOrEmpty(v.CemPath))
+                    ? weighted.Select(v => GetOrCreateVariantRenderInfo(info.BlockName, v, variantCache)).ToArray()
+                    : [];
+                alternatives[key] = choices;
+            }
+            if (choices.Length < 2) continue;
+            int x = i % width, z = i / width % length, y = i / (width * length);
+            uint hash = unchecked((uint)(x * 73856093) ^ (uint)(y * 19349663) ^ (uint)(z * 83492791));
+            hash ^= hash >> 13; hash = unchecked(hash * 0x5bd1e995); hash ^= hash >> 15;
+            voxels[i] = choices[hash % (uint)choices.Length];
+        }
+    }
+
     internal SceneObject CreateSchematicPreview(string filePath, string resourcePackId)
         => BuildSchematicFromPath(filePath, resourcePackId, addToScene: false) ??
            throw new InvalidDataException(_lastSchematicLoadError ?? "The terrain could not be meshed.");
 
-    private SceneObject? BuildSchematicFromPath(string filePath, string resourcePackId, bool addToScene)
+    private SceneObject? BuildSchematicFromPath(string filePath, string resourcePackId, bool addToScene,
+        SchematicDebrisRegion? cutout = null, List<TerrainDebrisCell>? debris = null)
     {
         if (Viewport == null || Gl == null) return null;
         _lastSchematicLoadError = null;
-        string? cachePath = MeshCacheData.IsCache(filePath) ? filePath : MeshCacheData.FindSidecar(filePath);
+        bool isCache = MeshCacheData.IsCache(filePath);
+        string? cachePath = cutout != null ? null : isCache ? filePath : MeshCacheData.FindSidecar(filePath);
+        if (cachePath != null && !isCache && CtmAtlas.HasRules(resourcePackId))
+            cachePath = null;
         if (cachePath != null)
         {
             try
@@ -3202,7 +3393,7 @@ public partial class SpawnMenu : UiPanel
             catch (Exception ex) when (IsMeshCacheLoadError(ex))
             {
                 Console.Error.WriteLine($"Failed loading meshcache '{cachePath}': {ex.Message}");
-                if (MeshCacheData.IsCache(filePath))
+                if (isCache)
                 {
                     _lastSchematicLoadError = ex.Message;
                     return null;
@@ -3222,7 +3413,7 @@ public partial class SpawnMenu : UiPanel
             return null;
         }
         using var build = new SchematicPreviewBuild(this, filePath, resourcePackId,
-            Task.FromResult<SchematicData?>(schematic), CancellationToken.None);
+            Task.FromResult<SchematicData?>(schematic), CancellationToken.None, cutout, debris);
         while (!build.Advance())
             build.PendingTask?.GetAwaiter().GetResult();
         if (build.Error != null)
@@ -3270,13 +3461,14 @@ public partial class SpawnMenu : UiPanel
         internal string? Error { get; private set; }
 
         internal SchematicPreviewBuild(SpawnMenu owner, string path, string resourcePackId,
-            Task<SchematicData?> data, CancellationToken token)
+            Task<SchematicData?> data, CancellationToken token,
+            SchematicDebrisRegion? cutout = null, List<TerrainDebrisCell>? debris = null, BuildGrid? buildGrid = null)
         {
             _owner = owner;
             _resourcePackId = MinecraftDataLoader.NormalizeResourcePackStack(resourcePackId);
             _cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
             _steps = owner.BuildSchematicSteps(path, _resourcePackId, data, _cancellation.Token,
-                root => _result = root, error => Error = error).GetEnumerator();
+                root => _result = root, error => Error = error, cutout, debris, buildGrid).GetEnumerator();
         }
 
         internal bool Advance()
@@ -3315,11 +3507,14 @@ public partial class SpawnMenu : UiPanel
     }
 
     private IEnumerable<Task> BuildSchematicSteps(string filePath, string normalizedResourcePackId,
-        Task<SchematicData?> data, CancellationToken token, Action<SceneObject> completed, Action<string> failed)
+        Task<SchematicData?> data, CancellationToken token, Action<SceneObject> completed, Action<string> failed,
+        SchematicDebrisRegion? cutout, List<TerrainDebrisCell>? debris, BuildGrid? buildGrid)
     {
         yield return data;
         token.ThrowIfCancellationRequested();
         var schematic = data.GetAwaiter().GetResult();
+        vec3 meshOffset = vec3.Zero;
+        if (buildGrid != null) schematic = buildGrid.Compose(out meshOffset);
         if (schematic == null) yield break;
         SceneObject? root = null;
         try
@@ -3338,10 +3533,10 @@ public partial class SpawnMenu : UiPanel
             var liquidLevels = new int[total];
             var availableBlocks = new HashSet<string>(BlockRegistry.Blocks, StringComparer.OrdinalIgnoreCase);
 
-            if (schematic.Palette != null)
+            if (schematic is { Blocks.Length: 0, Palette: { } palette })
             {
                 foreach (var step in LoadModernPaletteBlocks(
-                    schematic.Palette,
+                    palette,
                     schematic.PaletteIndices,
                     total,
                     width,
@@ -3373,6 +3568,39 @@ public partial class SpawnMenu : UiPanel
                 }
             }
 
+            int tileX = Math.Clamp(_sceneryTileX, 1, SceneObject.MaxTilesPerAxis);
+            int tileY = Math.Clamp(_sceneryTileY, 1, SceneObject.MaxTilesPerAxis);
+            int tileZ = Math.Clamp(_sceneryTileZ, 1, SceneObject.MaxTilesPerAxis);
+            if (tileX > 1 || tileY > 1 || tileZ > 1)
+            {
+                long tiledTotal = (long)width * tileX * height * tileY * length * tileZ;
+                if (tiledTotal > 67_108_864L)
+                    throw new InvalidDataException("The repeated schematic is too large.");
+                int sourceWidth = width, sourceHeight = height, sourceLength = length;
+                width = sourceWidth * tileX;
+                height = sourceHeight * tileY;
+                length = sourceLength * tileZ;
+                total = (int)tiledTotal;
+                var tiledInfos = new VariantRenderInfo?[total];
+                var tiledLevels = new int[total];
+                for (int y = 0; y < height; y++)
+                    for (int z = 0; z < length; z++)
+                        for (int x = 0; x < width; x++)
+                        {
+                            int sourceIndex = (y % sourceHeight * sourceLength + z % sourceLength) * sourceWidth + x % sourceWidth;
+                            int targetIndex = (y * length + z) * width + x;
+                            tiledInfos[targetIndex] = voxelInfos[sourceIndex];
+                            tiledLevels[targetIndex] = liquidLevels[sourceIndex];
+                        }
+                voxelInfos = tiledInfos;
+                liquidLevels = tiledLevels;
+            }
+            if (_sceneryRandomize)
+                RandomizeSceneryVariants(voxelInfos, width, length, normalizedResourcePackId, variantCache);
+
+            if (cutout != null)
+                ExtractTerrainDebris(cutout, schematic, voxelInfos, normalizedResourcePackId, debris);
+
             string baseName = Path.GetFileNameWithoutExtension(filePath);
             int nextNum = GetNextAvailableObjectNumber(baseName);
             string fullName = nextNum > 1 ? $"{baseName}{nextNum}" : baseName;
@@ -3382,8 +3610,10 @@ public partial class SpawnMenu : UiPanel
                 Name = fullName,
                 ObjectType = "Schematic",
                 SpawnCategory = "Scenery",
+                SchematicDimensions = new vec3(width, height, length),
                 ResourcePackId = normalizedResourcePackId,
                 SourceAssetPath = filePath,
+                SceneryCutout = cutout,
                 Position = vec3.Zero,
                 PivotOffset = vec3.Zero,
                 InheritPivotOffset = false
@@ -3416,7 +3646,7 @@ public partial class SpawnMenu : UiPanel
             yield return merge;
             var merged = merge.GetAwaiter().GetResult();
             token.ThrowIfCancellationRequested();
-            if (merged.Count == 0 && schematic.EmbeddedModels.Length == 0)
+            if (merged.Count == 0 && schematic.EmbeddedModels.Length == 0 && cutout == null && buildGrid == null)
             {
                 failed(Localization.T("text.panel.spawn.the_schematic_had_no_spawnable_blocks"));
                 yield break;
@@ -3448,13 +3678,16 @@ public partial class SpawnMenu : UiPanel
                     Albedo = kv.Key.Tint,
                     BiomeTint = kv.Key.BiomeTint,
                     AnimationKey = TerrainAtlas.GetAnimationKey(textureId),
-                    IsTranslucent = texIdToKey.TryGetValue(textureId, out string? texKey) &&
-                                    TerrainAtlas.IsTextureTranslucent(texKey)
+                    IsTranslucent = kv.Key.IsTranslucent ||
+                                    (texIdToKey.TryGetValue(textureId, out string? texKey) &&
+                                     TerrainAtlas.IsTextureTranslucent(texKey))
                 };
                 mesh.AutoEmissionLevel = autoEmissionLevel;
                 if (acc.AutoEmissionCenters != null)
-                    mesh.AutoEmissionCenters.AddRange(acc.AutoEmissionCenters);
-                mesh.Vertices.AddRange(acc.Vertices);
+                    mesh.AutoEmissionCenters.AddRange(meshOffset == vec3.Zero
+                        ? acc.AutoEmissionCenters : acc.AutoEmissionCenters.Select(v => v + meshOffset));
+                mesh.Vertices.AddRange(meshOffset == vec3.Zero
+                    ? acc.Vertices : acc.Vertices.Select(v => v + meshOffset));
                 mesh.Normals.AddRange(acc.Normals);
                 mesh.TexCoords.AddRange(acc.TexCoords);
                 mesh.Upload();
@@ -3469,7 +3702,7 @@ public partial class SpawnMenu : UiPanel
             }
             root.ApplyMaterialSettingsToMeshes();
 
-            if (root.Visuals.Count == 0)
+            if (root.Visuals.Count == 0 && cutout == null && buildGrid == null)
             {
                 failed(Localization.T("text.panel.spawn.the_schematic_produced_no_renderable_geometry"));
                 yield break;
@@ -3504,7 +3737,8 @@ public partial class SpawnMenu : UiPanel
                     foreach (var template in chest.Info.Templates)
                         AppendTemplate(GetOrCreateAccumulator(merged, template.TextureId, chest.Info.AutoEmissionLevel,
                             template.Tint, template.MinecraftTextureKey, template.MinecraftItemTexture, template.BiomeTint,
-                            template.TerrainWindKind, template.EndPortalSurface), template, chest.Px, chest.Py, chest.Pz);
+                            template.TerrainWindKind, template.EndPortalSurface, template.IsTranslucent),
+                            template, chest.Px, chest.Py, chest.Pz);
                     continue;
                 }
                 var info = voxels[index];
@@ -3514,13 +3748,23 @@ public partial class SpawnMenu : UiPanel
                     EmitLiquidVoxel(merged, voxels, liquidLevels, width, height, length, x, y, z,
                         px, py, pz, info.BlockName, liquidLevels[index], info.AutoEmissionLevel, fluid);
                 else if (info.IsCullableCube && info.CubeFaces != null)
-                    EmitCubeFacesWithCulling(merged, info.CubeFaces, voxels, width, height, length,
-                        x, y, z, px, py, pz, info.AutoEmissionLevel);
+                    EmitCubeFacesWithCulling(merged, info, info.CubeFaces, voxels, width, height, length,
+                        x, y, z, px, py, pz);
                 else
+                {
                     foreach (var template in info.Templates)
                         AppendTemplate(GetOrCreateAccumulator(merged, template.TextureId, info.AutoEmissionLevel,
                             template.Tint, template.MinecraftTextureKey, template.MinecraftItemTexture, template.BiomeTint,
-                            template.TerrainWindKind, template.EndPortalSurface), template, px, py, pz);
+                            template.TerrainWindKind, template.EndPortalSurface, template.IsTranslucent), template, px, py, pz);
+                    if (info.ModelFaces != null)
+                        foreach (var face in info.ModelFaces)
+                            if (face.Material.Ctm != null)
+                                EmitFace(merged, face.Material, face.Quad, face.Normal, new vec3(px, py, pz),
+                                    info.AutoEmissionLevel, new TerrainCtmNeighbors(voxels, new(width, height, length),
+                                        new(x, y, z), info.BlockName, face.FaceName, face.Material.MinecraftTextureKey,
+                                        face.Quad.Item1, face.Quad.Item3, face.Normal,
+                                        face.Material.Ctm.ConnectByTexture));
+                }
             }
         }
         return merged;
@@ -3714,9 +3958,11 @@ public partial class SpawnMenu : UiPanel
         public readonly BiomeTintKind BiomeTint;
         public readonly int TerrainWindKind;
         public readonly bool EndPortalSurface;
+        public readonly bool IsTranslucent;
 
         public MeshBatchKey(uint textureId, byte autoEmissionLevel, vec3 tint,
-                            string minecraftTextureKey, bool minecraftItemTexture, BiomeTintKind biomeTint, int terrainWindKind, bool endPortalSurface)
+                            string minecraftTextureKey, bool minecraftItemTexture, BiomeTintKind biomeTint,
+                            int terrainWindKind, bool endPortalSurface, bool isTranslucent)
         {
             TextureId = textureId;
             AutoEmissionLevel = autoEmissionLevel;
@@ -3726,17 +3972,20 @@ public partial class SpawnMenu : UiPanel
             BiomeTint = biomeTint;
             TerrainWindKind = terrainWindKind;
             EndPortalSurface = endPortalSurface;
+            IsTranslucent = isTranslucent;
         }
 
         public bool Equals(MeshBatchKey other) =>
             TextureId == other.TextureId && AutoEmissionLevel == other.AutoEmissionLevel && Tint == other.Tint &&
             MinecraftTextureKey == other.MinecraftTextureKey && MinecraftItemTexture == other.MinecraftItemTexture &&
-            BiomeTint == other.BiomeTint && TerrainWindKind == other.TerrainWindKind && EndPortalSurface == other.EndPortalSurface;
+            BiomeTint == other.BiomeTint && TerrainWindKind == other.TerrainWindKind &&
+            EndPortalSurface == other.EndPortalSurface && IsTranslucent == other.IsTranslucent;
 
         public override bool Equals(object? obj) => obj is MeshBatchKey other && Equals(other);
 
-        public override int GetHashCode() => HashCode.Combine(TextureId, AutoEmissionLevel, Tint,
-            MinecraftTextureKey, MinecraftItemTexture, BiomeTint, TerrainWindKind, EndPortalSurface);
+        public override int GetHashCode() => HashCode.Combine(
+            HashCode.Combine(TextureId, AutoEmissionLevel, Tint, MinecraftTextureKey,
+                MinecraftItemTexture, BiomeTint, TerrainWindKind, EndPortalSurface), IsTranslucent);
     }
 
     private sealed class MeshTemplate
@@ -3746,6 +3995,7 @@ public partial class SpawnMenu : UiPanel
         public bool MinecraftItemTexture;
         public int TerrainWindKind;
         public bool EndPortalSurface;
+        public bool IsTranslucent;
         public vec3 Tint = new(1f);
         public BiomeTintKind BiomeTint;
         public vec3[] Vertices = Array.Empty<vec3>();
@@ -3753,26 +4003,40 @@ public partial class SpawnMenu : UiPanel
         public vec2[] TexCoords = Array.Empty<vec2>();
     }
 
-    private sealed class CubeFaceInfo
+    private sealed class TerrainFaceMaterial
     {
         public required uint TextureId;
         public required string MinecraftTextureKey;
+        public string BaseTextureKey = "";
         public int TerrainWindKind;
+        public bool IsTranslucent;
         public vec3 Tint = new(1f);
         public BiomeTintKind BiomeTint;
         public required vec2[] Uv; // TL, TR, BR, BL
+        public TerrainCtmRule? Ctm;
     }
+
+    private sealed record TerrainModelFace(TerrainFaceMaterial Material, (vec3, vec3, vec3, vec3) Quad,
+        vec3 Normal, string FaceName);
+    private readonly record struct TerrainCtmTile(uint Texture, string? Key, bool IsTranslucent);
+    private sealed record TerrainCtmRule(CtmProperties Rule, bool ConnectByTexture, TerrainCtmTile[] Tiles);
 
     private sealed class CubeFaceSet
     {
-        public List<CubeFaceInfo> Up = new();
-        public List<CubeFaceInfo> Down = new();
-        public List<CubeFaceInfo> North = new();
-        public List<CubeFaceInfo> South = new();
-        public List<CubeFaceInfo> West = new();
-        public List<CubeFaceInfo> East = new();
+        public List<TerrainFaceMaterial> Up = new();
+        public List<TerrainFaceMaterial> Down = new();
+        public List<TerrainFaceMaterial> North = new();
+        public List<TerrainFaceMaterial> South = new();
+        public List<TerrainFaceMaterial> West = new();
+        public List<TerrainFaceMaterial> East = new();
         public vec3 Min = new(-0.5f);
         public vec3 Max = new(0.5f);
+
+        public List<TerrainFaceMaterial>? GetFaces(string face) => face switch
+        {
+            "up" => Up, "down" => Down, "north" => North, "south" => South, "west" => West, "east" => East,
+            _ => null
+        };
     }
 
     private sealed class VariantRenderInfo
@@ -3782,6 +4046,7 @@ public partial class SpawnMenu : UiPanel
         public bool IsCullableCube;
         public CubeFaceSet? CubeFaces;
         public List<MeshTemplate> Templates = new();
+        public List<TerrainModelFace>? ModelFaces;
         public byte AutoEmissionLevel;
 
         /// <summary>
@@ -3977,7 +4242,7 @@ public partial class SpawnMenu : UiPanel
                 }
             }
 
-            outVoxels[i] = info;
+            if (info != null) outVoxels[i] = info;
             if (idToLevel.TryGetValue(paletteId, out int level))
                 outLiquidLevels[i] = level;
         }
@@ -3992,39 +4257,193 @@ public partial class SpawnMenu : UiPanel
                 outVoxels[i] is not { } fence)
                 continue;
 
-            int x = i % width;
-            int z = i / width % length;
-            var props = new Dictionary<string, string>(originalProps, StringComparer.OrdinalIgnoreCase);
-
-            void AddConnection(string direction, int neighborIndex, bool inBounds)
-            {
-                if (props.ContainsKey(direction)) return;
-                bool connects = false;
-                if (inBounds && outVoxels[neighborIndex] is { } neighbor)
-                {
-                    if (neighbor.BlockName.EndsWith("_fence", StringComparison.OrdinalIgnoreCase))
-                        connects = (fence.BlockName == "nether_brick_fence") == (neighbor.BlockName == "nether_brick_fence");
-                    else if (neighbor.BlockName.EndsWith("_fence_gate", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var gateProps = ParseVariantKeyProperties(neighbor.Variant.VariantKey);
-                        if (gateProps.TryGetValue("facing", out string? facing))
-                            connects = (direction is "east" or "west") == (facing is "north" or "south");
-                    }
-                    else
-                        connects = neighbor.IsOpaque && neighbor.CubeFaces is { } faces &&
-                            faces.Min == new vec3(-0.5f) && faces.Max == new vec3(0.5f);
-                }
-                props[direction] = connects ? "true" : "false";
-            }
-
-            AddConnection("north", i - width, z > 0);
-            AddConnection("east", i + 1, x + 1 < width);
-            AddConnection("south", i + width, z + 1 < length);
-            AddConnection("west", i - 1, x > 0);
+            var props = BuildConnectedFenceProperties(width, length, outVoxels, i, originalProps, fence);
             outVoxels[i] = GetOrCreateBlockStateRenderInfo(fence.BlockName, props, variantCache);
             yield return i;
         }
     }
+
+    private static Dictionary<string, string> BuildConnectedFenceProperties(int width, int length, VariantRenderInfo?[] outVoxels, int i,
+        Dictionary<string, string> originalProps, VariantRenderInfo fence)
+    {
+        int x = i % width;
+        int z = i / width % length;
+        var props = new Dictionary<string, string>(originalProps, StringComparer.OrdinalIgnoreCase);
+
+        void AddConnection(string direction, int neighborIndex, bool inBounds)
+        {
+            ResolveFenceConnection(outVoxels, props, direction, inBounds, neighborIndex, fence);
+        }
+
+        AddConnection("north", i - width, z > 0);
+        AddConnection("east", i + 1, x + 1 < width);
+        AddConnection("south", i + width, z + 1 < length);
+        AddConnection("west", i - 1, x > 0);
+        return props;
+    }
+
+    private static void ResolveFenceConnection(VariantRenderInfo?[] outVoxels, Dictionary<string, string> props, string direction,
+        bool inBounds, int neighborIndex, VariantRenderInfo fence)
+    {
+        if (props.ContainsKey(direction)) return;
+        bool connects = false;
+        if (inBounds && outVoxels[neighborIndex] is { } neighbor)
+        {
+            if (neighbor.BlockName.EndsWith("_fence", StringComparison.OrdinalIgnoreCase))
+                connects = (fence.BlockName == "nether_brick_fence") == (neighbor.BlockName == "nether_brick_fence");
+            else if (neighbor.BlockName.EndsWith("_fence_gate", StringComparison.OrdinalIgnoreCase))
+            {
+                var gateProps = ParseVariantKeyProperties(neighbor.Variant.VariantKey);
+                if (gateProps.TryGetValue("facing", out string? facing))
+                    connects = (direction is "east" or "west") == (facing is "north" or "south");
+            }
+            else
+                connects = neighbor.IsOpaque && neighbor.CubeFaces is { } faces &&
+                           faces.Min == new vec3(-0.5f) && faces.Max == new vec3(0.5f);
+        }
+        props[direction] = connects ? "true" : "false";
+    }
+
+    private static Dictionary<string, string> BuildConnectedPaneProperties(
+        int width,
+        int length,
+        VariantRenderInfo?[] outVoxels,
+        int index,
+        Dictionary<string, string> originalProps)
+    {
+        int x = index % width;
+        int z = index / width % length;
+        var props = new Dictionary<string, string>(originalProps, StringComparer.OrdinalIgnoreCase);
+        ResolvePaneConnection(outVoxels, props, "north", z > 0, index - width);
+        ResolvePaneConnection(outVoxels, props, "east", x + 1 < width, index + 1);
+        ResolvePaneConnection(outVoxels, props, "south", z + 1 < length, index + width);
+        ResolvePaneConnection(outVoxels, props, "west", x > 0, index - 1);
+        return props;
+    }
+
+    private static void ResolvePaneConnection(
+        VariantRenderInfo?[] outVoxels,
+        Dictionary<string, string> props,
+        string direction,
+        bool inBounds,
+        int neighborIndex)
+    {
+        if (props.ContainsKey(direction)) return;
+        bool connects = false;
+        if (inBounds && outVoxels[neighborIndex] is { } neighbor)
+        {
+            if (IsLegacyPaneBlock(neighbor.BlockName))
+                connects = true;
+            else if (neighbor.CubeFaces is { } faces && faces.Min == new vec3(-0.5f) && faces.Max == new vec3(0.5f))
+                connects = true;
+        }
+        props[direction] = connects ? "true" : "false";
+    }
+
+    private static bool IsLegacyPaneBlock(string blockName) =>
+        blockName.Equals("iron_bars", StringComparison.OrdinalIgnoreCase) ||
+        blockName.EndsWith("_pane", StringComparison.OrdinalIgnoreCase);
+
+    private static Dictionary<string, string> BuildLegacyFireProperties(
+        int width,
+        int height,
+        int length,
+        VariantRenderInfo?[] outVoxels,
+        int index,
+        Dictionary<string, string> originalProps)
+    {
+        int layer = width * length;
+        int x = index % width;
+        int z = index / width % length;
+        int y = index / layer;
+        var props = new Dictionary<string, string>(originalProps, StringComparer.OrdinalIgnoreCase);
+
+        props["north"] = LegacyCanBurn(outVoxels, index - width, z > 0) ? "true" : "false";
+        props["east"] = LegacyCanBurn(outVoxels, index + 1, x + 1 < width) ? "true" : "false";
+        props["south"] = LegacyCanBurn(outVoxels, index + width, z + 1 < length) ? "true" : "false";
+        props["west"] = LegacyCanBurn(outVoxels, index - 1, x > 0) ? "true" : "false";
+        props["up"] = LegacyCanBurn(outVoxels, index + layer, y + 1 < height) ? "true" : "false";
+        return props;
+    }
+
+    private static bool LegacyCanBurn(VariantRenderInfo?[] outVoxels, int index, bool inBounds)
+    {
+        if (!inBounds || outVoxels[index] is not { } neighbor) return false;
+        string name = neighbor.BlockName;
+        bool wood = name.StartsWith("oak_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("spruce_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("birch_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("jungle_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("acacia_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("dark_oak_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("mangrove_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("cherry_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("bamboo_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("pale_oak_", StringComparison.OrdinalIgnoreCase);
+        return wood ||
+               name.Contains("planks", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("leaves", StringComparison.OrdinalIgnoreCase) ||
+               name.Contains("wool", StringComparison.OrdinalIgnoreCase) ||
+               name.EndsWith("_log", StringComparison.OrdinalIgnoreCase) ||
+               name.EndsWith("_wood", StringComparison.OrdinalIgnoreCase) ||
+               name.EndsWith("_carpet", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("hay_block", StringComparison.OrdinalIgnoreCase) ||
+               name.Equals("bamboo", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static Dictionary<string, string> BuildLegacyRedstoneWireProperties(
+        int width,
+        int height,
+        int length,
+        VariantRenderInfo?[] outVoxels,
+        int index,
+        Dictionary<string, string> originalProps)
+    {
+        int layer = width * length;
+        int x = index % width;
+        int z = index / width % length;
+        int y = index / layer;
+        var props = new Dictionary<string, string>(originalProps, StringComparer.OrdinalIgnoreCase);
+
+        void Set(string direction, int neighborIndex, int belowIndex, int aboveIndex, bool inBounds,
+            bool belowInBounds, bool aboveInBounds)
+        {
+            string value = "none";
+            if (inBounds && outVoxels[neighborIndex] is { } neighbor)
+            {
+                if (neighbor.BlockName.Equals("redstone_wire", StringComparison.OrdinalIgnoreCase) ||
+                    IsLegacyRedstoneComponent(neighbor.BlockName))
+                    value = "side";
+                else if (neighbor.IsOpaque && aboveInBounds && outVoxels[aboveIndex]?.BlockName == "redstone_wire")
+                    value = "up";
+            }
+            if (value == "none" && belowInBounds && outVoxels[belowIndex]?.BlockName == "redstone_wire")
+                value = "side";
+            props[direction] = value;
+        }
+
+        Set("north", index - width, index - width - layer, index - width + layer, z > 0,
+            z > 0 && y > 0, z > 0 && y + 1 < height);
+        Set("east", index + 1, index + 1 - layer, index + 1 + layer, x + 1 < width,
+            x + 1 < width && y > 0, x + 1 < width && y + 1 < height);
+        Set("south", index + width, index + width - layer, index + width + layer, z + 1 < length,
+            z + 1 < length && y > 0, z + 1 < length && y + 1 < height);
+        Set("west", index - 1, index - 1 - layer, index - 1 + layer, x > 0,
+            x > 0 && y > 0, x > 0 && y + 1 < height);
+        return props;
+    }
+
+    private static bool IsLegacyRedstoneComponent(string blockName) =>
+        blockName.Contains("redstone_torch", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("repeater", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("comparator", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("lever", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("button", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("pressure_plate", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("daylight_detector", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Contains("tripwire_hook", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Equals("redstone_block", StringComparison.OrdinalIgnoreCase) ||
+        blockName.Equals("target", StringComparison.OrdinalIgnoreCase);
 
     private IEnumerable<int> LoadLegacyBlocks(
         SchematicData schematic,
@@ -4039,29 +4458,23 @@ public partial class SpawnMenu : UiPanel
     {
         byte[] blocks = schematic.Blocks;
         byte[] data = schematic.Metadata;
-        byte[] addBlocks = schematic.AddBlocks;
 
         var legacyCache = new Dictionary<int, VariantRenderInfo?>();
+        var blocksWithoutConnections = new Dictionary<int, Dictionary<string, string>>();
 
         for (int i = 0; i < total; i++)
         {
             if ((i & 2047) == 0) yield return i;
-            int blockId = blocks[i];
-            if (addBlocks.Length > 0)
-            {
-                int add = addBlocks[i >> 1];
-                int highBits = (i & 1) == 0 ? (add & 0x0F) : ((add >> 4) & 0x0F);
-                blockId |= highBits << 8;
-            }
-
-            int blockData = i < data.Length ? data[i] & 0x0F : 0;
+            int blockId = schematic.GetLegacyBlockId(i);
+            if (blockId == 0) continue;
+            int blockData = schematic.GetLegacyMetadata(i);
 
             // Legacy fluid metadata is the "level" state directly (0-7 flowing amount,
             // 8-15 falling) for both the flowing (8/10) and stationary/source (9/11) block IDs.
             if (blockId == 8 || blockId == 9 || blockId == 10 || blockId == 11)
                 outLiquidLevels[i] = blockData;
 
-            if (blockId == 64 || blockId == 71)
+            if (blockId is 64 or 71 or >= 193 and <= 197)
             {
                 if (!TryResolveLegacyDoor(
                         blockId,
@@ -4097,19 +4510,20 @@ public partial class SpawnMenu : UiPanel
                 continue;
             }
 
-            if (blockId == 85)
+            if (TryResolveLegacyBlock(blockId, blockData, out var connectedBlockName, out var connectionHint) &&
+                availableBlocks.Contains(connectedBlockName) &&
+                (connectedBlockName.EndsWith("_fence", StringComparison.OrdinalIgnoreCase) ||
+                 IsLegacyPaneBlock(connectedBlockName) ||
+                 connectedBlockName is "fire" or "redstone_wire"))
             {
-                if (!TryResolveLegacyBlock(blockId, blockData, out var fenceBlockName, out _) || !availableBlocks.Contains(fenceBlockName))
-                {
-                    outVoxels[i] = null;
-                    continue;
-                }
-
-                string fenceHint = BuildLegacyFenceVariantHint(blocks, i, width, height, length);
-                Dictionary<string, string>? fenceProps =
-                    TryParseVariantHintProperties(fenceHint, out var parsedFenceProps) ? parsedFenceProps : null;
-
-                outVoxels[i] = GetOrCreateBlockStateRenderInfo(fenceBlockName, fenceProps, variantCache);
+                Dictionary<string, string> connectionProps =
+                    TryParseVariantHintProperties(connectionHint, out var parsedConnectionProps)
+                        ? parsedConnectionProps
+                        : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                var connectedInfo = GetOrCreateBlockStateRenderInfo(connectedBlockName, connectionProps, variantCache);
+                outVoxels[i] = connectedInfo;
+                if (connectedInfo != null)
+                    blocksWithoutConnections[i] = connectionProps;
                 yield return i;
                 continue;
             }
@@ -4144,6 +4558,32 @@ public partial class SpawnMenu : UiPanel
             outVoxels[i] = info;
         }
 
+        // Edited legacy scenery keeps the original voxel data alongside the replacement palette.
+        // Resolve connections only once both layers have populated the same grid.
+        if (schematic.Palette is { } edits)
+        {
+            foreach (int step in LoadModernPaletteBlocks(edits, schematic.PaletteIndices, total, width, length,
+                         availableBlocks, variantCache, outVoxels, outLiquidLevels))
+                yield return step;
+        }
+
+        foreach (var (index, originalProps) in blocksWithoutConnections)
+        {
+            if ((index & 2047) == 0) yield return index;
+            if (outVoxels[index] is not { } connectable)
+                continue;
+
+            Dictionary<string, string> props = connectable.BlockName switch
+            {
+                "fire" => BuildLegacyFireProperties(width, height, length, outVoxels, index, originalProps),
+                "redstone_wire" => BuildLegacyRedstoneWireProperties(width, height, length, outVoxels, index, originalProps),
+                _ when connectable.BlockName.EndsWith("_fence", StringComparison.OrdinalIgnoreCase) =>
+                    BuildConnectedFenceProperties(width, length, outVoxels, index, originalProps, connectable),
+                _ => BuildConnectedPaneProperties(width, length, outVoxels, index, originalProps)
+            };
+            outVoxels[index] = GetOrCreateBlockStateRenderInfo(connectable.BlockName, props, variantCache);
+        }
+
     }
 
     private VariantRenderInfo? GetOrCreateBlockStateRenderInfo(
@@ -4171,9 +4611,11 @@ public partial class SpawnMenu : UiPanel
             BlockName = blockName,
             Variant = firstPart,
             IsCullableCube = false,
-            CubeFaces = null,
-            Templates = BuildVariantTemplates(parts, blockName)
+            CubeFaces = null
         };
+        var collectFace = CollectTerrainFaces(info);
+        foreach (var part in parts)
+            info.Templates.AddRange(BuildVariantTemplates(part, blockName, collectFace));
 
         byte emissionLevel = 0;
         foreach (var part in parts)
@@ -4211,7 +4653,8 @@ public partial class SpawnMenu : UiPanel
                         !IsNonOccludingBlock(blockName);
 
         if (!info.IsCullableCube)
-            info.Templates = BuildVariantTemplates(variant, blockName);
+            info.Templates = BuildVariantTemplates(variant, blockName,
+                IsChestType(blockName) ? null : CollectTerrainFaces(info));
 
         cache[cacheKey] = info;
         return info;
@@ -4231,24 +4674,27 @@ public partial class SpawnMenu : UiPanel
         if (resolved == null || resolved.Elements.Count == 0)
             return null;
 
-        CubeFaceInfo? BuildFace(BlockModelElement element, string faceName)
+        string textureSourceId = GetEffectiveBlockTextureSourceId(blockName);
+        TerrainFaceMaterial? BuildFace(BlockModelElement element, string faceName)
         {
             if (!element.Faces.TryGetValue(faceName, out var face)) return null;
 
             string? texKey = BlockRegistry.ResolveTextureKey(resolved, face.Texture);
             if (string.IsNullOrEmpty(texKey)) return null;
 
-            string resolvedTexKey = TerrainAtlas.ResolveTextureKey(texKey, GetEffectiveBlockTextureSourceId(blockName), blockName);
+            string resolvedTexKey = TerrainAtlas.ResolveTextureKey(texKey, textureSourceId, blockName);
             if (!TerrainAtlas.Textures.TryGetValue(resolvedTexKey, out uint texId) || texId == 0) return null;
 
-            var uv = GetFaceUv(faceName, face.Uv, face.Rotation);
-            return new CubeFaceInfo
+            var uv = MinecraftModelMesh.GetFaceUv(faceName, element, face);
+            return new TerrainFaceMaterial
             {
                 TextureId = texId,
                 MinecraftTextureKey = resolvedTexKey,
+                BaseTextureKey = texKey,
                 TerrainWindKind = WindSettings.ClassifyBlock(blockName, texKey),
                 Uv = uv,
-                BiomeTint = MinecraftModelMesh.GetFaceTintKind(blockName, face, texKey, resolvedTexKey)
+                BiomeTint = MinecraftModelMesh.GetFaceTintKind(blockName, face, texKey, resolvedTexKey),
+                IsTranslucent = resolved.ForceTranslucent || TerrainAtlas.IsTextureTranslucent(texKey)
             };
         }
 
@@ -4267,7 +4713,7 @@ public partial class SpawnMenu : UiPanel
                 !element.To.AsSpan(0, 3).SequenceEqual(commonTo.AsSpan(0, 3)))
                 return null;
 
-            bool AddFace(string faceName, List<CubeFaceInfo> destination)
+            bool AddFace(string faceName, List<TerrainFaceMaterial> destination)
             {
                 if (!element.Faces.ContainsKey(faceName)) return true;
                 var face = BuildFace(element, faceName);
@@ -4293,7 +4739,62 @@ public partial class SpawnMenu : UiPanel
         if (turnsY != 0)
             RotateCubeFacesY(set, turnsY);
 
+        if (CtmAtlas.HasRulesForBlock(textureSourceId, blockName))
+            foreach (string faceName in TerrainFaceNames)
+                foreach (var face in set.GetFaces(faceName)!)
+                    face.Ctm = PrepareTerrainCtmRule(blockName, face.BaseTextureKey, faceName, textureSourceId, face.TextureId);
+
         return set;
+    }
+
+    private static readonly string[] TerrainFaceNames = ["up", "down", "north", "south", "west", "east"];
+
+    private static TerrainCtmRule? PrepareTerrainCtmRule(string blockName, string textureKey, string faceName,
+        string textureSourceId, uint baseTexture)
+    {
+        var rule = CtmResolver.FindRule(blockName, textureKey, faceName, textureSourceId);
+        if (rule == null || rule.Method == "top" && !CtmResolver.IsSideFace(faceName))
+            return null;
+
+        var tiles = new TerrainCtmTile[CtmResolver.TileCount(rule)];
+        for (int i = 0; i < tiles.Length; i++)
+        {
+            if (CtmProperties.UsesBaseTile(rule.Tiles[i]))
+            {
+                tiles[i] = new TerrainCtmTile(baseTexture, null, false);
+                continue;
+            }
+            uint texture = CtmAtlas.ResolveTileTexture(rule, i, textureSourceId, blockName);
+            tiles[i] = new TerrainCtmTile(texture, CtmAtlas.GetTextureKey(texture), CtmAtlas.IsTranslucent(texture));
+        }
+        bool connectByTexture = rule.Connect == "tile" || rule.Connect.Length == 0 && rule.MatchBlocks.Count == 0;
+        return new TerrainCtmRule(rule, connectByTexture, tiles);
+    }
+
+    private Func<MinecraftModelMesh.ModelFace, bool>? CollectTerrainFaces(VariantRenderInfo info)
+    {
+        string textureSourceId = GetEffectiveBlockTextureSourceId(info.BlockName);
+        if (!CtmAtlas.HasRulesForBlock(textureSourceId, info.BlockName)) return null;
+
+        return face =>
+        {
+            var (a, b, c, d) = face.Quad;
+            var center = new vec3(0.5f);
+            string faceName = MinecraftModelMesh.FaceNameForNormal(face.Normal);
+            var material = new TerrainFaceMaterial
+            {
+                TextureId = face.Texture,
+                MinecraftTextureKey = face.ResolvedTextureKey,
+                TerrainWindKind = WindSettings.ClassifyBlock(info.BlockName, face.ResolvedTextureKey),
+                BiomeTint = face.BiomeTint,
+                IsTranslucent = face.IsTranslucent,
+                Uv = face.Uv,
+                Ctm = PrepareTerrainCtmRule(info.BlockName, face.TextureKey, faceName, textureSourceId, face.Texture)
+            };
+            (info.ModelFaces ??= []).Add(new TerrainModelFace(material, (a - center, b - center, c - center, d - center),
+                face.Normal, faceName));
+            return material.Ctm != null;
+        };
     }
 
     private static void RotateCubeFacesY(CubeFaceSet set, int turns)
@@ -4311,10 +4812,11 @@ public partial class SpawnMenu : UiPanel
             set.South = oldWest;
             set.West = oldNorth;
 
+            // A Y turn looks opposite from above and below the cube.
             foreach (var face in set.Up)
-                face.Uv = [face.Uv[3], face.Uv[0], face.Uv[1], face.Uv[2]];
-            foreach (var face in set.Down)
                 face.Uv = [face.Uv[1], face.Uv[2], face.Uv[3], face.Uv[0]];
+            foreach (var face in set.Down)
+                face.Uv = [face.Uv[3], face.Uv[0], face.Uv[1], face.Uv[2]];
 
             float oldMinX = set.Min.x;
             float oldMaxX = set.Max.x;
@@ -4325,55 +4827,11 @@ public partial class SpawnMenu : UiPanel
         }
     }
 
-    private static vec2[] GetFaceUv(string faceName, float[]? uvTag, int rotation)
-    {
-        float uMin;
-        float vMin;
-        float uMax;
-        float vMax;
-
-        if (uvTag != null && uvTag.Length == 4)
-        {
-            uMin = uvTag[0] / 16f;
-            vMin = uvTag[1] / 16f;
-            uMax = uvTag[2] / 16f;
-            vMax = uvTag[3] / 16f;
-        }
-        else
-        {
-            (uMin, vMin, uMax, vMax) = faceName switch
-            {
-                "down" => (0f, 0f, 1f, 1f),
-                "up" => (0f, 1f, 1f, 0f),
-                "north" => (1f, 0f, 0f, 1f),
-                "south" => (0f, 0f, 1f, 1f),
-                "west" => (0f, 0f, 1f, 1f),
-                "east" => (1f, 0f, 0f, 1f),
-                _ => (0f, 0f, 1f, 1f)
-            };
-        }
-
-        (float u, float v)[] corners = rotation switch
-        {
-            90 => new[] { (uMin, vMax), (uMin, vMin), (uMax, vMin), (uMax, vMax) },
-            180 => new[] { (uMax, vMax), (uMin, vMax), (uMin, vMin), (uMax, vMin) },
-            270 => new[] { (uMax, vMin), (uMax, vMax), (uMin, vMax), (uMin, vMin) },
-            _ => new[] { (uMin, vMin), (uMax, vMin), (uMax, vMax), (uMin, vMax) }
-        };
-
-        return new[]
-        {
-            new vec2(corners[0].u, corners[0].v),
-            new vec2(corners[1].u, corners[1].v),
-            new vec2(corners[2].u, corners[2].v),
-            new vec2(corners[3].u, corners[3].v)
-        };
-    }
-
-    private List<MeshTemplate> BuildVariantTemplates(BlockVariantEntry variant, string blockName)
+    private List<MeshTemplate> BuildVariantTemplates(BlockVariantEntry variant, string blockName,
+        Func<MinecraftModelMesh.ModelFace, bool>? terrainFace)
     {
         var templates = new List<MeshTemplate>();
-        var meshes = BuildVariantMeshes(variant, blockName);
+        var meshes = BuildVariantMeshes(variant, blockName, terrainFace);
 
         foreach (var mesh in meshes)
         {
@@ -4386,6 +4844,7 @@ public partial class SpawnMenu : UiPanel
                 MinecraftItemTexture = mesh.MinecraftItemTexture,
                 Tint = mesh.Albedo,
                 BiomeTint = mesh.BiomeTint,
+                IsTranslucent = mesh.IsTranslucent,
                 // Schematic placement uses voxel centers; generators use native block coordinates.
                 Vertices = mesh.Vertices.Select(vertex => vertex - new vec3(0.5f)).ToArray(),
                 Normals = mesh.Normals.ToArray(),
@@ -4397,26 +4856,21 @@ public partial class SpawnMenu : UiPanel
         return templates;
     }
 
-    private List<MeshTemplate> BuildVariantTemplates(IEnumerable<BlockVariantEntry> variants, string blockName)
-    {
-        var templates = new List<MeshTemplate>();
-
-        foreach (var variant in variants)
-            templates.AddRange(BuildVariantTemplates(variant, blockName));
-
-        return templates;
-    }
-
-    private List<Mesh> BuildVariantMeshes(BlockVariantEntry variant, string blockName)
+    private List<Mesh> BuildVariantMeshes(BlockVariantEntry variant, string blockName,
+        Func<MinecraftModelMesh.ModelFace, bool>? terrainFace)
     {
         var meshes = new List<Mesh>();
 
-        AppendBlockMeshesForPreview(meshes, variant, blockName);
+        AppendBlockMeshesForPreview(meshes, variant, blockName, terrainFace);
         if (variant.TopHalf != null)
         {
             var top = new List<Mesh>();
-            AppendBlockMeshesForPreview(top, variant.TopHalf, blockName);
             var shift = new vec3(variant.PartOffsetX, variant.PartOffsetY, variant.PartOffsetZ);
+            AppendBlockMeshesForPreview(top, variant.TopHalf, blockName, terrainFace == null ? null : face =>
+            {
+                var (a, b, c, d) = face.Quad;
+                return terrainFace(face with { Quad = (a + shift, b + shift, c + shift, d + shift) });
+            });
             foreach (var m in top)
             {
                 for (int i = 0; i < m.Vertices.Count; i++)
@@ -4584,9 +5038,11 @@ public partial class SpawnMenu : UiPanel
         bool minecraftItemTexture = false,
         BiomeTintKind biomeTint = BiomeTintKind.None,
         int terrainWindKind = 0,
-        bool endPortalSurface = false)
+        bool endPortalSurface = false,
+        bool isTranslucent = false)
     {
-        var key = new MeshBatchKey(textureId, autoEmissionLevel, tint, minecraftTextureKey, minecraftItemTexture, biomeTint, terrainWindKind, endPortalSurface);
+        var key = new MeshBatchKey(textureId, autoEmissionLevel, tint, minecraftTextureKey, minecraftItemTexture,
+            biomeTint, terrainWindKind, endPortalSurface, isTranslucent);
         if (!merged.TryGetValue(key, out var acc))
         {
             acc = new MeshAccumulator
@@ -4614,6 +5070,7 @@ public partial class SpawnMenu : UiPanel
 
     private static void EmitCubeFacesWithCulling(
         Dictionary<MeshBatchKey, MeshAccumulator> merged,
+        VariantRenderInfo info,
         CubeFaceSet faces,
         VariantRenderInfo?[] voxels,
         int width,
@@ -4624,8 +5081,7 @@ public partial class SpawnMenu : UiPanel
         int z,
         float px,
         float py,
-        float pz,
-        byte autoEmissionLevel)
+        float pz)
     {
         bool IsOccluded(int nx, int ny, int nz, string faceName)
         {
@@ -4665,10 +5121,16 @@ public partial class SpawnMenu : UiPanel
             };
         }
 
-        void EmitFaces(List<CubeFaceInfo> faceLayers, string faceName)
+        void EmitFaces(List<TerrainFaceMaterial> faceLayers, string faceName)
         {
+            var quad = MinecraftModelMesh.QuadForFace(faceName,
+                faces.Min.x, faces.Min.y, faces.Min.z, faces.Max.x, faces.Max.y, faces.Max.z);
+            var normal = MinecraftModelMesh.NormalForFace(faceName);
             foreach (var face in faceLayers)
-                EmitFace(merged, face, faces.Min, faces.Max, px, py, pz, faceName, autoEmissionLevel);
+                EmitFace(merged, face, quad, normal, new vec3(px, py, pz), info.AutoEmissionLevel,
+                    face.Ctm == null ? default : new TerrainCtmNeighbors(voxels, new(width, height, length),
+                        new(x, y, z), info.BlockName, faceName, face.MinecraftTextureKey, quad.Item1, quad.Item3, normal,
+                        face.Ctm.ConnectByTexture));
         }
 
         if (!IsOccluded(x, y + 1, z, "up")) EmitFaces(faces.Up, "up");
@@ -4679,81 +5141,98 @@ public partial class SpawnMenu : UiPanel
         if (!IsOccluded(x + 1, y, z, "east")) EmitFaces(faces.East, "east");
     }
 
-    private static void EmitFace(
-        Dictionary<MeshBatchKey, MeshAccumulator> merged,
-        CubeFaceInfo face,
-        vec3 min,
-        vec3 max,
-        float px,
-        float py,
-        float pz,
-        string faceName,
-        byte autoEmissionLevel)
+    private readonly record struct TerrainCtmNeighbors(VariantRenderInfo?[] Voxels, ivec3 Size, ivec3 Cell,
+        string BlockName, string FaceName, string TextureKey, vec3 FacePoint, vec3 OppositePoint, vec3 Normal,
+        bool ConnectByTexture)
+        : CtmResolver.INeighbors
     {
-        var acc = GetOrCreateAccumulator(merged, face.TextureId, autoEmissionLevel, face.Tint, face.MinecraftTextureKey,
-            biomeTint: face.BiomeTint, terrainWindKind: face.TerrainWindKind);
-        acc.AutoEmissionCenters?.Add(new vec3(px, py, pz));
-
-        vec3 v0;
-        vec3 v1;
-        vec3 v2;
-        vec3 v3;
-        vec3 n;
-
-        switch (faceName)
+        public bool Connects(ivec3 offset)
         {
-            case "up":
-                v0 = new vec3(px + min.x, py + max.y, pz + max.z);
-                v1 = new vec3(px + max.x, py + max.y, pz + max.z);
-                v2 = new vec3(px + max.x, py + max.y, pz + min.z);
-                v3 = new vec3(px + min.x, py + max.y, pz + min.z);
-                n = new vec3(0f, 1f, 0f);
-                break;
-            case "down":
-                v0 = new vec3(px + min.x, py + min.y, pz + min.z);
-                v1 = new vec3(px + max.x, py + min.y, pz + min.z);
-                v2 = new vec3(px + max.x, py + min.y, pz + max.z);
-                v3 = new vec3(px + min.x, py + min.y, pz + max.z);
-                n = new vec3(0f, -1f, 0f);
-                break;
-            case "north":
-                v0 = new vec3(px + min.x, py + max.y, pz + min.z);
-                v1 = new vec3(px + max.x, py + max.y, pz + min.z);
-                v2 = new vec3(px + max.x, py + min.y, pz + min.z);
-                v3 = new vec3(px + min.x, py + min.y, pz + min.z);
-                n = new vec3(0f, 0f, -1f);
-                break;
-            case "south":
-                v0 = new vec3(px + max.x, py + max.y, pz + max.z);
-                v1 = new vec3(px + min.x, py + max.y, pz + max.z);
-                v2 = new vec3(px + min.x, py + min.y, pz + max.z);
-                v3 = new vec3(px + max.x, py + min.y, pz + max.z);
-                n = new vec3(0f, 0f, 1f);
-                break;
-            case "west":
-                v0 = new vec3(px + min.x, py + max.y, pz + max.z);
-                v1 = new vec3(px + min.x, py + max.y, pz + min.z);
-                v2 = new vec3(px + min.x, py + min.y, pz + min.z);
-                v3 = new vec3(px + min.x, py + min.y, pz + max.z);
-                n = new vec3(-1f, 0f, 0f);
-                break;
-            default: // east
-                v0 = new vec3(px + max.x, py + max.y, pz + min.z);
-                v1 = new vec3(px + max.x, py + max.y, pz + max.z);
-                v2 = new vec3(px + max.x, py + min.y, pz + max.z);
-                v3 = new vec3(px + max.x, py + min.y, pz + min.z);
-                n = new vec3(1f, 0f, 0f);
-                break;
+            var cell = Cell + offset;
+            if ((uint)cell.x >= (uint)Size.x || (uint)cell.y >= (uint)Size.y || (uint)cell.z >= (uint)Size.z)
+                return false;
+            var neighbor = Voxels[(cell.y * Size.z + cell.z) * Size.x + cell.x];
+            if (neighbor == null || !ConnectByTexture &&
+                !string.Equals(neighbor.BlockName, BlockName, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            var shift = new vec3(offset.x, offset.y, offset.z);
+            if (neighbor.CubeFaces is { } cube && cube.GetFaces(FaceName) is { } faces)
+            {
+                var quad = MinecraftModelMesh.QuadForFace(FaceName,
+                    cube.Min.x, cube.Min.y, cube.Min.z, cube.Max.x, cube.Max.y, cube.Max.z);
+                if (!Touches(quad.Item1 + shift, quad.Item3 + shift, offset)) return false;
+                if (!ConnectByTexture) return faces.Count != 0;
+                foreach (var face in faces)
+                    if (face.MinecraftTextureKey == TextureKey) return true;
+            }
+            if (neighbor.ModelFaces != null)
+                foreach (var face in neighbor.ModelFaces)
+                    if (face.FaceName == FaceName && Touches(face.Quad.Item1 + shift, face.Quad.Item3 + shift, offset) &&
+                        (!ConnectByTexture || face.Material.MinecraftTextureKey == TextureKey))
+                        return true;
+            return false;
         }
 
-        // Tri 1
-        acc.Vertices.Add(v0); acc.Normals.Add(n); acc.TexCoords.Add(face.Uv[0]);
-        acc.Vertices.Add(v1); acc.Normals.Add(n); acc.TexCoords.Add(face.Uv[1]);
-        acc.Vertices.Add(v2); acc.Normals.Add(n); acc.TexCoords.Add(face.Uv[2]);
-        // Tri 2
-        acc.Vertices.Add(v0); acc.Normals.Add(n); acc.TexCoords.Add(face.Uv[0]);
-        acc.Vertices.Add(v2); acc.Normals.Add(n); acc.TexCoords.Add(face.Uv[2]);
-        acc.Vertices.Add(v3); acc.Normals.Add(n); acc.TexCoords.Add(face.Uv[3]);
+        private bool Touches(vec3 a, vec3 b, ivec3 offset)
+        {
+            const float epsilon = 0.0001f;
+            if (MathF.Abs(vec3.Dot(a - FacePoint, Normal)) >= epsilon) return false;
+            return (MathF.Abs(Normal.x) > 0.5f || Overlap(FacePoint.x, OppositePoint.x, a.x, b.x, offset.x)) &&
+                (MathF.Abs(Normal.y) > 0.5f || Overlap(FacePoint.y, OppositePoint.y, a.y, b.y, offset.y)) &&
+                (MathF.Abs(Normal.z) > 0.5f || Overlap(FacePoint.z, OppositePoint.z, a.z, b.z, offset.z));
+
+            static bool Overlap(float a, float b, float c, float d, int step)
+            {
+                float span = MathF.Min(MathF.Max(a, b), MathF.Max(c, d)) - MathF.Max(MathF.Min(a, b), MathF.Min(c, d));
+                return step == 0 ? span > epsilon : span >= -epsilon;
+            }
+        }
+    }
+
+    private static void EmitFace(
+        Dictionary<MeshBatchKey, MeshAccumulator> merged,
+        TerrainFaceMaterial face,
+        (vec3, vec3, vec3, vec3) localQuad,
+        vec3 normal,
+        vec3 shift,
+        byte autoEmissionLevel,
+        TerrainCtmNeighbors neighbors)
+    {
+        var (a, b, c, d) = localQuad;
+        var quad = (a + shift, b + shift, c + shift, d + shift);
+        if (face.Ctm is { } rule &&
+            TryEmitConnectedFace(merged, face, rule, localQuad, quad, normal, shift, autoEmissionLevel, neighbors))
+            return;
+
+        var acc = GetOrCreateAccumulator(merged, face.TextureId, autoEmissionLevel, face.Tint, face.MinecraftTextureKey,
+            biomeTint: face.BiomeTint, terrainWindKind: face.TerrainWindKind, isTranslucent: face.IsTranslucent);
+        acc.AutoEmissionCenters?.Add(shift);
+        MinecraftModelMesh.AppendFace(acc.Vertices, acc.Normals, acc.TexCoords, quad, normal, face.Uv);
+    }
+
+    private static bool TryEmitConnectedFace(Dictionary<MeshBatchKey, MeshAccumulator> merged, TerrainFaceMaterial face,
+        TerrainCtmRule rule, (vec3, vec3, vec3, vec3) localQuad, (vec3, vec3, vec3, vec3) quad, vec3 normal,
+        vec3 shift, byte autoEmissionLevel, TerrainCtmNeighbors neighbors)
+    {
+        Span<int> indices = stackalloc int[4];
+        if (!CtmResolver.TrySelectTiles(rule.Rule, neighbors, neighbors.FaceName, neighbors.Cell,
+            MinecraftModelMesh.TextureStep(localQuad, face.Uv, uAxis: true),
+            MinecraftModelMesh.TextureStep(localQuad, face.Uv, uAxis: false), indices))
+            return false;
+
+        foreach (int i in indices)
+            if ((uint)i >= (uint)rule.Tiles.Length || rule.Tiles[i].Texture == 0) return false;
+        MinecraftModelMesh.EmitCtmQuads<int>(quad, face.Uv, indices, (part, uv, index) =>
+        {
+            var tile = rule.Tiles[index];
+            var batch = GetOrCreateAccumulator(merged, tile.Texture, autoEmissionLevel, face.Tint,
+                tile.Key ?? face.MinecraftTextureKey, biomeTint: face.BiomeTint, terrainWindKind: face.TerrainWindKind,
+                isTranslucent: face.IsTranslucent || tile.IsTranslucent);
+            batch.AutoEmissionCenters?.Add(shift);
+            MinecraftModelMesh.AppendFace(batch.Vertices, batch.Normals, batch.TexCoords, part, normal, uv);
+        });
+        return true;
     }
 
     // ── Liquid (water/lava) mesh generation ─────────────────────────────────────
@@ -5098,20 +5577,31 @@ public partial class SpawnMenu : UiPanel
             case 26: blockName = "red_bed"; return true;
             case 27: blockName = "powered_rail"; return true;
             case 28: blockName = "detector_rail"; return true;
-            case 29: blockName = "sticky_piston"; return true;
+            case 29:
+                blockName = "sticky_piston";
+                variantHint = LegacyPistonVariantHint(blockData);
+                return true;
             case 30: blockName = "cobweb"; return true;
             case 31:
                 blockName = (blockData & 0x3) switch
                 {
-                    1 => BlockRegistry.NormalizeBlockName("grass"),
+                    1 => "short_grass",
                     2 => "fern",
                     _ => "dead_bush"
                 };
                 return true;
             case 32: blockName = "dead_bush"; return true;
-            case 33: blockName = "piston"; return true;
+            case 33:
+                blockName = "piston";
+                variantHint = LegacyPistonVariantHint(blockData);
+                return true;
             case 35:
                 blockName = WoolColors[blockData & 0x0F] + "_wool";
+                return true;
+            case 34:
+            case 36:
+                blockName = "piston_head";
+                variantHint = LegacyPistonHeadVariantHint(blockData);
                 return true;
             case 37: blockName = "dandelion"; return true;
             case 38: blockName = "poppy"; return true;
@@ -5169,6 +5659,11 @@ public partial class SpawnMenu : UiPanel
                 }
                 return true;
             }
+            case 51:
+                blockName = "fire";
+                variantHint = "north=false,east=false,south=false,west=false,up=false";
+                return true;
+            case 52: blockName = "spawner"; return true;
             case 53:
                 blockName = "oak_stairs";
                 variantHint = LegacyStairsVariantHint(blockData);
@@ -5180,9 +5675,17 @@ public partial class SpawnMenu : UiPanel
                     variantHint = $"facing={chestFacing}";
                 return true;
             }
+            case 55:
+                blockName = "redstone_wire";
+                variantHint = LegacyRedstoneWireVariantHint(blockData);
+                return true;
             case 56: blockName = "diamond_ore"; return true;
             case 57: blockName = "diamond_block"; return true;
             case 58: blockName = "crafting_table"; return true;
+            case 59:
+                blockName = "wheat";
+                variantHint = $"age={Math.Clamp(blockData, 0, 7)}";
+                return true;
             case 60: blockName = "farmland"; return true;
             case 61:
             {
@@ -5205,6 +5708,10 @@ public partial class SpawnMenu : UiPanel
             case 63: blockName = "oak_sign"; return true;
             case 64: blockName = "oak_door"; return true; // contextual state resolved in TryLoadLegacyBlocks
             case 65: blockName = "ladder"; return true;
+            case 66:
+                blockName = "rail";
+                variantHint = LegacyRailVariantHint(blockData);
+                return true;
             case 67:
                 blockName = "cobblestone_stairs";
                 variantHint = LegacyStairsVariantHint(blockData);
@@ -5228,17 +5735,18 @@ public partial class SpawnMenu : UiPanel
             case 72: blockName = "oak_pressure_plate"; return true;
             case 73: blockName = "redstone_ore"; return true;
             case 74: blockName = "redstone_ore"; return true;
+            case 75:
             case 76:
             {
                 if (TryLegacyHorizontalFacingFromTorchData(blockData, out string? redTorchFacing))
                 {
                     blockName = "redstone_wall_torch";
-                    variantHint = $"facing={redTorchFacing},lit=true";
+                    variantHint = $"facing={redTorchFacing},lit={(blockId == 76 ? "true" : "false")}";
                 }
                 else
                 {
                     blockName = "redstone_torch";
-                    variantHint = "lit=true";
+                    variantHint = blockId == 76 ? "lit=true" : "lit=false";
                 }
                 return true;
             }
@@ -5262,6 +5770,7 @@ public partial class SpawnMenu : UiPanel
             case 80: blockName = "snow_block"; return true;
             case 81: blockName = "cactus"; return true;
             case 82: blockName = "clay"; return true;
+            case 83: blockName = "sugar_cane"; return true;
             case 84: blockName = "jukebox"; return true;
             case 85: blockName = "oak_fence"; return true;
             case 86: blockName = "carved_pumpkin"; return true;
@@ -5286,10 +5795,40 @@ public partial class SpawnMenu : UiPanel
                 variantHint = $"facing={facing},half={(top ? "top" : "bottom")},open={(open ? "true" : "false")}";
                 return true;
             }
+            case 97:
+                blockName = (blockData & 0x7) switch
+                {
+                    1 => "infested_cobblestone",
+                    2 => "infested_stone_bricks",
+                    3 => "infested_mossy_stone_bricks",
+                    4 => "infested_cracked_stone_bricks",
+                    5 => "infested_chiseled_stone_bricks",
+                    _ => "infested_stone"
+                };
+                return true;
             case 95: blockName = WoolColors[blockData & 0x0F] + "_stained_glass"; return true;
             case 98: blockName = "stone_bricks"; return true;
+            case 99:
+            case 100:
+                blockName = blockData is 10 or 15
+                    ? "mushroom_stem"
+                    : blockId == 99 ? "brown_mushroom_block" : "red_mushroom_block";
+                variantHint = LegacyHugeMushroomVariantHint(blockData);
+                return true;
             case 103: blockName = "melon"; return true;
-            case 107: blockName = "oak_fence_gate"; return true;
+            case 101: blockName = "iron_bars"; return true;
+            case 102: blockName = "glass_pane"; return true;
+            case 106:
+                blockName = "vine";
+                variantHint = $"south={((blockData & 0x1) != 0).ToString().ToLowerInvariant()}," +
+                              $"west={((blockData & 0x2) != 0).ToString().ToLowerInvariant()}," +
+                              $"north={((blockData & 0x4) != 0).ToString().ToLowerInvariant()}," +
+                              $"east={((blockData & 0x8) != 0).ToString().ToLowerInvariant()},up=false";
+                return true;
+            case 107:
+                blockName = "oak_fence_gate";
+                variantHint = LegacyFenceGateVariantHint(blockData);
+                return true;
             case 108:
                 blockName = "brick_stairs";
                 variantHint = LegacyStairsVariantHint(blockData);
@@ -5299,7 +5838,17 @@ public partial class SpawnMenu : UiPanel
                 variantHint = LegacyStairsVariantHint(blockData);
                 return true;
             case 112: blockName = "nether_bricks"; return true;
-            case 114: blockName = "nether_brick_fence"; return true;
+            case 111: blockName = "lily_pad"; return true;
+            case 113: blockName = "nether_brick_fence"; return true;
+            case 114:
+                blockName = "nether_brick_stairs";
+                variantHint = LegacyStairsVariantHint(blockData);
+                return true;
+            case 118:
+                blockName = blockData is > 0 and <= 3 ? "water_cauldron" : "cauldron";
+                if (blockName == "water_cauldron")
+                    variantHint = $"level={Math.Clamp(blockData, 1, 3)}";
+                return true;
             case 121: blockName = "end_stone"; return true;
             case 123: blockName = "redstone_lamp"; return true;
             case 125: blockName = "double_oak_slab"; return true;
@@ -5321,6 +5870,38 @@ public partial class SpawnMenu : UiPanel
             case 136:
                 blockName = "jungle_stairs";
                 variantHint = LegacyStairsVariantHint(blockData);
+                return true;
+            case 131:
+            {
+                blockName = "tripwire_hook";
+                string facing = (blockData & 0x3) switch
+                {
+                    0 => "south",
+                    1 => "west",
+                    2 => "north",
+                    _ => "east"
+                };
+                bool attached = (blockData & 0x4) != 0;
+                bool powered = (blockData & 0x8) != 0;
+                variantHint = $"facing={facing},attached={attached.ToString().ToLowerInvariant()},powered={powered.ToString().ToLowerInvariant()}";
+                return true;
+            }
+            case 132:
+                blockName = "tripwire";
+                variantHint = $"attached={((blockData & 0x2) != 0).ToString().ToLowerInvariant()}," +
+                              $"disarmed={((blockData & 0x4) != 0).ToString().ToLowerInvariant()}," +
+                              $"powered={((blockData & 0x1) != 0).ToString().ToLowerInvariant()}," +
+                              "north=false,east=false,south=false,west=false";
+                return true;
+            case 144: blockName = "skeleton_skull"; return true;
+            case 145:
+                blockName = (blockData & 0xC) switch
+                {
+                    0x4 => "chipped_anvil",
+                    0x8 => "damaged_anvil",
+                    _ => "anvil"
+                };
+                variantHint = (blockData & 0x1) == 0 ? "facing=north" : "facing=east";
                 return true;
             case 146:
             {
@@ -5357,6 +5938,7 @@ public partial class SpawnMenu : UiPanel
                 variantHint = LegacyStairsVariantHint(blockData);
                 return true;
             case 170: blockName = "hay_block"; return true;
+            case 171: blockName = WoolColors[blockData & 0x0F] + "_carpet"; return true;
             case 172: blockName = "terracotta"; return true;
             case 173: blockName = "coal_block"; return true;
             case 174: blockName = "packed_ice"; return true;
@@ -5369,18 +5951,101 @@ public partial class SpawnMenu : UiPanel
 
     private static string LegacyStairsVariantHint(int data)
     {
-        // Legacy stair metadata stores the ascending direction; modern facing is opposite.
+        // Legacy stair metadata stores the ascending face direction used by modern facing.
         string facing = (data & 0x3) switch
         {
-            0 => "west",
-            1 => "east",
-            2 => "north",
-            3 => "south",
+            0 => "east",
+            1 => "west",
+            2 => "south",
+            3 => "north",
             _ => "north"
         };
 
         string half = (data & 0x4) != 0 ? "top" : "bottom";
         return $"facing={facing},half={half},shape=straight";
+    }
+
+    private static string LegacyPistonVariantHint(int data)
+    {
+        string facing = LegacyPistonFacing(data);
+        bool extended = (data & 0x8) != 0;
+        return $"facing={facing},extended={extended.ToString().ToLowerInvariant()}";
+    }
+
+    private static string LegacyPistonHeadVariantHint(int data)
+    {
+        string facing = LegacyPistonFacing(data);
+        string type = (data & 0x8) != 0 ? "sticky" : "normal";
+        return $"facing={facing},short=false,type={type}";
+    }
+
+    private static string LegacyPistonFacing(int data) => (data & 0x7) switch
+    {
+        0 => "down",
+        1 => "up",
+        2 => "north",
+        3 => "south",
+        4 => "west",
+        5 => "east",
+        _ => "north"
+    };
+
+    private static string LegacyRailVariantHint(int data)
+    {
+        string shape = (data & 0x0F) switch
+        {
+            1 => "east_west",
+            2 => "ascending_east",
+            3 => "ascending_west",
+            4 => "ascending_north",
+            5 => "ascending_south",
+            6 => "south_east",
+            7 => "south_west",
+            8 => "north_west",
+            9 => "north_east",
+            _ => "north_south"
+        };
+        return $"shape={shape}";
+    }
+
+    private static string LegacyRedstoneWireVariantHint(int data) =>
+        $"north=none,east=none,south=none,west=none,power={Math.Clamp(data, 0, 15)}";
+
+    private static string LegacyFenceGateVariantHint(int data)
+    {
+        string facing = (data & 0x3) switch
+        {
+            0 => "south",
+            1 => "west",
+            2 => "north",
+            _ => "east"
+        };
+        bool open = (data & 0x4) != 0;
+        bool powered = (data & 0x8) != 0;
+        return $"facing={facing},open={open.ToString().ToLowerInvariant()},in_wall=false,powered={powered.ToString().ToLowerInvariant()}";
+    }
+
+    private static string LegacyHugeMushroomVariantHint(int data)
+    {
+        string[] cappedFaces = (data & 0x0F) switch
+        {
+            1 => ["up", "west", "north"],
+            2 => ["up", "north"],
+            3 => ["up", "north", "east"],
+            4 => ["up", "west"],
+            5 => ["up"],
+            6 => ["up", "east"],
+            7 => ["up", "south", "west"],
+            8 => ["up", "south"],
+            9 => ["up", "east", "south"],
+            10 => ["north", "east", "south", "west"],
+            14 => ["up", "down", "north", "east", "south", "west"],
+            15 => ["up", "down", "north", "east", "south", "west"],
+            _ => []
+        };
+        var capped = new HashSet<string>(cappedFaces, StringComparer.OrdinalIgnoreCase);
+        return string.Join(",", new[] { "down", "east", "north", "south", "up", "west" }
+            .Select(face => $"{face}={(capped.Contains(face) ? "true" : "false")}"));
     }
 
     private static bool TryLegacyHorizontalFacingFrom2To5(int data, out string? facing)
@@ -5460,7 +6125,16 @@ public partial class SpawnMenu : UiPanel
         out string variantHint,
         out bool isUpperHalf)
     {
-        blockName = blockId == 71 ? "iron_door" : "oak_door";
+        blockName = blockId switch
+        {
+            71 => "iron_door",
+            193 => "spruce_door",
+            194 => "birch_door",
+            195 => "jungle_door",
+            196 => "acacia_door",
+            197 => "dark_oak_door",
+            _ => "oak_door"
+        };
 
         int layerSize = width * length;
         bool isUpper = (blockData & 0x8) != 0;
@@ -5485,10 +6159,10 @@ public partial class SpawnMenu : UiPanel
 
         string facing = (lowerData & 0x3) switch
         {
-            0 => "west",
-            1 => "north",
-            2 => "east",
-            3 => "south",
+            0 => "east",
+            1 => "south",
+            2 => "west",
+            3 => "north",
             _ => "north"
         };
 
@@ -5551,10 +6225,7 @@ public partial class SpawnMenu : UiPanel
             uint tex = Gl.GenTexture();
             Gl.BindTexture(GLEnum.Texture2D, tex);
 
-            fixed (byte* p = img.Data)
-                Gl.TexImage2D(GLEnum.Texture2D, 0, (int)GLEnum.Rgba,
-                    (uint)img.Width, (uint)img.Height,
-                    0, GLEnum.Rgba, GLEnum.UnsignedByte, p);
+            graphics.VeldridTextureAssets.Upload(Gl, tex, img.Data, (uint)img.Width, (uint)img.Height, linear: true);
 
             // Use linear filtering for better image quality
             Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Linear);
@@ -5692,10 +6363,18 @@ public partial class SpawnMenu : UiPanel
         if (_selectedObjectIndex >= blockList.Count) return;
 
         string blockName = blockList[_selectedObjectIndex];
+        if (GetBlockBannerModel(blockName) is { } bannerModel)
+        {
+            SpawnWithCursor(() => BuildBlockBanner(blockName, bannerModel) is { } banner
+                ? RegisterBannerProp(banner, blockName, "")
+                : null);
+            _isOpen = false;
+            return;
+        }
 
         // Default to first variant if none explicitly selected
         int variantIndex = _selectedVariantIndex >= 0 ? _selectedVariantIndex : 0;
-        var variants = BlockRegistry.GetVariants(blockName, _spawnResourcePackId);
+        var variants = GetSpawnBlockVariants(blockName);
         if (variants.Count == 0) return;
         if (variantIndex >= variants.Count) variantIndex = 0;
 
@@ -6476,7 +7155,12 @@ public partial class SpawnMenu : UiPanel
     {
         if (Viewport == null) return null;
 
-        var type = lightKind == "Spot Light" ? LightType.Spot : LightType.Point;
+        var type = lightKind switch
+        {
+            "Spot Light" => LightType.Spot,
+            "Fill Light" => LightType.Fill,
+            _ => LightType.Point,
+        };
 
         var obj = new LightSceneObject
         {
@@ -6484,6 +7168,7 @@ public partial class SpawnMenu : UiPanel
             ObjectType    = lightKind,
             SpawnCategory = "Light",
             Type          = type,
+            LightEnergy   = type == LightType.Fill ? 0.25f : 1f,
             Position      = vec3.Zero,
             PivotOffset   = vec3.Zero,
         };
@@ -6786,10 +7471,18 @@ public partial class SpawnMenu : UiPanel
 
         if (string.Equals(target.SpawnCategory, "Scenery", StringComparison.Ordinal))
         {
+            if (target.BuildCells is { } cells)
+            {
+                RebuildBuildStructure(target, target.SourceAssetPath, normalizedResourcePackId, cells);
+                return true;
+            }
             if (string.IsNullOrWhiteSpace(target.SourceAssetPath) || !File.Exists(target.SourceAssetPath))
                 return false;
 
-            var temp = SpawnSchematicFromPath(target.SourceAssetPath, normalizedResourcePackId);
+            var temp = target.SceneryCutout is { } cutout
+                ? SpawnSchematicCutout(target.SourceAssetPath, normalizedResourcePackId, cutout)
+                : SpawnSchematicFromPath(target.SourceAssetPath, normalizedResourcePackId,
+                    target.GetEffectiveTileX(), target.GetEffectiveTileY(), target.GetEffectiveTileZ(), target.SceneryRandomize);
             return temp != null && ReplaceObjectMeshesFromTempSpawn(target, temp, normalizedResourcePackId);
         }
 
@@ -6896,7 +7589,7 @@ public partial class SpawnMenu : UiPanel
 
     private bool ReplaceObjectMeshesFromTempSpawn(SceneObject target, SceneObject temp, string normalizedResourcePackId)
     {
-        if (temp.Visuals.Count == 0)
+        if (temp.Visuals.Count == 0 && temp.SceneryCutout == null && temp.BuildCells == null)
         {
             Viewport?.SceneObjects.Remove(temp);
             return false;
@@ -6917,7 +7610,7 @@ public partial class SpawnMenu : UiPanel
         Viewport?.SceneObjects.Remove(temp);
         target.ResourcePackId = normalizedResourcePackId;
         target.ApplyMaterialSettingsToMeshes();
-        return target.Visuals.Count > 0;
+        return true;
     }
 
     /// <summary>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.material;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.mdl.mineImator;
@@ -105,6 +106,16 @@ public class ProjectRenderSettings
 {
     private int _maxArrayInstances = SceneModifier.DefaultMaxInstances;
     private int _maxParticlesPerSpawner = ParticlePresetSimulation.SafetyLimit;
+    public int NuxTSamples { get; set; } = 32;
+    public int NuxTMaxBounces { get; set; } = 4;
+    public float NuxTResolutionScale { get; set; } = 0.5f;
+    public float NuxTExposure { get; set; } = 1f;
+    public int NuxTSeed { get; set; } = 1;
+    public bool NuxTDenoiserEnabled { get; set; }
+    public float NuxTVolumeStepSize { get; set; } = 0.25f;
+    public int NuxTVolumeMaxSteps { get; set; } = 96;
+    public int NuxTVolumeLightSamples { get; set; } = 4;
+    public bool NuxTVolumeShadows { get; set; } = true;
     public int MaxArrayInstances
     {
         get => _maxArrayInstances;
@@ -119,6 +130,8 @@ public class ProjectRenderSettings
     }
     public WiggleSceneSettings Wiggle { get; set; } = new();
     public RigidBodyWorldSettings RigidBodyWorld { get; set; } = new();
+    public SimulationBakeRange ClothBakeRange { get; set; }
+    public SimulationBakeRange WiggleBakeRange { get; set; }
     public bool WatermarkEnabled { get; set; }
     public string WatermarkImagePath { get; set; } = "";
     public int WatermarkHorizontalAlignment { get; set; } = 2;
@@ -140,13 +153,29 @@ public class ProjectRenderSettings
     public float AmbientOcclusionRatioBalance { get; set; } = 0.35f;
     public bool IndirectLightingEnabled { get; set; } = true;
     public string GlobalIlluminationMode { get; set; } = "screenspace";
+    public int IndirectLightingBounces { get; set; } = 1;
+    public int IndirectLightingResolutionDivisor { get; set; } = 1;
     public float IndirectLightingPrecision { get; set; } = 0.3f;
     public float IndirectLightingStrength { get; set; } = 1f;
     public float IndirectLightingRayStep { get; set; } = 3f;
     public float IndirectLightingBlurRadius { get; set; } = 1f;
     public bool IndirectLightingDenoiser { get; set; } = true;
     public float IndirectLightingDenoiserStrength { get; set; } = 100f;
+    public float ReflectionPrecision { get; set; } = 0.5f;
+    public float ReflectionEdgeFade { get; set; }
+    public float ReflectionThickness { get; set; } = 0.2f;
+    public int ReflectionBounces { get; set; } = 1;
+    public int ReflectionResolutionDivisor { get; set; } = 1;
+    public bool WaterReflections { get; set; } = true;
+    public float WaterRoughness { get; set; }
+    public float WaterWaveStrength { get; set; } = 1f;
+    public float WaterWaveSpeed { get; set; } = 1f;
+    public float WaterWaveScale { get; set; } = 1f;
+    public int WaterWaveDetail { get; set; } = 6;
+    public bool WaterMimicRtx { get; set; }
+    public int WaterRtxStyle { get; set; }
     public bool ShadowsEnabled { get; set; } = true;
+    public bool TransparentShadows { get; set; }
     public int SunShadowBufferSize { get; set; } = 2048;
     public int SpotShadowBufferSize { get; set; } = 1024;
     public int PointShadowBufferSize { get; set; } = 1024;
@@ -221,6 +250,7 @@ public class ProjectRenderSettings
     public string CloudTexture { get; set; } = "minecraft:environment/clouds.png";
     public ProjectVec3 CloudColor { get; set; } = new() { X = 1f, Y = 1f, Z = 1f };
     public string CloudRenderMode { get; set; } = "3d";
+    public bool CloudsVisible { get; set; } = true;
     public float CloudSpeed { get; set; } = 0f;
     public float CloudOffsetX { get; set; } = 0f;
     public float CloudOffsetY { get; set; } = 0f;
@@ -442,6 +472,8 @@ public sealed class ProjectFluidSettings
 /// <summary>Serialized particle frames from a coupled rigid body bake.</summary>
 public sealed class ProjectFluidBake
 {
+    public int StartFrame { get; set; }
+    public RigidBodyWorldSettings? World { get; set; }
     public string Id { get; set; } = "";
     public float Framerate { get; set; }
     public ProjectFluidSettings Settings { get; set; } = new();
@@ -449,13 +481,18 @@ public sealed class ProjectFluidBake
 
     public static ProjectFluidBake From(FluidBake bake) => new()
     {
-        Id = bake.Id, Framerate = bake.Framerate, Settings = ProjectFluidSettings.From(bake.Settings), Frames = bake.Frames
+        Id = bake.Id, Framerate = bake.Framerate, StartFrame = bake.StartFrame, World = bake.World,
+        Settings = ProjectFluidSettings.From(bake.Settings), Frames = bake.Frames
     };
 
     public FluidBake ToRuntime()
     {
         if (Settings == null) throw new InvalidDataException("Saved fluid bake settings are missing.");
-        var bake = new FluidBake { Id = Id, Framerate = Framerate, Settings = Settings.ToRuntime(), Frames = Frames };
+        var bake = new FluidBake
+        {
+            Id = Id, Framerate = Framerate, StartFrame = StartFrame, World = World,
+            Settings = Settings.ToRuntime(), Frames = Frames
+        };
         bake.Validate();
         return bake;
     }
@@ -510,12 +547,17 @@ public class ProjectSceneObjectEntry
     public int TileX { get; set; } = 1;
     public int TileY { get; set; } = 1;
     public int TileZ { get; set; } = 1;
+    public bool SceneryRandomize { get; set; }
+    public SchematicDebrisRegion? SceneryCutout { get; set; }
+    public BuildCell[]? BuildCells { get; set; }
+    public string DebrisSpawnerId { get; set; } = "";
 
     // 0 (including absent) uses centered generated block meshes; 1 uses native coordinates.
     public int BlockMeshOriginVersion { get; set; }
 
     // Primitive plane orientation. Only used for Primitives/Plane objects.
     public PlaneOrientation PrimitivePlaneOrientation { get; set; } = PlaneOrientation.XY;
+    public int PrimitivePlaneSubdivisions { get; set; } = 1;
 
     // Primitive plane billboard option. Only used for Primitives/Plane objects.
     public bool PrimitivePlaneFaceCamera { get; set; } = false;
@@ -550,6 +592,7 @@ public class ProjectSceneObjectEntry
 
     public ProjectVec3 Position { get; set; } = new();
     public ProjectVec3 Rotation { get; set; } = new();
+    public ProjectVec3? BoneOffsetRotation { get; set; }
     public ProjectVec3 Scale { get; set; } = new() { X = 1f, Y = 1f, Z = 1f };
     public ProjectVec3? BendAngle { get; set; }
     public ProceduralEffectSettings? ProceduralEffect { get; set; }
@@ -562,6 +605,7 @@ public class ProjectSceneObjectEntry
     public float PathFollowOffset { get; set; }
     public string? BoneName { get; set; }
     public ProjectVec3? BoneEndOffset { get; set; }
+    public bool ExcludeFromRagdoll { get; set; }
     public WiggleSettings? Wiggle { get; set; }
     public WiggleBake? WiggleBake { get; set; }
     public WiggleRigSettings? WiggleRig { get; set; }
@@ -590,6 +634,7 @@ public class ProjectSceneObjectEntry
     public bool InheritPose { get; set; } = false;
     public bool ScaleResize { get; set; } = false;
     public float? LockBend { get; set; }
+    public uint? TagColor { get; set; }
     // Null migrates the attachment choice stored in LockBend by older native projects.
     public bool? LockToBentHalf { get; set; }
     public bool? InheritBend { get; set; }
@@ -607,6 +652,7 @@ public class ProjectSceneObjectEntry
     public bool IncludeInFog { get; set; } = true;
     public bool AffectedByWind { get; set; }
     public bool TerrainAffectedByWind { get; set; } = true;
+    public bool WaterAffectedByWind { get; set; } = true;
     public bool RenderInHighQuality { get; set; } = true;
     public bool RenderInLowQuality { get; set; } = true;
     public float RenderDepthOffset { get; set; } = 0f;
@@ -624,6 +670,11 @@ public class ProjectSceneObjectEntry
     public float Metallic { get; set; } = 0f;
     public float Roughness { get; set; } = 0.5f;
     public bool PbrEnabled { get; set; } = false;
+    public float Reflection { get; set; } = 0f;
+    public float Ior { get; set; } = 1.45f;
+    public float Transmission { get; set; } = 0f;
+    public float Specular { get; set; } = 0.5f;
+    public float RefractionDepth { get; set; } = 0.2f;
     public float NormalStrength { get; set; } = 1f;
     public float OcclusionStrength { get; set; } = 1f;
     public float HeightScale { get; set; } = 0f;
@@ -669,6 +720,7 @@ public class ProjectSceneObjectEntry
     public int ParticleSeed { get; set; }
     public bool ParticleFreeze { get; set; }
     public string ParticleAttractorObjectId { get; set; } = "";
+    public string ParticleSpawnRegionPathObjectId { get; set; } = "";
     public float ParticleAttractorForce { get; set; }
     public string ParticleLibraryEntryId { get; set; } = "";
     public string ParticleLibraryDisplayName { get; set; } = "";
@@ -731,7 +783,11 @@ public class ProjectSceneObjectEntry
     public float LightRange { get; set; } = 5f;
     public float LightIndirectEnergy { get; set; } = 1f;
     public float LightSpecular { get; set; } = 0.5f;
+    public float LightSize { get; set; } = 2f;
+    public float LightFadeSize { get; set; } = 0.5f;
+    public bool LightRealisticFalloff { get; set; } = false;
     public bool LightShadowEnabled { get; set; } = true;
+    public bool FillLightShadowEnabled { get; set; }
     // 0 = point, 1 = spot.  Stored as int for forward compatibility.
     public int LightType { get; set; } = 0;
     public float LightSpotAngle { get; set; } = 45f;
@@ -811,9 +867,16 @@ public class ProjectCameraEffectEntry
     public DistortSettings Distort { get; set; } = new();
     public PixelateSettings Pixelate { get; set; } = new();
     public HeatDistortSettings HeatDistort { get; set; } = new();
+    public VhsSettings Vhs { get; set; } = new();
     public CinematicBarsSettings CinematicBars { get; set; } = new();
     public OutlineSettings Outline { get; set; } = new();
     public ColorCorrectionSettings ColorCorrection { get; set; } = new();
+    public ProjectMotionBlurSettings MotionBlur { get; set; } = new();
+}
+
+public class ProjectMotionBlurSettings
+{
+    public float ShutterAngle { get; set; } = 180f;
 }
 
 public class ProjectFilmGrainSettings

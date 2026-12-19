@@ -69,6 +69,15 @@ public partial class PropertiesPanel
                 Timeline?.RefreshFromScene();
                 ProjectManager.Instance.SetDirty(true);
             }
+            if (RigidBodyEvaluation.IsRagdollModel(owner) && owner.Modifiers.All(m => m.Type != SceneModifierType.Ragdoll) &&
+                RigidBodyEvaluation.RagdollBones(owner, includeExcluded: true).Take(2).Count() == 2 &&
+                ImGui.MenuItem(Localization.T("text.ragdoll.title")))
+            {
+                if (string.IsNullOrEmpty(owner.ObjectId)) owner.AssignObjectId();
+                owner.Modifiers.Add(new SceneModifier { Type = SceneModifierType.Ragdoll });
+                Timeline?.RefreshFromScene();
+                ProjectManager.Instance.SetDirty(true);
+            }
             ImGui.EndPopup();
         }
         ImGui.PushStyleVar(ImGuiStyleVar.ChildRounding, 6f * UiTheme.Scale);
@@ -93,6 +102,7 @@ public partial class PropertiesPanel
                     SceneModifierType.Shake => Localization.Label("text.shake.title", "Shake"),
                     SceneModifierType.FrameSkip => Localization.Label("text.frame_skip.title", "Frame Skip"),
                     SceneModifierType.RigidBody => Localization.Label("text.rigid_body.title", "Rigid Body"),
+                    SceneModifierType.Ragdoll => Localization.T("text.ragdoll.title"),
                     _ => Localization.Label("text.modifier.array", "Array")
                 };
                 if (ImGui.TreeNodeEx(label, ImGuiTreeNodeFlags.DefaultOpen))
@@ -123,6 +133,8 @@ public partial class PropertiesPanel
                         DrawClothModifier(owner, i);
                     else if (modifier.Type == SceneModifierType.RigidBody)
                         DrawRigidBodyModifier(owner, i);
+                    else if (modifier.Type == SceneModifierType.Ragdoll)
+                        DrawRagdollModifier(owner, i);
                     else if (modifier.Type == SceneModifierType.Shake)
                         DrawShakeModifier(owner, i);
                     else if (modifier.Type == SceneModifierType.FrameSkip)

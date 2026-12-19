@@ -1,7 +1,7 @@
 using System.Numerics;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.gizmo;
-using Silk.NET.GLFW;
+using MineImatorSimplyRemade.core.window;
 using GlmSharp;
 
 namespace MineImatorSimplyRemade.core;
@@ -20,10 +20,7 @@ public class Input
     private static int _activeFreeFlyCount;
     public static bool IsAnyFreeFlyActive => _activeFreeFlyCount > 0;
     private float _freeFlySpeed = 5f;
-    private double _lastMouseX = double.NaN;
-    private double _lastMouseY = double.NaN;
-    private Glfw? _freeFlyGlfw;
-    private unsafe WindowHandle* _freeFlyWindow;
+    private IntPtr _freeFlyWindow;
 
     // ── Orbit/pan state ─────────────────────────────────────────────────────
 
@@ -46,10 +43,9 @@ public class Input
     private float _pressMouseY = float.NaN;
     private const float OrbitDragThreshold = 4f;
 
-    // ── GLFW references (for mouse wrap via SetCursorPos) ──────────────────
+    // ── SDL window used for cursor wrapping ────────────────────────────────
 
-    private Glfw? _glfw;
-    private unsafe WindowHandle* _glfwWindow;
+    private IntPtr _sdlWindow;
 
     // ── Pick state ──────────────────────────────────────────────────────────
 
@@ -83,13 +79,12 @@ public class Input
     /// Process all input for the viewport given explicit input state.
     /// This allows the same logic to work with both main and undocked windows.
     /// </summary>
-    public unsafe void ProcessInput(
+    public void ProcessInput(
         Camera camera,
         Gizmo3D? gizmo,
         Vector2 imageMin,
         Vector2 imageSize,
-        Glfw? glfw,
-        WindowHandle* glfwWindow,
+        IntPtr sdlWindow,
         Vector2 mousePos,
         bool mouseDown_Left,
         bool mouseDown_Right,
@@ -108,9 +103,7 @@ public class Input
         bool overlaysEnabled = true,
         bool? snapFine = null)
     {
-        // Cache GLFW for mouse-wrap SetCursorPos calls in the sub-methods.
-        _glfw = glfw;
-        _glfwWindow = glfwWindow;
+        _sdlWindow = sdlWindow;
         if (gizmo != null)
         {
             gizmo.InvertSnapping = ctrlHeld;
@@ -135,7 +128,7 @@ public class Input
         ProcessZoomInput(camera, mouseWheel, windowHovered);
 
         // ── Free-fly input (right mouse button) ────────────────────────────
-        ProcessFreeFlyInput(camera, glfw, glfwWindow, imageMin, imageSize,
+        ProcessFreeFlyInput(camera, sdlWindow, imageMin, imageSize,
                            mousePos, mouseClicked_Right, mouseReleased_Right,
                            keyDown_W, keyDown_S, keyDown_A, keyDown_D,
                            keyDown_E, keyDown_Q, keyDown_Space, keyDown_Shift,
@@ -446,10 +439,9 @@ public class Input
         camera.Zoom(mouseWheel * camera.Distance * 0.1f);
     }
 
-    internal unsafe void ProcessFreeFlyInput(
+    internal void ProcessFreeFlyInput(
         Camera camera,
-        Glfw? glfw,
-        WindowHandle* glfwWindow,
+        IntPtr sdlWindow,
         Vector2 imageMin,
         Vector2 imageSize,
         Vector2 mousePos,
@@ -464,14 +456,18 @@ public class Input
         float deltaTime,
         bool windowHovered)
     {
-        if (_freeFlyActive && (glfw != _freeFlyGlfw || glfwWindow != _freeFlyWindow))
+        if (_freeFlyActive && sdlWindow != _freeFlyWindow)
         {
             StopFreeFly();
             return;
         }
 
-        if (glfw == null || glfwWindow == null) return;
-        if (!glfw.GetWindowAttrib(glfwWindow, WindowAttributeGetter.Focused))
+        if (sdlWindow == IntPtr.Zero)
+        {
+            StopFreeFly();
+            return;
+        }
+        if (!SdlPlatform.HasInputFocus(sdlWindow))
         {
             StopFreeFly();
             return;
@@ -486,29 +482,22 @@ public class Input
         {
             _activeFreeFlyCount++;
             _freeFlyActive = true;
-            _freeFlyGlfw = glfw;
-            _freeFlyWindow = glfwWindow;
-            glfw.SetInputMode(glfwWindow, CursorStateAttribute.Cursor, CursorModeValue.CursorDisabled);
+            _freeFlyWindow = sdlWindow;
+            SdlPlatform.SetRelativeMouseMode(true);
+            SdlPlatform.TakeRelativeMouseMotion();
         }
 
         // Continue free-fly while button is held
         if (_freeFlyActive && !mouseReleased_Right)
         {
-            glfw.GetCursorPos(glfwWindow, out double cursorX, out double cursorY);
-
-            // Disabled mode provides an unbounded virtual cursor. Do not warp it or
-            // mix it with desktop coordinates; seed a fresh sample on capture entry.
-            if (!enteringFreeFly && double.IsFinite(cursorX) && double.IsFinite(cursorY) &&
-                double.IsFinite(_lastMouseX) && double.IsFinite(_lastMouseY))
+            var (motionX, motionY) = SdlPlatform.TakeRelativeMouseMotion();
+            if (!enteringFreeFly)
             {
-                float lookDx = (float)(cursorX - _lastMouseX) * FreeFlyLookSensitivity;
-                float lookDy = -(float)(cursorY - _lastMouseY) * FreeFlyLookSensitivity;
+                float lookDx = motionX * FreeFlyLookSensitivity;
+                float lookDy = -motionY * FreeFlyLookSensitivity;
                 if (float.IsFinite(lookDx) && float.IsFinite(lookDy) && (lookDx != 0f || lookDy != 0f))
                     camera.Look(lookDx, lookDy);
             }
-
-            _lastMouseX = cursorX;
-            _lastMouseY = cursorY;
 
             // Calculate movement. First-person scene cameras use near-zero
             // Distance to keep eye ~= scene-object position, so use a stable
@@ -547,17 +536,13 @@ public class Input
         }
     }
 
-    internal unsafe void StopFreeFly()
+    internal void StopFreeFly()
     {
-        if (_freeFlyActive && _freeFlyGlfw != null && _freeFlyWindow != null)
-            _freeFlyGlfw.SetInputMode(_freeFlyWindow, CursorStateAttribute.Cursor, CursorModeValue.CursorNormal);
+        if (_freeFlyActive) SdlPlatform.SetRelativeMouseMode(false);
         if (_freeFlyActive)
             _activeFreeFlyCount--;
         _freeFlyActive = false;
-        _freeFlyGlfw = null;
-        _freeFlyWindow = null;
-        _lastMouseX = double.NaN;
-        _lastMouseY = double.NaN;
+        _freeFlyWindow = IntPtr.Zero;
     }
 
     // ── Mouse wrap helpers ─────────────────────────────────────────────────
@@ -645,20 +630,17 @@ public class Input
     /// <summary>
     /// Applies a mouse wrap: updates the last-tracked positions for orbit and
     /// pan to the wrapped position (so the next frame's delta is small) and
-    /// moves the OS cursor via GLFW so the OS reports the wrapped position
+    /// moves the OS cursor via SDL so the OS reports the wrapped position
     /// from the next frame onward.
     /// </summary>
-    private unsafe void ApplyMouseWrap(Vector2 wrappedPos)
+    private void ApplyMouseWrap(Vector2 wrappedPos)
     {
         _orbitLastMouseX = wrappedPos.X;
         _orbitLastMouseY = wrappedPos.Y;
         _panLastMouseX   = wrappedPos.X;
         _panLastMouseY   = wrappedPos.Y;
 
-        if (_glfw != null)
-        {
-            _glfw.GetWindowPos(_glfwWindow, out int winX, out int winY);
-            _glfw.SetCursorPos(_glfwWindow, wrappedPos.X - winX, wrappedPos.Y - winY);
-        }
+        if (_sdlWindow != IntPtr.Zero)
+            SdlPlatform.WarpMouse(_sdlWindow, (int)wrappedPos.X, (int)wrappedPos.Y);
     }
 }

@@ -112,9 +112,7 @@ public sealed class TextureImportDialog
                 byte[] pixels = image.ToByteArray(MagickFormat.Rgba);
                 _previewTexture = gl.GenTexture();
                 gl.BindTexture(GLEnum.Texture2D, _previewTexture);
-                fixed (byte* pointer = pixels)
-                    gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba, image.Width, image.Height, 0,
-                        PixelFormat.Rgba, PixelType.UnsignedByte, pointer);
+                graphics.VeldridTextureAssets.Upload(gl, _previewTexture, pixels, image.Width, image.Height);
                 gl.TexParameter(GLEnum.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
                 gl.TexParameter(GLEnum.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
                 gl.TexParameter(GLEnum.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
@@ -124,7 +122,7 @@ public sealed class TextureImportDialog
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
                 ArgumentException or InvalidOperationException or MagickException)
             {
-                if (_previewTexture != 0) gl.DeleteTexture(_previewTexture);
+                if (_previewTexture != 0) graphics.VeldridTextureAssets.Delete(gl, _previewTexture);
                 _previewTexture = 0;
                 _previewError = Localization.Format("text.texture_sheet.preview_error", exception.Message);
                 Console.Error.WriteLine(_previewError);
@@ -191,7 +189,7 @@ public sealed class TextureImportDialog
 
     private void ReleasePreview()
     {
-        if (_previewTexture != 0) _previewGl?.DeleteTexture(_previewTexture);
+        if (_previewTexture != 0 && _previewGl != null) graphics.VeldridTextureAssets.Delete(_previewGl, _previewTexture);
         _previewTexture = 0;
         _previewGl = null;
         _previewAttempted = false;

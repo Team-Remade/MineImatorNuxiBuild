@@ -28,7 +28,7 @@ if ((& git -C (Join-Path $source 'imgui') rev-parse HEAD) -ne $imguiRevision) {
 }
 
 # The editor UI is OpenGL, including when Veldrid renders the scene with Vulkan.
-# Keep WCHAR32 in sync with the existing cimgui.dll and ImGuiImplGLFW.dll.
+# Keep WCHAR32 in sync with the existing cimgui.dll and ImGuiImplSDL2.dll.
 & cmake -S $source -B $build -G $Generator -A x64 `
     -DBACKENDS_BASE_ONLY=ON -DIMGUI_WCHAR32=ON -DBACKENDS_VULKAN=OFF
 if ($LASTEXITCODE -ne 0) { throw 'ImGui backend configuration failed.' }

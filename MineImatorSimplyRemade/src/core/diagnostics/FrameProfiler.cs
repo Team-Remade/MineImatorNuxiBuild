@@ -18,7 +18,10 @@ public enum ProfileStage
     AmbientOcclusion, IndirectLighting, Glow, DepthOfField, FilmGrain, Picking,
     ShadowSignature, ShadowBounds, BoneMatrices, FrameWork, SceneFingerprint,
     SnapshotMetadata, LightSelection, ClothUpdate, ClothCacheValidation, ClothTimelineSampling,
-    ClothColliderCollection, ClothSimulation, ClothSelfContacts, Count
+    ClothColliderCollection, ClothSimulation, ClothSelfContacts, VeldridMaterialBinding,
+    VeldridTextureBinding, VeldridGeometryUniforms, VeldridMaterialUniforms,
+    VeldridSurfaceUniforms, VeldridSceneFrameBinding, VeldridUniformUpload,
+    VeldridResourceSet, VeldridStateBind, VeldridMeshDraw, VeldridFenceWait, Count
 }
 
 public enum ProfileCounter
@@ -27,7 +30,8 @@ public enum ProfileCounter
     MeshFlattenCalls, SnapshotsCreated, SnapshotCacheHits, MainRenderInvocations,
     PreviewRenderInvocations, CameraFeedRenderInvocations, WorldMatrixCacheHits,
     VisibilityCacheHits, ShadowCacheHits, ShadowBoundsRebuilds, LightCandidatesExamined,
-    PointLightsUploaded, EmissiveProxyLights, LightSelectionCacheHits, ClothBvhNodesVisited, Count
+    PointLightsUploaded, EmissiveProxyLights, LightSelectionCacheHits, ClothBvhNodesVisited,
+    InstancedDrawCalls, InstancedMeshes, VeldridMaterialUniformCacheHits, Count
 }
 
 public readonly record struct ProfileStageSummary(ProfileStage Stage, double MeanMs, double MaxMs, double MeanCalls)

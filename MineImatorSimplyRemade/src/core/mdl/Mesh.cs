@@ -28,7 +28,7 @@ namespace MineImatorSimplyRemade.core.mdl;
 ///   6. Optionally set <see cref="TextureId"/> to a GL texture handle to
 ///      render with a texture instead of the flat <see cref="Albedo"/> colour.
 /// </summary>
-public class Mesh : IDisposable
+public partial class Mesh : IDisposable
 {
     private readonly GL _gl;
 
@@ -43,6 +43,7 @@ public class Mesh : IDisposable
     private vec3[]? _clothVertices;
     private vec3[]? _clothNormals;
     internal bool HasClothGeometry => _clothVertices != null;
+    internal int GeometryVersion => _shadowGeometryVersion;
     public IReadOnlyList<vec3> RenderVertices => _clothVertices ?? (IReadOnlyList<vec3>)Vertices;
     public IReadOnlyList<vec3> RenderNormals => _clothNormals ?? (IReadOnlyList<vec3>)Normals;
 
@@ -183,6 +184,7 @@ public class Mesh : IDisposable
     public static WindSettings Wind;
     public bool AffectedByWind;
     public bool TerrainAffectedByWind;
+    public bool WaterAffectedByWind = true;
     public int TerrainWindKind;
     private string? _windTextureKey;
     private int _textureWindKind;
@@ -199,7 +201,13 @@ public class Mesh : IDisposable
             return _textureWindKind;
         }
     }
+    internal bool IsTerrainWater => !MinecraftItemTexture && EffectiveWindKind == WindSettings.WaterKind;
+    internal static WaterSurfaceSettings WaterSurface = WaterSurfaceSettings.Default;
+    internal bool UsesDefaultWaterMaterial => WaterSurface.Enabled && IsTerrainWater && !PbrEnabled &&
+        Reflection <= 0f && Transmission <= 0f && CustomShader is not { Enabled: true };
+
     public bool WindActive => Wind.Enabled && !PickOnly && !DepthTestDisabled &&
+        (!IsTerrainWater || WaterAffectedByWind) &&
         (AffectedByWind || (TerrainAffectedByWind && EffectiveWindKind != 0));
     public int WindKind => AffectedByWind ? 0 : EffectiveWindKind;
     public float WindBoundsPadding => WindActive ? Wind.MaximumDisplacement * (WindKind == 4 ? 2f : 1f) : 0f;
@@ -247,7 +255,8 @@ public class Mesh : IDisposable
     /// </summary>
     public bool IsTranslucent = false;
 
-    internal bool RequiresTranslucentPass => (IsTranslucent || ShaderGraphTranslucent) && AlphaMode != MaterialAlphaMode.Clip;
+    internal bool RequiresTranslucentPass => (IsTranslucent || ShaderGraphTranslucent || DefaultMaterial.Transmission > 0f) &&
+        AlphaMode is not (MaterialAlphaMode.Clip or MaterialAlphaMode.Hashed);
 
     internal (bool ignoresDepth, bool translucent, float depth, float distance, int index) GetRenderSortKey(
         mat4 model, vec3 cameraPosition, float depth, int index)
@@ -255,6 +264,18 @@ public class Mesh : IDisposable
         vec3 center = (model * new vec4(BoundingSphereCenter, 1f)).xyz;
         return (DepthWriteDisabled, RequiresTranslucentPass, depth,
             RequiresTranslucentPass ? -(center - cameraPosition).LengthSqr : 0f, index);
+    }
+
+    internal (vec3 center, float radius) GetShadowBounds()
+    {
+        GpuBendState? bend = HasClothGeometry ? null : GpuBend;
+        if (bend == null || bend.Angle == vec3.Zero)
+            return (BoundingSphereCenter, BoundingSphereRadius);
+
+        vec3 center = bend.ShapePosition + bend.Pivot;
+        const float maximumBendScale = 1.405f;
+        float radius = (vec3.Distance(BoundingSphereCenter, center) + BoundingSphereRadius) * maximumBendScale;
+        return (center, radius);
     }
 
     /// <summary>
@@ -596,6 +617,36 @@ public class Mesh : IDisposable
     {
         get => DefaultMaterial.Roughness;
         set => DefaultMaterial.Roughness = Math.Clamp(value, 0f, 1f);
+    }
+
+    public float Reflection
+    {
+        get => DefaultMaterial.Reflection;
+        set => DefaultMaterial.Reflection = float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0f;
+    }
+
+    public float Ior
+    {
+        get => DefaultMaterial.Ior;
+        set => DefaultMaterial.Ior = Math.Clamp(float.IsFinite(value) ? value : 1.45f, 1f, 4f);
+    }
+
+    public float Transmission
+    {
+        get => DefaultMaterial.Transmission;
+        set => DefaultMaterial.Transmission = float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0f;
+    }
+
+    public float Specular
+    {
+        get => DefaultMaterial.Specular;
+        set => DefaultMaterial.Specular = float.IsFinite(value) ? Math.Clamp(value, 0f, 1f) : 0.5f;
+    }
+
+    public float RefractionDepth
+    {
+        get => DefaultMaterial.RefractionDepth;
+        set => DefaultMaterial.RefractionDepth = Math.Clamp(float.IsFinite(value) ? value : 0.2f, 0f, 16f);
     }
 
     public float NormalStrength
@@ -958,6 +1009,7 @@ public class Mesh : IDisposable
         clone.TerrainWindKind = TerrainWindKind;
         clone.AffectedByWind = AffectedByWind;
         clone.TerrainAffectedByWind = TerrainAffectedByWind;
+        clone.WaterAffectedByWind = WaterAffectedByWind;
         clone.MinecraftItemTexture = MinecraftItemTexture;
         clone.BaseTint            = BaseTint;
         clone.BaseDoubleSided     = BaseDoubleSided;
@@ -999,6 +1051,11 @@ public class Mesh : IDisposable
         dstMat.Metallic                 = srcMat.Metallic;
         dstMat.Roughness                = srcMat.Roughness;
         dstMat.PbrEnabled               = srcMat.PbrEnabled;
+        dstMat.Reflection               = srcMat.Reflection;
+        dstMat.Ior                      = srcMat.Ior;
+        dstMat.Transmission             = srcMat.Transmission;
+        dstMat.Specular                 = srcMat.Specular;
+        dstMat.RefractionDepth          = srcMat.RefractionDepth;
         dstMat.SurfaceTexture           = srcMat.SurfaceTexture;
         dstMat.NormalStrength           = srcMat.NormalStrength;
         dstMat.OcclusionStrength        = srcMat.OcclusionStrength;
@@ -1140,13 +1197,6 @@ public class Mesh : IDisposable
     {
         _clothVertices = _clothNormals = null;
         _shadowGeometryVersion++;
-        // Compile shader on first upload.
-        if (_shader == null)
-        {
-            _shader = new Shader(_gl);
-            _shader.CompileShader("simple.vert", "simple.frag");
-        }
-
         // Clean up previous GPU resources.
         if (_vao != 0)
         {
@@ -1332,6 +1382,7 @@ public class Mesh : IDisposable
     ///   spotCosInnerAngle – cosine of the inner (zero-intensity) spot-cone half-angle;
     ///                       0 for point lights
     ///   specular          – highlight strength (0 disables, 0.5 is the default)
+    ///   realisticFalloff  – use inverse-square falloff windowed at the range instead of the default curve
     /// </summary>
     public static readonly List<(
         vec3 pos,
@@ -1343,7 +1394,8 @@ public class Mesh : IDisposable
         float indirectEnergy,
         float spotCosOuterAngle,
         float spotCosInnerAngle,
-        float specular)> PointLights = new();
+        float specular,
+        bool  realisticFalloff)> PointLights = new();
 
     /// <summary>
     /// Global ambient light colour for lit meshes.
@@ -1394,10 +1446,14 @@ public class Mesh : IDisposable
     /// high-quality rendered capture is enabled.
     /// </summary>
     public static bool ShadowsEnabled = false;
+    public static bool TransparentShadowsEnabled;
+    public static int TransparentShadowChannel = -1;
     public static uint ShadowMapTexture = 0;
     public static mat4 ShadowLightSpaceMatrix = mat4.Identity;
     public static int ShadowDebugMode = 0;
     public static bool DirectionalShadowEnabled = true;
+    internal const int CustomFillShadowUnit = 18;
+    internal static bool CustomFillShadowMapBound;
     public static float ShadowBlurStrength = 1f;
     public static bool SssEnabled = false;
     public static int SssBlurSamples = 8;
@@ -1416,8 +1472,9 @@ public class Mesh : IDisposable
     /// Must match <c>MAX_POINT_SHADOWS</c> in simple.frag.
     /// </summary>
     public static readonly uint[] PointShadowCubeTextures = new uint[8];
+    // Interned so Shader.GetUniformLocation resolves them through its identity-keyed fast path.
     private static readonly string[] PointShadowSamplerNames = Enumerable.Range(0, 8)
-        .Select(i => $"uPointShadowMaps[{i}]").ToArray();
+        .Select(i => string.Intern($"uPointShadowMaps[{i}]")).ToArray();
 
     /// <summary>
     /// Elapsed seconds since the last frame.  Set by the Viewport once per frame
@@ -1468,6 +1525,8 @@ public class Mesh : IDisposable
     // ── Custom shader graphs ──────────────────────────────────────────────────
 
     private const int ShaderGraphDataUnit = 12, ShaderGraphSceneColorUnit = 14;
+    /// <summary>Texture units of the fog volume inputs; the viewport only provides them when the GPU has 18 units.</summary>
+    internal const int FogVolumeRangeUnit = 16, FogVolumeSceneDepthUnit = 17;
 
     /// <summary>Current timeline frame for the shader graph Time node; see <see cref="EffectTime"/>.</summary>
     public static float EffectFrame;
@@ -1477,12 +1536,52 @@ public class Mesh : IDisposable
     /// shader draws. Zero makes transmission fall back to alpha transparency.
     /// </summary>
     public static uint ShaderGraphSceneColorTexture;
+    internal static vec2 OpticsViewportOrigin;
+    internal static uint ReflectionDepthTexture, ReflectionNormalTexture;
+    internal static vec4 ReflectionTraceSettings;
+    internal static mat4 ReflectionInverseViewProj;
+
+    /// <summary>
+    /// Per-pixel RGBA32F ranges of the fog volume about to draw: R is the distance from the camera to the
+    /// farthest inward-facing surface and A the distance to the nearest outward-facing one. The viewport
+    /// renders it right before each fog volume; zero makes volumes fall back to a translucent shell.
+    /// </summary>
+    public static uint FogVolumeRangeTexture;
+
+    /// <summary>Copy of the scene depth drawn so far, which ends the ray march of a fog volume.</summary>
+    public static uint FogVolumeSceneDepthTexture;
+
+    /// <summary>True while the viewport draws fog volume meshes into <see cref="FogVolumeRangeTexture"/>.</summary>
+    public static bool FogVolumeRangePass;
+
+    /// <summary>Window position of the viewport's lower-left pixel, which the fog textures start at.</summary>
+    public static vec2 FogVolumeOrigin;
+
+    /// <summary>Inverse of the projection-view matrix, used to turn the scene depth into a distance.</summary>
+    public static mat4 FogVolumeInverseViewProj = mat4.Identity;
 
     private uint _graphTexture;
     private ShaderGraphProgram? _graphTextureProgram;
 
+    /// <summary>The mesh's custom shader ends in a Fog Volume Output.</summary>
+    internal bool IsFogVolume =>
+        CustomShader is { Enabled: true } graph && graph.Program is { Error: null, Volume: true };
+
+    /// <summary>
+    /// This draw ray marches the volume (or records its range): both faces draw and nothing depth tests,
+    /// because the shader clips the march against the scene depth itself.
+    /// </summary>
+    private bool FogVolumeDraw =>
+        (FogVolumeRangePass || FogVolumeRangeTexture != 0 && FogVolumeSceneDepthTexture != 0) && IsFogVolume;
+
     internal bool UsesShaderGraphTransmission =>
         CustomShader is { Enabled: true } graph && graph.Program is { Error: null, Transmissive: true };
+
+    internal bool UsesScreenSpaceReflections => DefaultMaterial.Reflection > 0f || (!Unlit && UsesDefaultWaterMaterial) ||
+        CustomShader is { Enabled: true } graph && graph.Program is { Error: null, Reflective: true };
+
+    internal bool UsesScreenSpaceOptics => UsesShaderGraphTransmission || UsesScreenSpaceReflections ||
+        DefaultMaterial.Transmission > 0f || IsFogVolume;
 
     private bool ShaderGraphTranslucent =>
         CustomShader is { Enabled: true } graph && graph.Program is { Error: null, Translucent: true };
@@ -1494,8 +1593,9 @@ public class Mesh : IDisposable
         _gl.BindTexture(GLEnum.Texture2D, _graphTexture);
         if (!ReferenceEquals(_graphTextureProgram, graph))
         {
-            fixed (float* data = graph.Data)
-                _gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba32f, (uint)graph.Texels, 1, 0,
+            float[] texels = graph.CreateDataTexels(out int width, out int height);
+            fixed (float* data = texels)
+                _gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba32f, (uint)width, (uint)height, 0,
                     PixelFormat.Rgba, PixelType.Float, data);
             _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
             _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
@@ -1503,12 +1603,23 @@ public class Mesh : IDisposable
             _graphTextureProgram = graph;
         }
         SetUniformInt("uShaderGraphData", ShaderGraphDataUnit);
-        bool sceneColor = ShaderGraphSceneColorTexture != 0 && graph.Transmissive;
-        _gl.ActiveTexture(GLEnum.Texture0 + ShaderGraphSceneColorUnit);
-        _gl.BindTexture(GLEnum.Texture2D, sceneColor ? ShaderGraphSceneColorTexture : 0);
-        _gl.ActiveTexture(GLEnum.Texture0);
-        SetUniformInt("uShaderGraphSceneColor", ShaderGraphSceneColorUnit);
-        SetUniformBool("uShaderGraphSceneColorAvailable", sceneColor);
+        bool fogInputs = graph.Volume && FogVolumeDraw;
+        SetUniformBool("uFogVolumeRangePass", fogInputs && FogVolumeRangePass);
+        SetUniformBool("uFogVolumeMarch", fogInputs && !FogVolumeRangePass);
+        if (fogInputs)
+        {
+            // The range pass renders into the range texture, so it must not be bound while drawing.
+            _gl.ActiveTexture(GLEnum.Texture0 + FogVolumeRangeUnit);
+            _gl.BindTexture(GLEnum.Texture2D, FogVolumeRangePass ? 0 : FogVolumeRangeTexture);
+            _gl.ActiveTexture(GLEnum.Texture0 + FogVolumeSceneDepthUnit);
+            _gl.BindTexture(GLEnum.Texture2D, FogVolumeSceneDepthTexture);
+            _gl.ActiveTexture(GLEnum.Texture0);
+            SetUniformInt("uFogRange", FogVolumeRangeUnit);
+            SetUniformInt("uFogSceneDepth", FogVolumeSceneDepthUnit);
+            SetUniformVec2("uFogOrigin", FogVolumeOrigin);
+            SetUniformMat4("uFogInverseViewProj", FogVolumeInverseViewProj);
+            SetUniformBool("uFogInvertFaces", CullFrontFaces);
+        }
         SetUniformInt("uShaderGraphCount", graph.Count);
         SetUniformInt("uShaderGraphOutputStart", graph.OutputStart);
         SetUniformInt("uShaderGraphFlags", graph.Flags);
@@ -1517,6 +1628,30 @@ public class Mesh : IDisposable
         SetUniformMat4("uShaderGraphViewProj", proj * view);
         SetUniformVec3("uShaderGraphBoundsMin", BoundsMin);
         SetUniformVec3("uShaderGraphBoundsSize", BoundsMax - BoundsMin);
+    }
+
+    private void ApplyShaderGraphSceneColor()
+    {
+        bool available = ShaderGraphSceneColorTexture != 0 && UsesScreenSpaceOptics;
+        _gl.ActiveTexture(GLEnum.Texture0 + ShaderGraphSceneColorUnit);
+        _gl.BindTexture(GLEnum.Texture2D, available ? ShaderGraphSceneColorTexture : 0);
+        _gl.ActiveTexture(GLEnum.Texture0);
+        SetUniformInt("uShaderGraphSceneColor", ShaderGraphSceneColorUnit);
+        SetUniformBool("uShaderGraphSceneColorAvailable", available);
+        if (!available || IsFogVolume) return;
+        SetUniformVec2("uOpticsViewportOrigin", OpticsViewportOrigin);
+        if (!UsesScreenSpaceReflections) return;
+        SetUniformVec4("uReflectionTraceSettings", ReflectionTraceSettings);
+        if (ReflectionDepthTexture == 0) return;
+        // Fog marching and reflection tracing are mutually exclusive and share texture units.
+        _gl.ActiveTexture(GLEnum.Texture0 + FogVolumeRangeUnit);
+        _gl.BindTexture(GLEnum.Texture2D, ReflectionNormalTexture);
+        _gl.ActiveTexture(GLEnum.Texture0 + FogVolumeSceneDepthUnit);
+        _gl.BindTexture(GLEnum.Texture2D, ReflectionDepthTexture);
+        _gl.ActiveTexture(GLEnum.Texture0);
+        SetUniformInt("uFogRange", FogVolumeRangeUnit);
+        SetUniformInt("uFogSceneDepth", FogVolumeSceneDepthUnit);
+        SetUniformMat4("uFogInverseViewProj", ReflectionInverseViewProj);
     }
 
     // ── Rendering ─────────────────────────────────────────────────────────────
@@ -1529,28 +1664,60 @@ public class Mesh : IDisposable
     public unsafe void Render(mat4 model, mat4 view, mat4 proj, HashSet<uint>? preparedMipmaps = null,
         bool useSceneLighting = true)
     {
+        var instances = _pendingInstances;
+        _pendingInstances = null;
         if (Vertices.Count == 0) return;
-        if (_vao == 0 || _shader == null)
+        if (_vao == 0)
         {
-            Console.Error.WriteLine($"Render skipped: vao={_vao} shader null={_shader == null}");
+            Console.Error.WriteLine("Render skipped: mesh has no uploaded VAO.");
             return;
+        }
+        // Veldrid also uploads compatibility geometry; only a GL scene draw needs this driver program.
+        if (_shader == null)
+        {
+            var shader = new Shader(_gl);
+            shader.CompileShader("simple.vert", "simple.frag");
+            _shader = shader;
         }
 
         // Apply any pending shape-key weight changes to the GPU VBO before drawing.
         if (HasShapeKeys)
             RefreshShapeKeyGeometry();
 
-        _gl.UseProgram(_shader.ShaderProgram);
+        // Inside a render batch only Mesh.Render selects programs, binds the scene buffer and changes
+        // culling, so those states are tracked instead of re-sent for every mesh.
+        bool inBatch = _renderBatchGl == _gl;
+        bool reuse = inBatch && BatchStateReuse;
+        uint program = _shader.ShaderProgram;
+        if (!reuse || _batchProgram != program)
+        {
+            _gl.UseProgram(program);
+            _batchProgram = reuse ? program : 0;
+        }
         var graph = CustomShader is { Enabled: true } custom ? custom.Program : null;
         bool useGraph = graph is { Error: null };
         SetUniformInt("uShaderGraphEnabled", useGraph ? 1 : 0);
+        SetUniformInt("uShaderGraphFlags", useGraph && graph != null ? graph.Flags : 0);
         if (useGraph && graph != null)
             ApplyShaderGraphUniforms(graph, view, proj);
+        ApplyShaderGraphSceneColor();
         ApplyWindUniforms(_shader, model);
         ApplyBendUniforms(_shader);
 
         // Bind the shared scene UBO (initializes link on first use).
-        SceneUBO?.EnsureInitialized(_shader.ShaderProgram);
+        BatchProgramState? programState = reuse ? GetBatchProgramState(program) : null;
+        if (SceneUBO is { } sceneUbo)
+        {
+            if (programState == null)
+                sceneUbo.EnsureInitialized(program);
+            else if (programState.SceneUboGeneration != _uniformGeneration ||
+                     !ReferenceEquals(programState.SceneUbo, sceneUbo))
+            {
+                sceneUbo.EnsureInitialized(program);
+                programState.SceneUbo = sceneUbo;
+                programState.SceneUboGeneration = _uniformGeneration;
+            }
+        }
 
         // Combine into single MVP matrix exactly as the opengl-tutorial.org tutorial does:
         //   glm::mat4 mvp = Projection * View * Model;
@@ -1558,76 +1725,39 @@ public class Mesh : IDisposable
         // GlmSharp mat4*mat4 and mat4*vec4 use column-vector convention (same as GLM).
         mat4 mvp = proj * view * model;
         SetUniformMat4("uMVP",   mvp);
+        SetUniformMat4("uViewProj", proj * view);
         SetUniformMat4("uModel", model);
+        if (instances != null)
+        {
+            SetUniformBool("uUseInstancing", true);
+        }
 
         ApplySkinningUniforms(_shader);
 
-        SetUniformVec3("uAlbedo", RenderAlbedo);
-        SetUniformVec4("uBlendColor", BlendColor);
-        SetUniformVec4("uMixColor", MixColor);
-        _shader.SetColorAdjustments(ColorAdjustments);
-        SetUniformFloat("uAlpha", Alpha);
-        SetUniformBool("uPremultiplyBlend", BlendMode is MaterialBlendMode.Multiply or MaterialBlendMode.Screen);
-        SetUniformBool("uAlphaClipEnabled", AlphaMode == MaterialAlphaMode.Clip);
-        SetUniformFloat("uAlphaClipThreshold", AlphaClipThreshold);
-        SetUniformBool("uEmissionEnabled", EmissionEnabled);
-        SetUniformBool("uEndPortalSurface", EndPortalSurface);
-        SetUniformFloat("uEffectTime", EffectTime);
-        bool useGlintTexture = GlintMode != MaterialGlintMode.None && GlintTexture != 0 &&
+        // Also drives the glint texture binding below, so it is evaluated outside the reusable block.
+        bool useGlintTexture = !UsesScreenSpaceOptics && GlintMode != MaterialGlintMode.None && GlintTexture != 0 &&
                                TexCoords.Count == Vertices.Count;
-        SetUniformBool("uUseEnchantmentGlint", useGlintTexture);
-        SetUniformFloat("uGlintScale", GlintScale);
-        SetUniformFloat("uGlintSpeed", GlintSpeed);
-        SetUniformFloat("uGlintStrength", GlintStrength);
-        SetUniformVec3("uEmissionColor", EmissionColor);
-        SetUniformFloat("uEmissionEnergy", EmissionEnergy);
-        SetUniformBool("uEmissionIndirectOnly", EmissionIndirectOnly);
-        SetUniformFloat("uMetallic", Math.Clamp(DefaultMaterial.Metallic, 0f, 1f));
-        SetUniformFloat("uRoughness", Math.Clamp(Roughness, 0f, 1f));
+        // Every uniform in ApplyMaterialUniforms is a function of the mesh's material state (compared by
+        // MaterialStateEquals), the render-call inputs recorded below, or scene-wide statics that do not change
+        // inside a batch. A mesh matching the last one drawn with this program therefore re-sends none of them.
+        bool reuseMaterial = programState != null && programState.MaterialGeneration == _uniformGeneration &&
+                             GlintMode == MaterialGlintMode.None && programState.MaterialLighting == useSceneLighting &&
+                             programState.MaterialIncludeFog == IncludeInFog && programState.MaterialUnlit == Unlit &&
+                             programState.MaterialMesh is { } appliedMesh && appliedMesh.MaterialStateEquals(this);
+        if (!reuseMaterial)
+        {
+            ApplyMaterialUniforms(useSceneLighting, useGlintTexture);
+            if (programState != null)
+            {
+                programState.MaterialMesh = this;
+                programState.MaterialGeneration = _uniformGeneration;
+                programState.MaterialLighting = useSceneLighting;
+                programState.MaterialIncludeFog = IncludeInFog;
+                programState.MaterialUnlit = Unlit;
+            }
+        }
+        // Reset to false after every draw below, so it cannot be part of the reusable block.
         SetUniformBool("uPbrEnabled", PbrEnabled);
-        SetUniformFloat("uNormalStrength", Math.Max(NormalStrength, 0f));
-        SetUniformFloat("uOcclusionStrength", Math.Clamp(OcclusionStrength, 0f, 1f));
-        SetUniformFloat("uHeightScale", Math.Clamp(HeightScale, -0.1f, 0.1f));
-        SetUniformFloat("uSSS", Subsurface);
-        SetUniformVec3("uSSSRadius", SubsurfaceRadius);
-        SetUniformVec3("uSSSColor", SubsurfaceColor);
-        SetUniformFloat("uSSSHighlight", SubsurfaceHighlight);
-        SetUniformFloat("uSSSHighlightStrength", SubsurfaceHighlightStrength);
-        SetUniformBool("uSSSEnabled", useSceneLighting && SssEnabled);
-        SetUniformInt("uSSSBlurSamples", Math.Clamp(SssBlurSamples, 0, 32));
-        SetUniformFloat("uSSSStrength", Math.Max(SssStrength, 0f));
-        SetUniformFloat("uSSSDesaturation", Math.Clamp(SssDesaturation, 0f, 1f));
-        SetUniformFloat("uSSSColorThreshold", Math.Clamp(SssColorThreshold, 0f, 1f));
-        SetUniformVec3("uSSSGlobalRadius", new vec3(
-            Math.Max(SssRadius.x, 0f),
-            Math.Max(SssRadius.y, 0f),
-            Math.Max(SssRadius.z, 0f)));
-        SetUniformFloat("uSSSHighlightSize", Math.Max(SssHighlightSize, 0f));
-        SetUniformFloat("uSSSGlobalHighlightStrength", Math.Max(SssHighlightStrength, 0f));
-        SetUniformFloat("uSSSHighlightSharpness", Math.Max(SssHighlightSharpness, 0.01f));
-        SetUniformFloat("uSSSHighlightDesaturation", Math.Clamp(SssHighlightDesaturation, 0f, 1f));
-        SetUniformFloat("uSSSHighlightColorThreshold", Math.Clamp(SssHighlightColorThreshold, 0f, 1f));
-        SetUniformFloat("uSSSAbsorption", Math.Clamp(SssAbsorption, -0.95f, 0.95f));
-        SetUniformBool("uUseShadowMap", useSceneLighting && DirectionalShadowEnabled && ShadowsEnabled && !Unlit && ShadowMapTexture != 0);
-        SetUniformFloat("uShadowBlurStrength", ShadowBlurStrength);
-        SetUniformInt("uShadowDebugMode", ShadowDebugMode);
-
-        // The rest of the lighting data (uLightDir, uLightColor, uAmbient, fill
-        // lights, shadow flags, uLightSpaceMatrix, uShadowDebugMode) comes from
-        // the shared SceneData UBO uploaded once per frame by the Viewport.
-        SetUniformBool("uIsUnlit", Unlit);
-        SetUniformVec3("uCameraPosition", GlobalCameraPosition);
-        SetUniformBool("uFogEnabled", useSceneLighting && FogEnabled && IncludeInFog);
-        SetUniformVec3("uFogColor", FogColor);
-        SetUniformFloat("uFogDistance", FogDistance);
-        SetUniformFloat("uFogFadeSize", FogFadeSize);
-        SetUniformFloat("uFogHeight", FogHeight);
-        SetUniformBool("uHeightFogEnabled", useSceneLighting && HeightFogEnabled);
-        SetUniformVec3("uHeightFogColor", HeightFogColor);
-        SetUniformFloat("uHeightFogSize", HeightFogSize);
-        SetUniformFloat("uHeightFogOffset", HeightFogOffset);
-        SetUniformBool("uIndirectWorldEnabled", useSceneLighting && IndirectWorldEnabled && !Unlit);
-        SetUniformFloat("uIndirectWorldStrength", Math.Max(IndirectWorldStrength, 0f));
 
         if (useSceneLighting)
             UploadPointLights();
@@ -1672,18 +1802,32 @@ public class Mesh : IDisposable
         SetUniformVec4("uTextOutlineColor", TextMaskOutlineColor);
         if (useTexture)
         {
-            BindSurfaceTexture(TextureId, GLEnum.Texture0);
+            // Consecutive meshes sharing a texture and filter state keep it bound within a render batch.
+            var key = (TextureId, TextureMipmaps, BlurTexture);
+            if (!inBatch || _batchTexture0 != key)
+            {
+                BindSurfaceTexture(TextureId, GLEnum.Texture0);
+                _batchTexture0 = inBatch ? key : default;
+            }
             SetUniformInt("uTexture", 0);
         }
         if (useNormalTexture)
             BindSurfaceTexture(NormalTexture, GLEnum.Texture10);
         if (useEmissionTexture)
             BindSurfaceTexture(EmissionTexture, GLEnum.Texture11);
-        _gl.ActiveTexture(GLEnum.Texture13);
-        _gl.BindTexture(GLEnum.Texture2D, 0);
-        _gl.BindSampler(13, 0);
+        // Unit 13 is left unbound after every draw, so inside a batch it only needs clearing once.
+        if (!reuse || !_batchSurfaceUnitClean)
+        {
+            _gl.ActiveTexture(GLEnum.Texture13);
+            _gl.BindTexture(GLEnum.Texture2D, 0);
+            _gl.BindSampler(13, 0);
+            _batchSurfaceUnitClean = reuse;
+        }
         if (useSurfaceTexture)
+        {
             BindSurfaceTexture(SurfaceTexture, GLEnum.Texture13);
+            _batchSurfaceUnitClean = false;
+        }
         if (useGlintTexture)
         {
             BindSurfaceTexture(GlintTexture, GLEnum.Texture14, blur: true);
@@ -1751,10 +1895,14 @@ public class Mesh : IDisposable
             _gl.ActiveTexture(GLEnum.Texture0);
         }
 
-        ApplyFaceCulling();
+        bool fogVolumeDraw = useGraph && FogVolumeDraw;
+        if (reuse)
+            ApplyBatchFaceCulling();
+        else
+            ApplyFaceCulling();
 
         // Overlay meshes render on top of all geometry: depth test off, depth writes off.
-        if (DepthTestDisabled)
+        if (DepthTestDisabled || fogVolumeDraw)
         {
             _gl.Disable(GLEnum.DepthTest);
             _gl.DepthMask(false);
@@ -1764,17 +1912,28 @@ public class Mesh : IDisposable
             _gl.DepthMask(false);
         }
 
-        _gl.BindVertexArray(_vao);
+        // Shape keys rewrite buffers through the bound vertex array, so they never reuse the tracked binding.
+        if (!reuse || _batchVao != _vao || HasShapeKeys)
+        {
+            _gl.BindVertexArray(_vao);
+            _batchVao = reuse ? _vao : 0;
+        }
 
-        if (Indices != null && _ebo != 0)
+        if (instances != null)
+        {
+            DrawInstanced(instances);
+            SetUniformBool("uUseInstancing", false);
+        }
+        else if (Indices != null && _ebo != 0)
             _gl.DrawElements(GLEnum.Triangles, (uint)Indices.Length, GLEnum.UnsignedInt, (void*)0);
         else
             _gl.DrawArrays(GLEnum.Triangles, 0, (uint)Vertices.Count);
 
-        _gl.BindVertexArray(0);
+        if (!reuse)
+            _gl.BindVertexArray(0);
 
         // Restore depth state after overlay draw.
-        if (DepthTestDisabled)
+        if (DepthTestDisabled || fogVolumeDraw)
         {
             _gl.Enable(GLEnum.DepthTest);
             _gl.DepthFunc(GLEnum.Less);
@@ -1785,56 +1944,72 @@ public class Mesh : IDisposable
             _gl.DepthMask(true);
         }
 
-        RestoreFaceCulling();
+        if (!reuse)
+            RestoreFaceCulling();
 
-        if (useNormalTexture)
+        // Inside a render batch the remaining texture units are unbound once when the batch ends.
+        if (useNormalTexture && !inBatch)
         {
             _gl.ActiveTexture(GLEnum.Texture10);
             _gl.BindTexture(GLEnum.Texture2D, 0);
         }
-        if (useEmissionTexture)
+        if (useEmissionTexture && !inBatch)
         {
             _gl.ActiveTexture(GLEnum.Texture11);
             _gl.BindTexture(GLEnum.Texture2D, 0);
         }
-        if (useGlintTexture)
+        if (useGlintTexture && !inBatch)
         {
             _gl.ActiveTexture(GLEnum.Texture14);
             _gl.BindTexture(GLEnum.Texture2D, 0);
         }
-        _gl.ActiveTexture(GLEnum.Texture13);
-        _gl.BindTexture(GLEnum.Texture2D, 0);
-        _gl.BindSampler(13, 0);
+        if (!reuse || !_batchSurfaceUnitClean)
+        {
+            _gl.ActiveTexture(GLEnum.Texture13);
+            _gl.BindTexture(GLEnum.Texture2D, 0);
+            _gl.BindSampler(13, 0);
+            _batchSurfaceUnitClean = reuse;
+        }
         SetUniformBool("uUseSurfaceTexture", false);
         SetUniformBool("uPbrEnabled", false);
-        if (useGraph)
+        if (useGraph || UsesScreenSpaceOptics)
         {
-            _gl.ActiveTexture(GLEnum.Texture0 + ShaderGraphDataUnit);
-            _gl.BindTexture(GLEnum.Texture2D, 0);
+            if (useGraph)
+            {
+                _gl.ActiveTexture(GLEnum.Texture0 + ShaderGraphDataUnit);
+                _gl.BindTexture(GLEnum.Texture2D, 0);
+            }
             _gl.ActiveTexture(GLEnum.Texture0 + ShaderGraphSceneColorUnit);
             _gl.BindTexture(GLEnum.Texture2D, 0);
+            if (fogVolumeDraw || ShaderGraphSceneColorTexture != 0 && UsesScreenSpaceReflections && ReflectionDepthTexture != 0)
+            {
+                _gl.ActiveTexture(GLEnum.Texture0 + FogVolumeRangeUnit);
+                _gl.BindTexture(GLEnum.Texture2D, 0);
+                _gl.ActiveTexture(GLEnum.Texture0 + FogVolumeSceneDepthUnit);
+                _gl.BindTexture(GLEnum.Texture2D, 0);
+            }
         }
-        if (useAlphaMask)
+        if (useAlphaMask && !inBatch)
         {
             _gl.ActiveTexture(GLEnum.Texture15);
             _gl.BindTexture(GLEnum.Texture2D, 0);
         }
         _gl.ActiveTexture(GLEnum.Texture0);
 
-        if (useTexture)
+        if (useTexture && !inBatch)
         {
             _gl.ActiveTexture(GLEnum.Texture0);
             _gl.BindTexture(GLEnum.Texture2D, 0);
         }
 
-        if (ShadowsEnabled && !Unlit && ShadowMapTexture != 0)
+        if (ShadowsEnabled && !Unlit && ShadowMapTexture != 0 && !inBatch)
         {
             _gl.ActiveTexture(GLEnum.Texture1);
             _gl.BindTexture(GLEnum.Texture2D, 0);
             _gl.ActiveTexture(GLEnum.Texture0);
         }
 
-        if (!Unlit)
+        if (!Unlit && !inBatch)
         {
             for (int i = 0; i < PointShadowCubeTextures.Length; i++)
             {
@@ -1848,11 +2023,103 @@ public class Mesh : IDisposable
         }
     }
 
+    private void ApplyMaterialUniforms(bool useSceneLighting, bool useGlintTexture)
+    {
+        SetUniformVec3("uAlbedo", RenderAlbedo);
+        SetUniformBool("uTransparentShadows", TransparentShadowsEnabled);
+        SetUniformVec4("uBlendColor", BlendColor);
+        SetUniformVec4("uMixColor", MixColor);
+        var colorAdjustments = ColorAdjustments;
+        SetUniformVec3("uMultiplyHsv", colorAdjustments.MultiplyHsv);
+        SetUniformVec3("uAddRgb", colorAdjustments.AddRgb);
+        SetUniformVec3("uAddHsv", colorAdjustments.AddHsv);
+        SetUniformVec3("uSubtractRgb", colorAdjustments.SubtractRgb);
+        SetUniformVec3("uSubtractHsv", colorAdjustments.SubtractHsv);
+        SetUniformFloat("uAlpha", Alpha);
+        SetUniformBool("uPremultiplyBlend", BlendMode is MaterialBlendMode.Multiply or MaterialBlendMode.Screen);
+        SetUniformBool("uAlphaClipEnabled", AlphaMode is MaterialAlphaMode.Clip or MaterialAlphaMode.Hashed);
+        SetUniformBool("uAlphaHashed", AlphaMode == MaterialAlphaMode.Hashed);
+        SetUniformFloat("uAlphaClipThreshold", AlphaClipThreshold);
+        SetUniformBool("uEmissionEnabled", EmissionEnabled);
+        SetUniformBool("uEndPortalSurface", EndPortalSurface);
+        SetUniformFloat("uEffectTime", EffectTime);
+        SetUniformBool("uDefaultWaterMaterial", UsesDefaultWaterMaterial);
+        if (UsesDefaultWaterMaterial)
+        {
+            SetUniformVec4("uWaterWaves", WaterSurface.Waves(EffectTime));
+            SetUniformVec4("uRtxWaterOptics", WaterSurface.RtxOptics);
+        }
+        SetUniformBool("uUseEnchantmentGlint", useGlintTexture);
+        SetUniformFloat("uGlintScale", GlintScale);
+        SetUniformFloat("uGlintSpeed", GlintSpeed);
+        SetUniformFloat("uGlintStrength", GlintStrength);
+        SetUniformVec3("uEmissionColor", EmissionColor);
+        SetUniformFloat("uEmissionEnergy", EmissionEnergy);
+        SetUniformBool("uEmissionIndirectOnly", EmissionIndirectOnly);
+        SetUniformFloat("uMetallic", Math.Clamp(DefaultMaterial.Metallic, 0f, 1f));
+        SetUniformFloat("uRoughness", UsesDefaultWaterMaterial ? WaterSurface.Roughness : Math.Clamp(Roughness, 0f, 1f));
+        SetUniformFloat("uReflection", Math.Clamp(DefaultMaterial.Reflection, 0f, 1f));
+        SetUniformFloat("uTransmission", Math.Clamp(DefaultMaterial.Transmission, 0f, 1f));
+        SetUniformFloat("uIor", UsesDefaultWaterMaterial && WaterSurface.MimicRtx
+            ? WaterSurfaceSettings.WaterIor : Math.Clamp(DefaultMaterial.Ior, 1f, 4f));
+        SetUniformFloat("uSpecular", Math.Clamp(DefaultMaterial.Specular, 0f, 1f));
+        SetUniformFloat("uRefractionDepth", Math.Clamp(DefaultMaterial.RefractionDepth, 0f, 16f));
+        SetUniformFloat("uNormalStrength", Math.Max(NormalStrength, 0f));
+        SetUniformFloat("uOcclusionStrength", Math.Clamp(OcclusionStrength, 0f, 1f));
+        SetUniformFloat("uHeightScale", Math.Clamp(HeightScale, -0.1f, 0.1f));
+        SetUniformFloat("uSSS", Subsurface);
+        SetUniformVec3("uSSSRadius", SubsurfaceRadius);
+        SetUniformVec3("uSSSColor", SubsurfaceColor);
+        SetUniformFloat("uSSSHighlight", SubsurfaceHighlight);
+        SetUniformFloat("uSSSHighlightStrength", SubsurfaceHighlightStrength);
+        SetUniformBool("uSSSEnabled", useSceneLighting && SssEnabled);
+        SetUniformInt("uSSSBlurSamples", Math.Clamp(SssBlurSamples, 0, 32));
+        SetUniformFloat("uSSSStrength", Math.Max(SssStrength, 0f));
+        SetUniformFloat("uSSSDesaturation", Math.Clamp(SssDesaturation, 0f, 1f));
+        SetUniformFloat("uSSSColorThreshold", Math.Clamp(SssColorThreshold, 0f, 1f));
+        SetUniformVec3("uSSSGlobalRadius", new vec3(
+            Math.Max(SssRadius.x, 0f),
+            Math.Max(SssRadius.y, 0f),
+            Math.Max(SssRadius.z, 0f)));
+        SetUniformFloat("uSSSHighlightSize", Math.Max(SssHighlightSize, 0f));
+        SetUniformFloat("uSSSGlobalHighlightStrength", Math.Max(SssHighlightStrength, 0f));
+        SetUniformFloat("uSSSHighlightSharpness", Math.Max(SssHighlightSharpness, 0.01f));
+        SetUniformFloat("uSSSHighlightDesaturation", Math.Clamp(SssHighlightDesaturation, 0f, 1f));
+        SetUniformFloat("uSSSHighlightColorThreshold", Math.Clamp(SssHighlightColorThreshold, 0f, 1f));
+        SetUniformFloat("uSSSAbsorption", Math.Clamp(SssAbsorption, -0.95f, 0.95f));
+        SetUniformBool("uUseShadowMap", useSceneLighting && DirectionalShadowEnabled && ShadowsEnabled && !Unlit && ShadowMapTexture != 0);
+        bool useFillShadows = useSceneLighting && !Unlit && CustomFillShadowMapBound;
+        SetUniformBool("uUseCustomFillShadows", useFillShadows);
+        if (useFillShadows)
+            SetUniformInt("uCustomFillShadowMap", CustomFillShadowUnit);
+        SetUniformFloat("uShadowBlurStrength", ShadowBlurStrength);
+        SetUniformInt("uShadowDebugMode", ShadowDebugMode);
+
+        // The rest of the lighting data (uLightDir, uLightColor, uAmbient, fill
+        // lights, shadow flags, uLightSpaceMatrix, uShadowDebugMode) comes from
+        // the shared SceneData UBO uploaded once per frame by the Viewport.
+        SetUniformBool("uIsUnlit", Unlit);
+        SetUniformVec3("uCameraPosition", GlobalCameraPosition);
+        SetUniformBool("uFogEnabled", useSceneLighting && FogEnabled && IncludeInFog);
+        SetUniformVec3("uFogColor", FogColor);
+        SetUniformFloat("uFogDistance", FogDistance);
+        SetUniformFloat("uFogFadeSize", FogFadeSize);
+        SetUniformFloat("uFogHeight", FogHeight);
+        SetUniformBool("uHeightFogEnabled", useSceneLighting && HeightFogEnabled);
+        SetUniformVec3("uHeightFogColor", HeightFogColor);
+        SetUniformFloat("uHeightFogSize", HeightFogSize);
+        SetUniformFloat("uHeightFogOffset", HeightFogOffset);
+        SetUniformBool("uIndirectWorldEnabled", useSceneLighting && IndirectWorldEnabled && !Unlit);
+        SetUniformFloat("uIndirectWorldStrength", Math.Max(IndirectWorldStrength, 0f));
+    }
+
+
     private void ApplyFaceCulling()
     {
         // Double-sided is a material property and therefore takes precedence:
         // inversion only selects which single side is visible when culling is on.
-        if (DoubleSided)
+        // A fog volume needs both faces: the march starts at the near one and ends at the far one.
+        if (DoubleSided || FogVolumeDraw)
         {
             _gl.Disable(GLEnum.CullFace);
             return;
@@ -1862,10 +2129,51 @@ public class Mesh : IDisposable
         _gl.CullFace(CullFrontFaces ? GLEnum.Front : GLEnum.Back);
     }
 
+    /// <summary>
+    /// <see cref="ApplyFaceCulling"/> for render batches: only sends the state when it differs from what the
+    /// previous mesh left behind. The batch restores the default culling once when it ends.
+    /// </summary>
+    private void ApplyBatchFaceCulling()
+    {
+        int mode = DoubleSided || FogVolumeDraw ? 0 : CullFrontFaces ? 1 : 2;
+        if (_batchCull == mode) return;
+        if (mode == 0)
+        {
+            _gl.Disable(GLEnum.CullFace);
+        }
+        else
+        {
+            if (_batchCull is -1 or 0) _gl.Enable(GLEnum.CullFace);
+            _gl.CullFace(mode == 1 ? GLEnum.Front : GLEnum.Back);
+        }
+        _batchCull = mode;
+    }
+
     private void RestoreFaceCulling()
     {
         _gl.Enable(GLEnum.CullFace);
         _gl.CullFace(GLEnum.Back);
+    }
+
+    internal void AddBendStateHash(ref HashCode hash)
+    {
+        var bend = GpuBend;
+        hash.Add(bend != null);
+        if (bend == null) return;
+        hash.Add(bend.Angle);
+        hash.Add(bend.Pivot);
+        hash.Add(bend.ShapePosition);
+        hash.Add(bend.InverseShapeTransform);
+        hash.Add(bend.SegmentAxis);
+        hash.Add(bend.ScaleCorrectionAxis);
+        hash.Add(bend.AxisStart);
+        hash.Add(bend.BendStart);
+        hash.Add(bend.BendEnd);
+        hash.Add(bend.BendSize);
+        hash.Add(bend.InvertWeight);
+        hash.Add(bend.Sharp);
+        hash.Add(bend.Plane);
+        hash.Add(bend.ExtrudedPlane);
     }
 
     internal void AddShadowCacheState(ref HashCode hash)
@@ -1891,6 +2199,18 @@ public class Mesh : IDisposable
         hash.Add(BoundingSphereRadius);
         hash.Add(DoubleSided);
         hash.Add(Alpha);
+        hash.Add(PbrEnabled);
+        hash.Add(Transmission);
+        hash.Add(RenderAlbedo);
+        hash.Add(BlendColor);
+        hash.Add(MixColor);
+        hash.Add(IsTextAlphaMask);
+        hash.Add(TextMaskOutlineColor);
+        hash.Add(ColorAdjustments.MultiplyHsv);
+        hash.Add(ColorAdjustments.AddRgb);
+        hash.Add(ColorAdjustments.AddHsv);
+        hash.Add(ColorAdjustments.SubtractRgb);
+        hash.Add(ColorAdjustments.SubtractHsv);
         hash.Add(AlphaMode);
         hash.Add(AlphaClipThreshold);
         hash.Add(TextureId);
@@ -1905,23 +2225,7 @@ public class Mesh : IDisposable
         foreach (var name in BoneNames) hash.Add(name);
         foreach (var inverseBind in BoneInverseBindMatrices) hash.Add(inverseBind);
 
-        var bend = GpuBend;
-        hash.Add(bend != null);
-        if (bend == null) return;
-        hash.Add(bend.Angle);
-        hash.Add(bend.Pivot);
-        hash.Add(bend.ShapePosition);
-        hash.Add(bend.InverseShapeTransform);
-        hash.Add(bend.SegmentAxis);
-        hash.Add(bend.ScaleCorrectionAxis);
-        hash.Add(bend.AxisStart);
-        hash.Add(bend.BendStart);
-        hash.Add(bend.BendEnd);
-        hash.Add(bend.BendSize);
-        hash.Add(bend.InvertWeight);
-        hash.Add(bend.Sharp);
-        hash.Add(bend.Plane);
-        hash.Add(bend.ExtrudedPlane);
+        AddBendStateHash(ref hash);
     }
 
     public unsafe void RenderShadow(Shader shader, mat4 lightViewProj, mat4 model)
@@ -1947,13 +2251,8 @@ public class Mesh : IDisposable
         }
 
         bool useTexture = TextureId != 0 && TexCoords.Count == Vertices.Count;
-        bool useAlphaMask = AlphaMaskTextureId != 0 && AlphaMaskTextureId != TextureId &&
-                            TexCoords.Count == Vertices.Count;
-        SetUniformFloat(shader, "uAlpha", Alpha);
-        SetUniformBool(shader, "uAlphaClipEnabled", AlphaMode == MaterialAlphaMode.Clip);
-        SetUniformFloat(shader, "uAlphaClipThreshold", AlphaClipThreshold);
-        SetUniformBool(shader, "uUseTexture", useTexture);
-        SetUniformBool(shader, "uUseAlphaMask", useAlphaMask);
+        bool useAlphaMask = AlphaMaskTextureId != 0 && TexCoords.Count == Vertices.Count;
+        SetShadowMaterialUniforms(shader, useTexture, useAlphaMask);
         SetUniformVec2(shader, "uTexOffset", new vec2(0f, texOffsetV));
         SetUniformFloat(shader, "uTexScaleV", texScaleV);
         SetUniformVec2(shader, "uTexUvOffset", TextureOffset);
@@ -1990,6 +2289,12 @@ public class Mesh : IDisposable
             _gl.ActiveTexture(GLEnum.Texture0);
             _gl.BindTexture(GLEnum.Texture2D, 0);
         }
+        if (useAlphaMask)
+        {
+            _gl.ActiveTexture(GLEnum.Texture1);
+            _gl.BindTexture(GLEnum.Texture2D, 0);
+            _gl.ActiveTexture(GLEnum.Texture0);
+        }
 
         RestoreFaceCulling();
     }
@@ -2020,10 +2325,8 @@ public class Mesh : IDisposable
         }
 
         bool useTexture = TextureId != 0 && TexCoords.Count == Vertices.Count;
-        SetUniformFloat(shader, "uAlpha", Alpha);
-        SetUniformBool(shader, "uAlphaClipEnabled", AlphaMode == MaterialAlphaMode.Clip);
-        SetUniformFloat(shader, "uAlphaClipThreshold", AlphaClipThreshold);
-        SetUniformBool(shader, "uUseTexture", useTexture);
+        bool useAlphaMask = AlphaMaskTextureId != 0 && TexCoords.Count == Vertices.Count;
+        SetShadowMaterialUniforms(shader, useTexture, useAlphaMask);
         SetUniformVec2(shader, "uTexOffset", new vec2(0f, texOffsetV));
         SetUniformFloat(shader, "uTexScaleV", texScaleV);
         SetUniformVec2(shader, "uTexUvOffset", TextureOffset);
@@ -2035,6 +2338,13 @@ public class Mesh : IDisposable
             _gl.ActiveTexture(GLEnum.Texture0);
             _gl.BindTexture(GLEnum.Texture2D, TextureId);
             SetUniformInt(shader, "uTexture", 0);
+        }
+        if (useAlphaMask)
+        {
+            _gl.ActiveTexture(GLEnum.Texture1);
+            _gl.BindTexture(GLEnum.Texture2D, AlphaMaskTextureId);
+            SetUniformInt(shader, "uAlphaMask", 1);
+            _gl.ActiveTexture(GLEnum.Texture0);
         }
 
         ApplyFaceCulling();
@@ -2053,8 +2363,40 @@ public class Mesh : IDisposable
             _gl.ActiveTexture(GLEnum.Texture0);
             _gl.BindTexture(GLEnum.Texture2D, 0);
         }
+        if (useAlphaMask)
+        {
+            _gl.ActiveTexture(GLEnum.Texture1);
+            _gl.BindTexture(GLEnum.Texture2D, 0);
+            _gl.ActiveTexture(GLEnum.Texture0);
+        }
 
         RestoreFaceCulling();
+    }
+
+    private void SetShadowMaterialUniforms(Shader shader, bool useTexture, bool useAlphaMask)
+    {
+        SetUniformFloat(shader, "uAlpha", Alpha);
+        SetUniformBool(shader, "uAlphaClipEnabled", AlphaMode is MaterialAlphaMode.Clip or MaterialAlphaMode.Hashed);
+        SetUniformBool(shader, "uAlphaHashed", AlphaMode == MaterialAlphaMode.Hashed);
+        SetUniformFloat(shader, "uAlphaClipThreshold", AlphaClipThreshold);
+        SetUniformBool(shader, "uUseTexture", useTexture);
+        SetUniformBool(shader, "uUseAlphaMask", useAlphaMask);
+        SetUniformBool(shader, "uTransparentShadows", TransparentShadowsEnabled);
+        SetUniformInt(shader, "uShadowChannel", TransparentShadowChannel);
+        SetUniformFloat(shader, "uShadowNoiseSeed", GetHashCode() & 65535);
+        SetUniformVec3(shader, "uAlbedo", RenderAlbedo);
+        SetUniformVec4(shader, "uBlendColor", BlendColor);
+        SetUniformVec4(shader, "uMixColor", MixColor);
+        SetUniformBool(shader, "uPbrEnabled", PbrEnabled);
+        SetUniformFloat(shader, "uTransmission", Transmission);
+        SetUniformBool(shader, "uIsTextAlphaMask", IsTextAlphaMask);
+        SetUniformVec4(shader, "uTextOutlineColor", TextMaskOutlineColor);
+        var adjustments = ColorAdjustments;
+        SetUniformVec3(shader, "uMultiplyHsv", adjustments.MultiplyHsv);
+        SetUniformVec3(shader, "uAddRgb", adjustments.AddRgb);
+        SetUniformVec3(shader, "uAddHsv", adjustments.AddHsv);
+        SetUniformVec3(shader, "uSubtractRgb", adjustments.SubtractRgb);
+        SetUniformVec3(shader, "uSubtractHsv", adjustments.SubtractHsv);
     }
 
     // ── Uniform helpers (cached locations via Shader) ─────────────────────────
@@ -2062,15 +2404,38 @@ public class Mesh : IDisposable
     private static GL? _renderBatchGl;
     private static GL? _uniformCacheGl;
     private static long _uniformGeneration;
-    private static readonly Dictionary<uint, BatchUniformState> BatchUniforms = new();
-    private static BatchUniformState? _currentBatchUniforms;
+    private static readonly Dictionary<uint, BatchProgramState> BatchUniforms = new();
+    private static BatchProgramState? _currentBatchUniforms;
 
-    private sealed class BatchUniformState(uint program)
+    /// <summary>
+    /// Lets render batches skip GL state and material uniforms that the previous mesh already left in place.
+    /// Turn off to compare against sending everything for every mesh.
+    /// </summary>
+    public static bool BatchStateReuse = true;
+
+    // Render state that Mesh.Render owns inside a batch. Reset by BeginRenderBatch, so the first mesh of
+    // every batch re-establishes it, and by InvalidateBatchTextureCache for outside code that changes GL state.
+    private static uint _batchProgram;
+    private static uint _batchVao;
+    private static int _batchCull = -1; // -1 unknown, 0 double-sided, 1 cull front faces, 2 cull back faces
+    private static bool _batchSurfaceUnitClean;
+
+    private sealed class BatchProgramState(uint program)
     {
         internal readonly uint Program = program;
         internal vec4[] Vectors = [];
         internal int[] Integers = [];
         internal long[] Generations = [];
+
+        // Scene uniform buffer link, once per program and batch.
+        internal long SceneUboGeneration;
+        internal SceneUniformBuffer? SceneUbo;
+
+        // The mesh whose material uniforms this program currently holds, with the render-call inputs
+        // that are not part of the mesh's own state.
+        internal long MaterialGeneration;
+        internal Mesh? MaterialMesh;
+        internal bool MaterialLighting, MaterialIncludeFog, MaterialUnlit;
 
         internal void EnsureCapacity(int location)
         {
@@ -2098,8 +2463,51 @@ public class Mesh : IDisposable
         }
         _uniformGeneration++;
         _currentBatchUniforms = null;
+        _batchTexture0 = default;
+        ResetBatchRenderState();
         _renderBatchGl = gl;
         return new RenderBatchScope(_uniformGeneration);
+    }
+
+    private static void ResetBatchRenderState()
+    {
+        _batchProgram = 0;
+        _batchVao = 0;
+        _batchCull = -1;
+        _batchSurfaceUnitClean = false;
+        // Forces the scene buffer link and material uniforms to be re-sent by the next mesh.
+        foreach (var state in BatchUniforms.Values)
+        {
+            state.SceneUboGeneration = 0;
+            state.SceneUbo = null;
+            state.MaterialGeneration = 0;
+            state.MaterialMesh = null;
+        }
+    }
+
+    private static (uint, bool, bool) _batchTexture0;
+
+    /// <summary>Forgets cached texture bindings after code outside Mesh.Render rebinds texture units mid-batch.</summary>
+    public static void InvalidateBatchTextureCache()
+    {
+        _batchTexture0 = default;
+        if (_renderBatchGl != null) ResetBatchRenderState();
+    }
+
+    private static unsafe void UnbindBatchTextures(GL gl)
+    {
+        foreach (int unit in new[] { 0, 1, 10, 11, 14, 15 })
+        {
+            gl.ActiveTexture((GLEnum)((int)GLEnum.Texture0 + unit));
+            gl.BindTexture(GLEnum.Texture2D, 0);
+        }
+        for (int i = 0; i < PointShadowCubeTextures.Length; i++)
+        {
+            gl.ActiveTexture((GLEnum)((int)GLEnum.Texture0 + 2 + i));
+            gl.BindTexture(GLEnum.TextureCubeMap, 0);
+        }
+        gl.ActiveTexture(GLEnum.Texture0);
+        _batchTexture0 = default;
     }
 
     public readonly struct RenderBatchScope : IDisposable
@@ -2108,19 +2516,31 @@ public class Mesh : IDisposable
         internal RenderBatchScope(long generation) => _generation = generation;
         public void Dispose()
         {
-            if (_generation == _uniformGeneration) _renderBatchGl = null;
+            if (_generation != _uniformGeneration || _renderBatchGl == null) return;
+            var gl = _renderBatchGl;
+            _renderBatchGl = null;
+            UnbindBatchTextures(gl);
+            // Render skips these per-mesh resets inside a batch; do them once here.
+            gl.BindVertexArray(0);
+            gl.Enable(GLEnum.CullFace);
+            gl.CullFace(GLEnum.Back);
+            ResetBatchRenderState();
         }
     }
 
-    private static BatchUniformState GetBatchUniforms(uint program, int location)
+    private static BatchProgramState GetBatchProgramState(uint program)
     {
         var state = _currentBatchUniforms;
-        if (state == null || state.Program != program)
-        {
-            if (!BatchUniforms.TryGetValue(program, out state))
-                BatchUniforms[program] = state = new BatchUniformState(program);
-            _currentBatchUniforms = state;
-        }
+        if (state != null && state.Program == program) return state;
+        if (!BatchUniforms.TryGetValue(program, out state))
+            BatchUniforms[program] = state = new BatchProgramState(program);
+        _currentBatchUniforms = state;
+        return state;
+    }
+
+    private static BatchProgramState GetBatchUniforms(uint program, int location)
+    {
+        var state = GetBatchProgramState(program);
         state.EnsureCapacity(location);
         return state;
     }
@@ -2281,9 +2701,11 @@ public class Mesh : IDisposable
         float* energies = stackalloc float[count];
         float* indirectEnergies = stackalloc float[count];
         float* speculars = stackalloc float[count];
+        int* realisticFalloffs = stackalloc int[count];
         float* spotOuter = stackalloc float[count];
         float* spotInner = stackalloc float[count];
-        int* shadowIndices = stackalloc int[count];
+        int* shadowIndices = stackalloc int[maxLights];
+        new Span<int>(shadowIndices, maxLights).Fill(-1);
         for (int i = 0; i < count; i++)
         {
             var light = PointLights[i];
@@ -2300,6 +2722,7 @@ public class Mesh : IDisposable
             energies[i] = light.energy;
             indirectEnergies[i] = light.indirectEnergy;
             speculars[i] = Math.Clamp(light.specular, 0f, 1f);
+            realisticFalloffs[i] = light.realisticFalloff ? 1 : 0;
             spotOuter[i] = light.spotCosOuterAngle;
             spotInner[i] = light.spotCosInnerAngle;
             shadowIndices[i] = light.shadowIndex;
@@ -2319,12 +2742,14 @@ public class Mesh : IDisposable
         if (loc >= 0) _gl.Uniform1(loc, (uint)count, indirectEnergies);
         loc = _shader.GetUniformLocation("uPointLightSpecular[0]");
         if (loc >= 0) _gl.Uniform1(loc, (uint)count, speculars);
+        loc = _shader.GetUniformLocation("uPointLightRealisticFalloff[0]");
+        if (loc >= 0) _gl.Uniform1(loc, (uint)count, realisticFalloffs);
         loc = _shader.GetUniformLocation("uPointLightSpotCosOuter[0]");
         if (loc >= 0) _gl.Uniform1(loc, (uint)count, spotOuter);
         loc = _shader.GetUniformLocation("uPointLightSpotCosInner[0]");
         if (loc >= 0) _gl.Uniform1(loc, (uint)count, spotInner);
-        loc = _shader.GetUniformLocation("uPointLightShadowIndex[0]");
-        if (loc >= 0) _gl.Uniform1(loc, (uint)count, shadowIndices);
+        loc = _shader.GetUniformLocation("uPointLightShadowIndices[0]");
+        if (loc >= 0) _gl.Uniform4(loc, maxLights / 4, shadowIndices);
     }
 
     public void ApplyWindUniforms(Shader shader, mat4 model)
@@ -2412,7 +2837,8 @@ public class Mesh : IDisposable
         bool forceOpaque = PickOnly;
         SetUniformFloat(shader, "uAlpha", Alpha);
         SetUniformVec4(shader, "uBlendColor", BlendColor);
-        SetUniformBool(shader, "uAlphaClipEnabled", AlphaMode == MaterialAlphaMode.Clip);
+        SetUniformBool(shader, "uAlphaClipEnabled", AlphaMode is MaterialAlphaMode.Clip or MaterialAlphaMode.Hashed);
+        SetUniformBool(shader, "uAlphaHashed", AlphaMode == MaterialAlphaMode.Hashed);
         SetUniformFloat(shader, "uAlphaClipThreshold", AlphaClipThreshold);
         SetUniformBool(shader, "uUseTexture", useTexture);
         bool useAlphaMask = AlphaMaskTextureId != 0 && AlphaMaskTextureId != TextureId &&

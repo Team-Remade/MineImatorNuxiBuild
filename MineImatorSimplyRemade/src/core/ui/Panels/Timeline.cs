@@ -112,6 +112,7 @@ public partial class Timeline : UiPanel
     private float _hScrollOffset = 0f;
     private float _vScrollOffset = 0f;
     private float _trackViewportWidth = 0f;
+    private float _trackMaxScrollX = 0f;
     private float? _pendingHScrollOffset;
 
     // ── Keyframe data ─────────────────────────────────────────────────────────
@@ -161,6 +162,9 @@ public partial class Timeline : UiPanel
     {
         ("Text", "text.string"),
         ("Font", "text.font"),
+        ("3D (Extruded)", "text.extruded"),
+        ("Extrusion Depth", "text.extrusion_depth"),
+        ("Face Camera", "text.face_camera"),
         ("Horizontal Alignment", "text.horizontal_alignment"),
         ("Vertical Alignment", "text.vertical_alignment"),
         ("Antialiasing", "text.antialiasing"),
@@ -219,6 +223,8 @@ public partial class Timeline : UiPanel
     private bool  _isDraggingPlaybackRegion;
     private bool  _playbackRegionDragged;
     private int   _playbackRegionAnchorFrame;
+    private int   _draggedPlaybackRegionHandle = -1;
+    private float _playbackRegionHandleMouseOffset;
 
     // ── Drag-select ───────────────────────────────────────────────────────────
 
@@ -734,7 +740,7 @@ public partial class Timeline : UiPanel
     private bool IsTimelineZoomScroll()
     {
         var io = ImGui.GetIO();
-        return !RetimingBlocksInput && IsWindowHovered && (io.KeyCtrl || io.KeyShift) &&
+        return !RetimingBlocksInput && IsWindowHovered && io.KeyCtrl &&
             MathF.Abs(io.MouseWheel) >= float.Epsilon;
     }
 
@@ -747,7 +753,7 @@ public partial class Timeline : UiPanel
         float timelineLeft = WindowPos.X + LeftColumnWidth;
         float mouseViewportX = Math.Clamp(io.MousePos.X - timelineLeft, 0f, Math.Max(0f, _trackViewportWidth));
         float anchorFrame = (_hScrollOffset + mouseViewportX) / _pixelsPerFrame;
-        // Override ImGui's Shift+wheel panning, including when zoom is already at a limit.
+        // Keep Ctrl+wheel from changing the track scroll position, even at a zoom limit.
         _pendingHScrollOffset = _hScrollOffset;
         ZoomTimeline(MathF.Pow(ZoomStep, io.MouseWheel), (anchorFrame, mouseViewportX));
     }
@@ -919,7 +925,6 @@ public partial class Timeline : UiPanel
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.BeginChild("##audio_tracks", new Vector2(availW, tracksH), ImGuiChildFlags.None,
             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
-        ImGui.SetScrollX(_hScrollOffset);
         ImGui.PopStyleVar();
 
         if (!Services.AudioEngine.IsInitialized)
@@ -935,8 +940,8 @@ public partial class Timeline : UiPanel
 
         var   dl       = ImGui.GetWindowDrawList();
         var   wPos     = ImGui.GetWindowPos();
-        float scrollX  = ImGui.GetScrollX();
-        float contentW = _maxFrames * _pixelsPerFrame * 1.5f;
+        float scrollX  = _hScrollOffset;
+        float contentW = GetTimelineContentWidth(rightW);
 
         for (int i = 0; i < _audioTracks.Count; i++)
         {
@@ -1366,13 +1371,12 @@ public partial class Timeline : UiPanel
         ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, Vector2.Zero);
         ImGui.BeginChild("##ruler", rulerSize, ImGuiChildFlags.None,
             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
-        ImGui.SetScrollX(_hScrollOffset);
         ImGui.PopStyleVar();
 
         var   dl      = ImGui.GetWindowDrawList();
         var   wPos    = ImGui.GetWindowPos();
         var   wSize   = ImGui.GetWindowSize();
-        float scrollX = ImGui.GetScrollX();
+        float scrollX = _hScrollOffset;
         _timelineAreaTop = wPos.Y;
 
         dl.AddRectFilled(wPos, wPos + wSize,
@@ -1389,7 +1393,7 @@ public partial class Timeline : UiPanel
         }
 
         int startF = Math.Max(0, (int)(scrollX / _pixelsPerFrame) - 1);
-        int endF   = Math.Min((int)(_maxFrames * 1.5f), (int)((scrollX + wSize.X) / _pixelsPerFrame) + 2);
+        int endF   = (int)((scrollX + wSize.X) / _pixelsPerFrame) + 2;
 
         for (int f = startF; f <= endF; f++)
         {
@@ -1418,8 +1422,62 @@ public partial class Timeline : UiPanel
             wPos with { X = phX + 5f * UiTheme.Scale },
             new Vector2(phX, wPos.Y + 10f * UiTheme.Scale), 0xFF3377FF);
 
+        bool rulerHovered = ImGui.IsWindowHovered();
+        float mouseX = ImGui.GetMousePos().X;
+        int hoveredHandle = -1;
+        float handleDistance = float.PositiveInfinity;
+        float handleHitRadius = 7f * UiTheme.Scale;
+        if (_playbackRegionStart is int startFrame && _playbackRegionEnd is int endFrame && endFrame > startFrame)
+        {
+            float startDistance = MathF.Abs(mouseX - (wPos.X + startFrame * _pixelsPerFrame - scrollX));
+            float endDistance = MathF.Abs(mouseX - (wPos.X + endFrame * _pixelsPerFrame - scrollX));
+            if (startDistance <= handleHitRadius)
+            {
+                hoveredHandle = 0;
+                handleDistance = startDistance;
+            }
+            if (endDistance <= handleHitRadius && endDistance < handleDistance)
+                hoveredHandle = 1;
+        }
+
+        if (rulerHovered && hoveredHandle >= 0 && _draggedPlaybackRegionHandle < 0)
+        {
+            ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeEw);
+            if (!RetimingBlocksInput && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+            {
+                _draggedPlaybackRegionHandle = hoveredHandle;
+                float handleX = wPos.X + (hoveredHandle == 0 ? _playbackRegionStart!.Value : _playbackRegionEnd!.Value) *
+                    _pixelsPerFrame - scrollX;
+                _playbackRegionHandleMouseOffset = handleX - mouseX;
+                _rulerScreenLeftAtDrag = wPos.X;
+                _isDraggingPlayhead = false;
+            }
+        }
+
+        if (_draggedPlaybackRegionHandle >= 0)
+        {
+            if (ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                ImGui.SetMouseCursor(ImGuiMouseCursor.ResizeEw);
+                float dragX = ImGui.GetMousePos().X + _playbackRegionHandleMouseOffset;
+                float dragScrollX = ScrollPlaybackRegionAtRulerEdge(dragX, _rulerScreenLeftAtDrag);
+                dragX = Math.Clamp(dragX, _rulerScreenLeftAtDrag, _rulerScreenLeftAtDrag + wSize.X);
+                double framePosition = (dragX - _rulerScreenLeftAtDrag + dragScrollX) / _pixelsPerFrame;
+                int frame = (int)Math.Clamp(Math.Round(framePosition), 0, int.MaxValue);
+                if (_draggedPlaybackRegionHandle == 0 && _playbackRegionEnd is int end)
+                    _playbackRegionStart = Math.Min(frame, end - 1);
+                else if (_draggedPlaybackRegionHandle == 1 && _playbackRegionStart is int start)
+                    _playbackRegionEnd = Math.Max(frame, start + 1);
+            }
+            else
+            {
+                _draggedPlaybackRegionHandle = -1;
+            }
+        }
+
         // Start playhead drag on click (global drag handled in Render() outside this child)
-        if (!RetimingBlocksInput && ImGui.IsWindowHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
+        if (!RetimingBlocksInput && _draggedPlaybackRegionHandle < 0 && rulerHovered &&
+            ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
             _isDraggingPlayhead      = true;
             _rulerScreenLeftAtDrag   = wPos.X;
@@ -1441,7 +1499,10 @@ public partial class Timeline : UiPanel
 
         if (_isDraggingPlaybackRegion && ImGui.IsMouseDown(ImGuiMouseButton.Right))
         {
-            int frame = Math.Max(0, (int)MathF.Round((ImGui.GetMousePos().X - wPos.X + scrollX) / _pixelsPerFrame));
+            float regionDragX = ImGui.GetMousePos().X;
+            float dragScrollX = ScrollPlaybackRegionAtRulerEdge(regionDragX, wPos.X);
+            regionDragX = Math.Clamp(regionDragX, wPos.X, wPos.X + wSize.X);
+            int frame = Math.Max(0, (int)MathF.Round((regionDragX - wPos.X + dragScrollX) / _pixelsPerFrame));
             _playbackRegionStart = Math.Min(_playbackRegionAnchorFrame, frame);
             _playbackRegionEnd = Math.Max(_playbackRegionAnchorFrame, frame);
             _playbackRegionDragged |= Math.Abs(frame - _playbackRegionAnchorFrame) > 0;
@@ -1605,9 +1666,24 @@ public partial class Timeline : UiPanel
         _vScrollOffset = ImGui.GetScrollY();
 
         RenderKeyframeTracks();
+        _trackMaxScrollX = ImGui.GetScrollMaxX();
 
         ImGui.EndChild();
         ImGui.PopStyleVar();
+    }
+
+    private float ScrollPlaybackRegionAtRulerEdge(float dragX, float rulerLeft)
+    {
+        float currentScroll = _pendingHScrollOffset ?? _hScrollOffset;
+        float rulerRight = rulerLeft + _trackViewportWidth;
+        float distance = dragX < rulerLeft ? rulerLeft - dragX : dragX > rulerRight ? dragX - rulerRight : 0f;
+        if (distance <= 0f || _trackMaxScrollX <= 0f) return currentScroll;
+
+        float direction = dragX < rulerLeft ? -1f : 1f;
+        float speed = Math.Clamp(250f + distance * 20f, 250f, 1600f);
+        float nextScroll = Math.Clamp(currentScroll + direction * speed * ImGui.GetIO().DeltaTime, 0f, _trackMaxScrollX);
+        _pendingHScrollOffset = nextScroll;
+        return nextScroll;
     }
 
     // ── Left labels ───────────────────────────────────────────────────────────
@@ -1635,6 +1711,7 @@ public partial class Timeline : UiPanel
             return camera.Effects[index].Type switch
             {
                 CameraEffectType.DepthOfField => Localization.Format("text.panel.timeline.effect_depth_of_field", index + 1),
+                CameraEffectType.MotionBlur => Localization.Format("text.panel.timeline.effect_motion_blur", index + 1),
                 CameraEffectType.Bloom => Localization.Format("text.panel.timeline.effect_bloom", index + 1),
                 CameraEffectType.LensDirt => Localization.Format("text.panel.timeline.effect_lens_dirt", index + 1),
                 CameraEffectType.Vignette => Localization.Format("text.panel.timeline.effect_vignette", index + 1),
@@ -1642,6 +1719,7 @@ public partial class Timeline : UiPanel
                 CameraEffectType.Distort => Localization.Format("text.panel.timeline.effect_distort", index + 1),
                 CameraEffectType.Pixelate => Localization.Format("text.panel.timeline.effect_pixelate", index + 1),
                 CameraEffectType.HeatDistort => Localization.Format("text.panel.timeline.effect_heat_distort", index + 1),
+                CameraEffectType.Vhs => Localization.Format("text.panel.timeline.effect_vhs", index + 1),
                 CameraEffectType.CinematicBars => Localization.Format("text.panel.timeline.effect_cinematic_bars", index + 1),
                 CameraEffectType.Outline => Localization.Format("text.panel.timeline.effect_outline", index + 1),
                 CameraEffectType.ColorCorrection => Localization.Format("text.panel.timeline.effect_color_correction", index + 1),
@@ -1753,9 +1831,13 @@ public partial class Timeline : UiPanel
 
     // ── Keyframe tracks ───────────────────────────────────────────────────────
 
+    private float GetTimelineContentWidth(float viewportWidth) =>
+        Math.Max(_maxFrames * _pixelsPerFrame * 1.5f,
+            Math.Max(_maxFrames, _currentFrame) * _pixelsPerFrame + viewportWidth);
+
     private void RenderKeyframeTracks()
     {
-        float contentW = _maxFrames * _pixelsPerFrame * 1.5f;
+        float contentW = GetTimelineContentWidth(_trackViewportWidth);
 
         if (_displayRows.Count == 0)
         {
@@ -1768,10 +1850,14 @@ public partial class Timeline : UiPanel
         var   wSize   = ImGui.GetWindowSize();
         float scrollX = ImGui.GetScrollX();
 
-        var rows = _displayRows.ToArray();
-        foreach (var row in rows)
+        foreach (var row in _displayRows.ToArray())
         {
             if (!IsTrackRowVisible(row)) continue;
+            if (!ImGui.IsRectVisible(new Vector2(contentW, RowHeight)))
+            {
+                ImGui.Dummy(new Vector2(contentW, RowHeight));
+                continue;
+            }
             if (row.PropertyPath == "__header__")
             {
                 // Object header — draw a separator-like bar
@@ -1781,11 +1867,11 @@ public partial class Timeline : UiPanel
                 ImGui.Dummy(new Vector2(contentW, RowHeight));
                 
                 // Handle mouse interactions on header row
-                HandleTrackMouse(row, hPos, contentW, scrollX, wPos, wSize);
+                HandleTrackMouse(row, hPos with { X = wPos.X }, contentW, scrollX, wPos, wSize);
                 continue;
             }
 
-            var  trackPos = ImGui.GetCursorScreenPos();
+            var  trackPos = ImGui.GetCursorScreenPos() with { X = wPos.X };
             bool showGhostIndicator = ShouldShowGhostIndicator(row);
 
             // Track background + grid
@@ -1839,7 +1925,7 @@ public partial class Timeline : UiPanel
             ImGui.ColorConvertFloat4ToU32(bgColor));
 
         int startF = Math.Max(0, (int)(scrollX / _pixelsPerFrame) - 1);
-        int endF   = Math.Min((int)(_maxFrames * 1.5f), (int)((scrollX + wSize.X) / _pixelsPerFrame) + 1);
+        int endF   = (int)((scrollX + wSize.X) / _pixelsPerFrame) + 1;
         for (int f = startF; f <= endF; f++)
         {
             if (f % 10 != 0) continue;
@@ -2513,7 +2599,7 @@ public partial class Timeline : UiPanel
             UiText.Tooltip(Localization.T("text.panel.timeline.key_changed_properties_hint"));
         ImGui.Separator();
 
-        bool canRotate = !(_ctxAddKeyframeObj is LightSceneObject);
+        bool canRotate = _ctxAddKeyframeObj is not LightSceneObject { Type: not LightType.Fill };
         bool canScale = !(_ctxAddKeyframeObj is CameraSceneObject) && !(_ctxAddKeyframeObj is LightSceneObject);
 
         if (ImGui.MenuItem(Localization.Label("text.panel.timeline.all_transforms", "All Transforms")))
@@ -2746,6 +2832,13 @@ public partial class Timeline : UiPanel
                     SourceRotationAxisZ = 2,
                     RotationMultiplier = 1f
                 };
+                if (constraint.Type == CopyConstraintType.BendIk && obj is MiBoneSceneObject { BendParameters: { } ikBend })
+                {
+                    defaultConstraint.UseBendAxisMask = true;
+                    defaultConstraint.AxisX = ikBend.AxisX;
+                    defaultConstraint.AxisY = ikBend.AxisY;
+                    defaultConstraint.AxisZ = ikBend.AxisZ;
+                }
                 if (constraint.Type == CopyConstraintType.RotationToBend && constraint.UseBendAxisMask)
                 {
                     int defaultBendAxis = obj is MiBoneSceneObject { BendParameters: { } bend }
@@ -2855,6 +2948,12 @@ public partial class Timeline : UiPanel
     {
         foreach (var obj in objects)
         {
+            if (obj is { ImportedGhost: true })
+            {
+                obj.ImportedGhost = false;
+                foreach (var path in GetKeyframePropertyPaths(obj))
+                    SetTrackGhostState(obj, path, true);
+            }
             if (obj == null || obj.Keyframes.Count == 0) continue;
             foreach (var path in GetKeyframePropertyPaths(obj))
                 if (obj.Keyframes.TryGetValue(path, out var track) && track.Count > 0)
@@ -2884,7 +2983,7 @@ public partial class Timeline : UiPanel
         };
         string[] lightPaths =
         {
-            "light.energy", "light.range", "light.indirect_energy", "light.specular",
+            "light.energy", "light.range", "light.indirect_energy", "light.specular", "light.size", "light.fade_size",
             "light.color.r", "light.color.g", "light.color.b",
             "light.spot_angle", "light.spot_blend",
         };
@@ -2923,6 +3022,9 @@ public partial class Timeline : UiPanel
                                   : obj is CameraSceneObject  ? standardPaths.Concat(cameraPaths)
                                       .Concat(CameraColorAdjustmentChannels.Select(channel => channel.Path))
                                   : standardPaths;
+        if (obj is LightSceneObject { Type: LightType.Fill })
+            paths = paths.Where(path => !path.StartsWith("light.", StringComparison.Ordinal) ||
+                path == "light.energy" || path.StartsWith("light.color.", StringComparison.Ordinal));
         paths = paths.Concat(MaterialPropertyPaths);
         paths = paths.Concat(GetModifierChannels(obj).Select(channel => channel.Path));
         if (obj is PathPointSceneObject)
@@ -3018,6 +3120,12 @@ public partial class Timeline : UiPanel
                     yield return $"camera.effect.{i}.heat_distort.{control.Key}";
                 continue;
             }
+            if (cam.Effects[i].Type == CameraEffectType.Vhs)
+            {
+                foreach (var control in VhsSettings.Controls)
+                    yield return $"camera.effect.{i}.vhs.{control.Key}";
+                continue;
+            }
             if (cam.Effects[i].Type == CameraEffectType.CinematicBars)
             {
                 foreach (var control in CinematicBarsSettings.Controls)
@@ -3042,6 +3150,12 @@ public partial class Timeline : UiPanel
                 yield return $"{grainPath}.strength";
                 yield return $"{grainPath}.saturation";
                 yield return $"{grainPath}.size";
+                continue;
+            }
+            if (cam.Effects[i].Type == CameraEffectType.MotionBlur)
+            {
+                foreach (var control in MotionBlurSettings.Controls)
+                    yield return $"camera.effect.{i}.motion_blur.{control.Key}";
                 continue;
             }
             string basePath = $"camera.effect.{i}.shake";
@@ -3076,12 +3190,45 @@ public partial class Timeline : UiPanel
     internal void ApplyKeyframesAtCurrentFrame() =>
         ApplyKeyframeChannels(null);
 
+    internal Camera? SampleMotionBlurCamera(CameraSceneObject expectedCamera, IReadOnlyList<SceneObject> sceneObjects,
+        Func<CameraSceneObject?> resolveActiveCamera, Func<CameraSceneObject, Camera> prepareCamera)
+    {
+        int currentFrame = _currentFrame;
+        int sampleFrame = currentFrame == 0 ? Math.Min(_maxFrames, 1) : currentFrame - 1;
+        if (sampleFrame == currentFrame || !ReferenceEquals(resolveActiveCamera(), expectedCamera))
+            return null;
+
+        try
+        {
+            _currentFrame = sampleFrame;
+            ApplyKeyframesAtCurrentFrame();
+            InverseKinematicsSolver.Evaluate(sceneObjects, sampleFrame, _frameRate);
+            var sampledCamera = resolveActiveCamera();
+            if (sampledCamera == null || !ReferenceEquals(sampledCamera, expectedCamera))
+                return null;
+            sampledCamera.SyncCameraToTransform();
+            return prepareCamera(sampledCamera);
+        }
+        finally
+        {
+            _currentFrame = currentFrame;
+            ApplyKeyframesAtCurrentFrame();
+            InverseKinematicsSolver.Evaluate(sceneObjects, currentFrame, _frameRate);
+            expectedCamera.SyncCameraToTransform();
+        }
+    }
+
     private void ApplyKeyframeChannels(Func<string, bool>? filter,
         IReadOnlyDictionary<string, SceneObject>? objectLookup = null)
     {
         var rotatedObjects = new HashSet<string>();
         var animatedModifiers = new Dictionary<(SceneObject Owner, string Id), SceneModifier>();
         var sampleFrames = new Dictionary<SceneObject, int>();
+        var textMeshesToRebuild = new HashSet<SceneObject>();
+        // Each bend axis is its own channel; refresh a bone's bend visuals once, after all of them are applied.
+        using var bendRefresh = MiBoneSceneObject.BeginBendRefreshBatch();
+        // Resolving each track's owner by searching the scene made every playback frame cost tracks x objects.
+        objectLookup ??= BuildObjectLookup();
         // Enable the optional endpoint before applying its animated components.
         foreach (var kvp in _propertyKeyframes.OrderBy(pair => pair.Key.EndsWith(".bone.end_enabled", StringComparison.Ordinal) ? 0 : 1))
         {
@@ -3094,7 +3241,7 @@ public partial class Timeline : UiPanel
             string propertyPath = kvp.Key[(dotIdx + 1)..];
             if (filter != null && !filter(propertyPath)) continue;
 
-            var target = objectLookup == null ? FindObjectById(objectId) : objectLookup.GetValueOrDefault(objectId);
+            var target = objectLookup.GetValueOrDefault(objectId);
             if (target == null) continue;
             if (!sampleFrames.TryGetValue(target, out int sampleFrame))
                 sampleFrames[target] = sampleFrame = GetFrameSkipSampleFrame(target);
@@ -3133,13 +3280,15 @@ public partial class Timeline : UiPanel
 
             object? value = InterpolateKeyframes(keyframes, propertyPath, sampleFrame);
             if (value != null)
-                SetPropertyValue(target, propertyPath, value);
+                SetPropertyValue(target, propertyPath, value, textMeshesToRebuild);
         }
         foreach (var (key, modifier) in animatedModifiers)
         {
             key.Owner.Modifiers[key.Owner.Modifiers.FindIndex(entry => entry.Id == key.Id)] = modifier.Validated();
             if (modifier.Type == SceneModifierType.FollowPath) key.Owner.SetEvaluatedPathFrame(null);
         }
+        foreach (var obj in textMeshesToRebuild)
+            TextMeshFactory.Rebuild(obj);
     }
 
     /// <summary>
@@ -3173,6 +3322,7 @@ public partial class Timeline : UiPanel
         // previous keyframe's value with no blending.
         if (path == "visible" || path == "camera.active" || path == "camera.orbit_enabled" || path == "camera.orbit_look_at" ||
             path == "material.pbr_enabled" || path == "item.slot" || path == "item.custom_slot" ||
+            path == "text.extruded" || path == "text.face_camera" ||
             path == "text.horizontal_alignment" || path == "text.vertical_alignment" ||
             path == "text.antialiasing" || path == "text.outline_enabled" ||
             path == "particle.emitting" || path == "particle.freeze" || path == "particle.one_shot" || path == "particle.amount" ||
@@ -3208,7 +3358,7 @@ public partial class Timeline : UiPanel
         return pv + (nv - pv) * progress;
     }
 
-    private static bool TryConvertKeyframeValue(object? rawValue, out float value)
+    internal static bool TryConvertKeyframeValue(object? rawValue, out float value)
     {
         switch (rawValue)
         {
@@ -3374,12 +3524,15 @@ public partial class Timeline : UiPanel
         CopyConstraintType.Rotation => "Copy Rotation",
         CopyConstraintType.RotationToBend => "Rotation to Bend",
         CopyConstraintType.Bend => "Copy Bend",
+        CopyConstraintType.BendIk => "Bend IK",
         CopyConstraintType.LookAt => "Look At",
         _ => "Copy Scale"
     };
 
     private static IEnumerable<(string Channel, string Label)> GetCopyConstraintChannels(CopyConstraintType type) =>
-        CopyConstraintChannels.Where(channel => type == CopyConstraintType.LookAt
+        CopyConstraintChannels.Where(channel => type == CopyConstraintType.BendIk
+            ? channel.Channel is "enabled" or "target" or "axis.x" or "axis.y" or "axis.z" or "blend"
+            : type == CopyConstraintType.LookAt
             ? channel.Channel is "enabled" or "target" or "offset.x" or "offset.y" or "offset.z" or "blend"
             : type == CopyConstraintType.RotationToBend
             ? channel.Channel is not ("rotate" or "source_axis.x" or "source_axis.y" or "source_axis.z")
@@ -3466,7 +3619,7 @@ public partial class Timeline : UiPanel
 
     internal object GetPropertyValue(SceneObject obj, string path)
     {
-        if (path == "text.string") return obj.GetEffectiveTextMeshString();
+        if (path == "text.string") return obj.TextMeshStringOverride;
         if (path == "material.normal_texture") return obj.NormalTexturePath;
         if (TryGetCameraEffectChannel(obj, path, "enabled", out var toggleEffect)) return toggleEffect.Enabled ? 1f : 0f;
         if (TryGetCameraEffectChannel(obj, path, "lens_dirt.texture", out var textureEffect)) return textureEffect.LensDirt.TexturePath;
@@ -3500,9 +3653,12 @@ public partial class Timeline : UiPanel
                 "enabled" => copy.Enabled ? 1f : 0f,
                 "target" => copy.TargetObjectId,
                 "offset.x" => copy.Offset.x, "offset.y" => copy.Offset.y, "offset.z" => copy.Offset.z,
-                "axis.x" => (copy.Type == CopyConstraintType.RotationToBend ? copy.IsBendAxisEnabled(0) : copy.AxisX) ? 1f : 0f,
-                "axis.y" => (copy.Type == CopyConstraintType.RotationToBend ? copy.IsBendAxisEnabled(1) : copy.AxisY) ? 1f : 0f,
-                "axis.z" => (copy.Type == CopyConstraintType.RotationToBend ? copy.IsBendAxisEnabled(2) : copy.AxisZ) ? 1f : 0f,
+                "axis.x" => (copy.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk
+                    ? copy.IsBendAxisEnabled(0) : copy.AxisX) ? 1f : 0f,
+                "axis.y" => (copy.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk
+                    ? copy.IsBendAxisEnabled(1) : copy.AxisY) ? 1f : 0f,
+                "axis.z" => (copy.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk
+                    ? copy.IsBendAxisEnabled(2) : copy.AxisZ) ? 1f : 0f,
                 "blend" => copy.Blend, "bent_half" => copy.BentHalf ? 1f : 0f, "rotate" => copy.Rotate ? 1f : 0f,
                 "source_rotation_axis" => Math.Clamp(copy.SourceRotationAxis, 0, 2),
                 "source_axis.x" => copy.SourceAxisX,
@@ -3579,9 +3735,7 @@ public partial class Timeline : UiPanel
                 case "rotation":
                 {
                     // Internal: radians → store as degrees
-                    vec3 r = obj is MiBoneSceneObject mb ? mb.OffsetRotation
-                           : obj is BoneSceneObject   bo ? bo.TargetRotation
-                           : obj.LocalRotation;
+                    vec3 r = obj is MiBoneSceneObject mb ? mb.OffsetRotation : obj.LocalRotation;
                     float rad = comp switch { "x" => r.x, "y" => r.y, "z" => r.z, _ => 0f };
                     return rad * (180f / MathF.PI);
                 }
@@ -3617,6 +3771,9 @@ public partial class Timeline : UiPanel
                 case "text":
                     return comp switch
                     {
+                        "extruded" => obj.TextMeshExtruded ? 1f : 0f,
+                        "extrusion_depth" => obj.TextMeshExtrusionDepth,
+                        "face_camera" => obj.TextMeshFaceCamera ? 1f : 0f,
                         "horizontal_alignment" => obj.TextMeshHorizontalAlignment,
                         "vertical_alignment" => obj.TextMeshVerticalAlignment,
                         "antialiasing" => obj.TextMeshAntialiasing ? 1f : 0f,
@@ -3640,6 +3797,8 @@ public partial class Timeline : UiPanel
                             "range"           => lo.LightRange,
                             "indirect_energy" => lo.LightIndirectEnergy,
                             "specular"        => lo.LightSpecular,
+                            "size"            => lo.LightSize,
+                            "fade_size"       => lo.LightFadeSize,
                             "spot_angle"      => lo.LightSpotAngle,
                             "spot_blend"      => lo.LightSpotBlend,
                             _                 => 0f,
@@ -3774,6 +3933,8 @@ public partial class Timeline : UiPanel
                 return effect.Pixelate.GetValue(parts[4]);
             if (effect.Type == CameraEffectType.HeatDistort && parts.Length == 5 && parts[3] == "heat_distort")
                 return effect.HeatDistort.GetValue(parts[4]);
+            if (effect.Type == CameraEffectType.Vhs && parts.Length == 5 && parts[3] == "vhs")
+                return effect.Vhs.GetValue(parts[4]);
             if (effect.Type == CameraEffectType.CinematicBars && parts[3] == "cinematic_bars")
                 return effect.CinematicBars.GetValue(string.Join('.', parts.Skip(4)));
             if (effect.Type == CameraEffectType.Outline && parts[3] == "outline")
@@ -3818,6 +3979,10 @@ public partial class Timeline : UiPanel
                     "size" => effect.FilmGrain.Size,
                     _ => 0f
                 };
+            }
+            else if (effect.Type == CameraEffectType.MotionBlur && parts.Length == 5 && parts[3] == "motion_blur")
+            {
+                return effect.MotionBlur.GetValue(parts[4]);
             }
         }
 
@@ -3869,7 +4034,16 @@ public partial class Timeline : UiPanel
         return (angles - previous).LengthSqr <= (alternative - previous).LengthSqr ? angles : alternative;
     }
 
-    internal void SetPropertyValue(SceneObject obj, string path, object rawValue)
+    private static void RequestTextMeshRebuild(SceneObject obj, HashSet<SceneObject>? textMeshesToRebuild)
+    {
+        if (textMeshesToRebuild != null)
+            textMeshesToRebuild.Add(obj);
+        else
+            TextMeshFactory.Rebuild(obj);
+    }
+
+    internal void SetPropertyValue(SceneObject obj, string path, object rawValue,
+        HashSet<SceneObject>? textMeshesToRebuild = null)
     {
         if (TryGetCameraEffectChannel(obj, path, "lens_dirt.texture", out var textureEffect))
         {
@@ -3887,7 +4061,7 @@ public partial class Timeline : UiPanel
                 if (obj.TextMeshStringOverride != text)
                 {
                     obj.TextMeshStringOverride = text;
-                    TextMeshFactory.Rebuild(obj);
+                    RequestTextMeshRebuild(obj, textMeshesToRebuild);
                 }
             }
             else
@@ -3975,15 +4149,15 @@ public partial class Timeline : UiPanel
                 {
                     case "enabled": copy.Enabled = copyValue >= 0.5f; break;
                     case "axis.x":
-                        if (copy.Type == CopyConstraintType.RotationToBend) copy.SetBendAxisEnabled(0, copyValue >= 0.5f);
+                        if (copy.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk) copy.SetBendAxisEnabled(0, copyValue >= 0.5f);
                         else copy.AxisX = copyValue >= 0.5f;
                         break;
                     case "axis.y":
-                        if (copy.Type == CopyConstraintType.RotationToBend) copy.SetBendAxisEnabled(1, copyValue >= 0.5f);
+                        if (copy.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk) copy.SetBendAxisEnabled(1, copyValue >= 0.5f);
                         else copy.AxisY = copyValue >= 0.5f;
                         break;
                     case "axis.z":
-                        if (copy.Type == CopyConstraintType.RotationToBend) copy.SetBendAxisEnabled(2, copyValue >= 0.5f);
+                        if (copy.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk) copy.SetBendAxisEnabled(2, copyValue >= 0.5f);
                         else copy.AxisZ = copyValue >= 0.5f;
                         break;
                     case "blend": copy.Blend = Math.Clamp(copyValue, 0f, 1f); break;
@@ -4055,7 +4229,11 @@ public partial class Timeline : UiPanel
         {
             string font = rawValue is JsonElement json && json.ValueKind == JsonValueKind.String
                 ? json.GetString() ?? "" : Convert.ToString(rawValue, CultureInfo.InvariantCulture) ?? "";
-            if (obj.TextMeshFontPath != font) { obj.TextMeshFontPath = font; TextMeshFactory.Rebuild(obj); }
+            if (obj.TextMeshFontPath != font)
+            {
+                obj.TextMeshFontPath = font;
+                RequestTextMeshRebuild(obj, textMeshesToRebuild);
+            }
             return;
         }
         if (!TryConvertKeyframeValue(rawValue, out float value) || !float.IsFinite(value)) return;
@@ -4171,6 +4349,9 @@ public partial class Timeline : UiPanel
                         bool changed = false;
                         switch (comp)
                         {
+                            case "extruded": changed = obj.TextMeshExtruded != (value >= .5f); obj.TextMeshExtruded = value >= .5f; break;
+                            case "extrusion_depth": changed = MathF.Abs(obj.TextMeshExtrusionDepth - value) > .001f; obj.TextMeshExtrusionDepth = Math.Clamp(value, 0.001f, 10f); break;
+                            case "face_camera": obj.TextMeshFaceCamera = value >= .5f; break;
                             case "horizontal_alignment": changed = obj.TextMeshHorizontalAlignment != (int)value; obj.TextMeshHorizontalAlignment = Math.Clamp((int)value, 0, 2); break;
                             case "vertical_alignment": changed = obj.TextMeshVerticalAlignment != (int)value; obj.TextMeshVerticalAlignment = Math.Clamp((int)value, 0, 2); break;
                             case "antialiasing": changed = obj.TextMeshAntialiasing != (value >= .5f); obj.TextMeshAntialiasing = value >= .5f; break;
@@ -4178,7 +4359,7 @@ public partial class Timeline : UiPanel
                             case "outline_enabled": changed = obj.TextMeshOutlineEnabled != (value >= .5f); obj.TextMeshOutlineEnabled = value >= .5f; break;
                             case "outline_thickness": changed = MathF.Abs(obj.TextMeshOutlineThickness - value) > .001f; obj.TextMeshOutlineThickness = Math.Clamp(value, 0f, 64f); break;
                         }
-                        if (changed) TextMeshFactory.Rebuild(obj);
+                        if (changed) RequestTextMeshRebuild(obj, textMeshesToRebuild);
                         break;
                     }
                     case "position":
@@ -4211,12 +4392,6 @@ public partial class Timeline : UiPanel
                             var r = mbR.OffsetRotation;
                             if (comp == "x") r.x = rad; else if (comp == "y") r.y = rad; else if (comp == "z") r.z = rad;
                             mbR.OffsetRotation = r;
-                        }
-                        else if (obj is BoneSceneObject boR)
-                        {
-                            var r = boR.TargetRotation;
-                            if (comp == "x") r.x = rad; else if (comp == "y") r.y = rad; else if (comp == "z") r.z = rad;
-                            boR.TargetRotation = r;
                         }
                         else
                         {
@@ -4276,6 +4451,8 @@ public partial class Timeline : UiPanel
                                 case "range":           lo.LightRange          = value; break;
                                 case "indirect_energy": lo.LightIndirectEnergy = value; break;
                                 case "specular":        lo.LightSpecular       = value; break;
+                                case "size":            lo.LightSize           = value; break;
+                                case "fade_size":       lo.LightFadeSize       = value; break;
                                 case "spot_angle":      lo.LightSpotAngle      = value; break;
                                 case "spot_blend":      lo.LightSpotBlend      = value; break;
                             }
@@ -4482,7 +4659,11 @@ public partial class Timeline : UiPanel
                 vec4 c = obj.TextMeshOutlineColor;
                 switch (parts[2]) { case "r": c.x = value; break; case "g": c.y = value; break;
                     case "b": c.z = value; break; case "a": c.w = value; break; }
-                if (c != obj.TextMeshOutlineColor) { obj.TextMeshOutlineColor = c; TextMeshFactory.Rebuild(obj); }
+                if (c != obj.TextMeshOutlineColor)
+                {
+                    obj.TextMeshOutlineColor = c;
+                    RequestTextMeshRebuild(obj, textMeshesToRebuild);
+                }
                 break;
             }
             case 5 when parts[0] == "camera" && parts[1] == "effect" && parts[3] == "depth_of_field" && obj is CameraSceneObject camDof:
@@ -4548,6 +4729,15 @@ public partial class Timeline : UiPanel
                     effect.HeatDistort.SetValue(parts[4], value);
                 break;
             }
+            case 5 when parts[0] == "camera" && parts[1] == "effect" && parts[3] == "vhs" && obj is CameraSceneObject camVhs:
+            {
+                if (!int.TryParse(parts[2], out int effectIndex) || effectIndex < 0 || effectIndex >= camVhs.Effects.Count)
+                    break;
+                var effect = camVhs.Effects[effectIndex];
+                if (effect.Type == CameraEffectType.Vhs)
+                    effect.Vhs.SetValue(parts[4], value);
+                break;
+            }
             case 5 when parts[0] == "camera" && parts[1] == "effect" && parts[3] == "pixelate" && obj is CameraSceneObject camPixelate:
             {
                 if (!int.TryParse(parts[2], out int effectIndex) || effectIndex < 0 || effectIndex >= camPixelate.Effects.Count)
@@ -4591,6 +4781,15 @@ public partial class Timeline : UiPanel
                 var effect = camGrain.Effects[effectIndex];
                 if (effect.Type != CameraEffectType.FilmGrain) break;
                 effect.FilmGrain.SetValue(parts[4], value);
+                break;
+            }
+            case 5 when parts[0] == "camera" && parts[1] == "effect" && parts[3] == "motion_blur" && obj is CameraSceneObject camMotionBlur:
+            {
+                if (!int.TryParse(parts[2], out int effectIndex) || effectIndex < 0 || effectIndex >= camMotionBlur.Effects.Count)
+                    break;
+                var effect = camMotionBlur.Effects[effectIndex];
+                if (effect.Type == CameraEffectType.MotionBlur)
+                    effect.MotionBlur.SetValue(parts[4], value);
                 break;
             }
         }
@@ -4864,6 +5063,8 @@ public partial class Timeline : UiPanel
                     (label: "Light Range",     path: "light.range", parent: "", indent: 0),
                     (label: "Indirect Energy", path: "light.indirect_energy", parent: "", indent: 0),
                     (label: "Specular",        path: "light.specular", parent: "", indent: 0),
+                    (label: "Light Size",      path: "light.size", parent: "", indent: 0),
+                    (label: "Fade Size",       path: "light.fade_size", parent: "", indent: 0),
                     (label: "Spot Angle",      path: "light.spot_angle", parent: "", indent: 0),
                     (label: "Spot Blend",      path: "light.spot_blend", parent: "", indent: 0),
                     (label: "Light Color",     path: "light.color", parent: "", indent: 0),
@@ -4983,6 +5184,17 @@ public partial class Timeline : UiPanel
                                     newRows.Add(MakeSingle(obj, control.Label, $"{heatPath}.{control.Key}", 1));
                             continue;
                         }
+                        if (effect.Type == CameraEffectType.Vhs)
+                        {
+                            string vhsPath = $"camera.effect.{i}.vhs";
+                            string[] paths = VhsSettings.Controls.Select(c => $"{vhsPath}.{c.Key}").ToArray();
+                            if (!paths.Any(propsWithKeyframes.Contains)) continue;
+                            newRows.Add(MakeGroup(obj, Localization.Format("text.panel.timeline.effect_vhs", i + 1), paths, $"camera.effect.{i}"));
+                            foreach (var control in VhsSettings.Controls)
+                                if (propsWithKeyframes.Contains($"{vhsPath}.{control.Key}"))
+                                    newRows.Add(MakeSingle(obj, Localization.T($"text.panel.properties.vhs_{control.Key}"), $"{vhsPath}.{control.Key}", 1));
+                            continue;
+                        }
                         if (effect.Type == CameraEffectType.CinematicBars)
                         {
                             string barsPath = $"camera.effect.{i}.cinematic_bars";
@@ -5087,6 +5299,17 @@ public partial class Timeline : UiPanel
                             if (propsWithKeyframes.Contains(paths[0])) newRows.Add(MakeSingle(obj, "Strength", paths[0], 1));
                             if (propsWithKeyframes.Contains(paths[1])) newRows.Add(MakeSingle(obj, "Saturation", paths[1], 1));
                             if (propsWithKeyframes.Contains(paths[2])) newRows.Add(MakeSingle(obj, "Size", paths[2], 1));
+                            continue;
+                        }
+                        if (effect.Type == CameraEffectType.MotionBlur)
+                        {
+                            string motionBlurPath = $"camera.effect.{i}.motion_blur";
+                            string[] paths = MotionBlurSettings.Controls.Select(control => $"{motionBlurPath}.{control.Key}").ToArray();
+                            if (!paths.Any(propsWithKeyframes.Contains)) continue;
+                            newRows.Add(MakeGroup(obj, Localization.Format("text.panel.timeline.effect_motion_blur", i + 1), paths, $"camera.effect.{i}"));
+                            foreach (var control in MotionBlurSettings.Controls)
+                                if (propsWithKeyframes.Contains($"{motionBlurPath}.{control.Key}"))
+                                    newRows.Add(MakeSingle(obj, Localization.T("text.panel.properties.motion_blur_shutter_angle"), $"{motionBlurPath}.{control.Key}", 1));
                             continue;
                         }
                         if (effect.Type != CameraEffectType.CameraShake)
@@ -5267,6 +5490,8 @@ public partial class Timeline : UiPanel
             _displayRows.Add(MakeSingle(obj, "Light Range",     "light.range"));
             _displayRows.Add(MakeSingle(obj, "Indirect Energy", "light.indirect_energy"));
             _displayRows.Add(MakeSingle(obj, "Specular",        "light.specular"));
+            _displayRows.Add(MakeSingle(obj, "Light Size",      "light.size"));
+            _displayRows.Add(MakeSingle(obj, "Fade Size",       "light.fade_size"));
             _displayRows.Add(MakeSingle(obj, "Spot Angle",      "light.spot_angle"));
             _displayRows.Add(MakeSingle(obj, "Spot Blend",      "light.spot_blend"));
             _displayRows.Add(MakeGroup(obj,  "Light Color",     new[] { "light.color.r", "light.color.g", "light.color.b" }));
@@ -5307,6 +5532,15 @@ public partial class Timeline : UiPanel
                     _displayRows.Add(MakeGroup(obj, $"Effect {i + 1}: Heat Distort", paths, $"camera.effect.{i}"));
                     foreach (var control in HeatDistortSettings.Controls)
                         _displayRows.Add(MakeSingle(obj, control.Label, $"{heatPath}.{control.Key}", 1));
+                    continue;
+                }
+                if (effect.Type == CameraEffectType.Vhs)
+                {
+                    string vhsPath = $"camera.effect.{i}.vhs";
+                    string[] paths = VhsSettings.Controls.Select(c => $"{vhsPath}.{c.Key}").ToArray();
+                    _displayRows.Add(MakeGroup(obj, Localization.Format("text.panel.timeline.effect_vhs", i + 1), paths, $"camera.effect.{i}"));
+                    foreach (var control in VhsSettings.Controls)
+                        _displayRows.Add(MakeSingle(obj, Localization.T($"text.panel.properties.vhs_{control.Key}"), $"{vhsPath}.{control.Key}", 1));
                     continue;
                 }
                 if (effect.Type == CameraEffectType.DepthOfField)
@@ -5389,6 +5623,15 @@ public partial class Timeline : UiPanel
                     _displayRows.Add(MakeSingle(obj, "Strength", paths[0], 1));
                     _displayRows.Add(MakeSingle(obj, "Saturation", paths[1], 1));
                     _displayRows.Add(MakeSingle(obj, "Size", paths[2], 1));
+                    continue;
+                }
+                if (effect.Type == CameraEffectType.MotionBlur)
+                {
+                    string motionBlurPath = $"camera.effect.{i}.motion_blur";
+                    string[] paths = MotionBlurSettings.Controls.Select(control => $"{motionBlurPath}.{control.Key}").ToArray();
+                    _displayRows.Add(MakeGroup(obj, Localization.Format("text.panel.timeline.effect_motion_blur", i + 1), paths, $"camera.effect.{i}"));
+                    foreach (var control in MotionBlurSettings.Controls)
+                        _displayRows.Add(MakeSingle(obj, Localization.T("text.panel.properties.motion_blur_shutter_angle"), $"{motionBlurPath}.{control.Key}", 1));
                     continue;
                 }
                 if (effect.Type != CameraEffectType.CameraShake)
@@ -5511,6 +5754,22 @@ public partial class Timeline : UiPanel
     }
 
     // ── Object lookup ─────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// Every object by id, with the same precedence as <see cref="FindObjectById"/>: timeline rows first, then
+    /// the scene hierarchy in order.
+    /// </summary>
+    private Dictionary<string, SceneObject> BuildObjectLookup()
+    {
+        var lookup = new Dictionary<string, SceneObject>();
+        // Objects without an id can never match a track key, as in FindObjectById.
+        foreach (var row in _displayRows)
+            if (row.Object is { ObjectId: { } rowId } owner) lookup.TryAdd(rowId, owner);
+        if (Viewport != null)
+            foreach (var obj in CollectAllObjects(Viewport.SceneObjects))
+                if (obj.ObjectId is { } id) lookup.TryAdd(id, obj);
+        return lookup;
+    }
 
     private SceneObject? FindObjectById(string id)
     {

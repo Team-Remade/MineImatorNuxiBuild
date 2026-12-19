@@ -1,1 +1,2 @@
-3D Default - https://modrinth.com/resourcepack/3d-default
+3D Default 1.16.1 - https://modrinth.com/resourcepack/3d-default/version/sijMaZcF
+The bundled archive keeps its previous filename so existing resource-pack references remain valid.

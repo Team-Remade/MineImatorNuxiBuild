@@ -140,22 +140,26 @@ public static class MinecraftDataLoader
     private static IEnumerable<ResourcePackFile> EnumerateDirectoryPack(string packDir, string normalizedPrefix, string normalizedSuffix)
     {
         string packName = Path.GetFileName(packDir);
-        string[] files = Directory.GetFiles(packDir, "*", SearchOption.AllDirectories)
-            .OrderBy(static f => f, StringComparer.OrdinalIgnoreCase)
+        string overlayPrefix = GetActiveVersionOverlayPrefix();
+        var files = Directory.GetFiles(packDir, "*", SearchOption.AllDirectories)
+            .Select(filePath =>
+            {
+                string relativePath = Normalize(Path.GetRelativePath(packDir, filePath));
+                bool isOverlay = StripVersionOverlayPrefix(ref relativePath, overlayPrefix);
+                return (FilePath: filePath, RelativePath: relativePath, IsOverlay: isOverlay);
+            })
+            .Where(file => file.RelativePath.StartsWith(normalizedPrefix, StringComparison.OrdinalIgnoreCase) &&
+                           file.RelativePath.EndsWith(normalizedSuffix, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(file => file.IsOverlay)
+            .ThenBy(file => file.RelativePath, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        foreach (string filePath in files)
+        foreach (var file in files)
         {
-            string rel = Normalize(Path.GetRelativePath(packDir, filePath));
-            if (!rel.StartsWith(normalizedPrefix, StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (!rel.EndsWith(normalizedSuffix, StringComparison.OrdinalIgnoreCase))
-                continue;
-
             byte[] data;
             try
             {
-                data = File.ReadAllBytes(filePath);
+                data = File.ReadAllBytes(file.FilePath);
             }
             catch
             {
@@ -165,7 +169,7 @@ public static class MinecraftDataLoader
             yield return new ResourcePackFile
             {
                 PackName = packName,
-                RelativePath = rel,
+                RelativePath = file.RelativePath,
                 Data = data
             };
         }
@@ -187,21 +191,26 @@ public static class MinecraftDataLoader
 
         using (archive)
         {
-            foreach (ZipArchiveEntry entry in archive.Entries.OrderBy(e => e.FullName, StringComparer.OrdinalIgnoreCase))
+            string overlayPrefix = GetActiveVersionOverlayPrefix();
+            var entries = archive.Entries
+                .Where(entry => !string.IsNullOrWhiteSpace(entry.FullName) && !entry.FullName.EndsWith('/'))
+                .Select(entry =>
+                {
+                    string relativePath = Normalize(entry.FullName);
+                    bool isOverlay = StripVersionOverlayPrefix(ref relativePath, overlayPrefix);
+                    return (Entry: entry, RelativePath: relativePath, IsOverlay: isOverlay);
+                })
+                .Where(entry => entry.RelativePath.StartsWith(normalizedPrefix, StringComparison.OrdinalIgnoreCase) &&
+                                entry.RelativePath.EndsWith(normalizedSuffix, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(entry => entry.IsOverlay)
+                .ThenBy(entry => entry.RelativePath, StringComparer.OrdinalIgnoreCase);
+
+            foreach (var item in entries)
             {
-                if (string.IsNullOrWhiteSpace(entry.FullName) || entry.FullName.EndsWith('/'))
-                    continue;
-
-                string rel = Normalize(entry.FullName);
-                if (!rel.StartsWith(normalizedPrefix, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                if (!rel.EndsWith(normalizedSuffix, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
                 byte[] data;
                 try
                 {
-                    using var stream = entry.Open();
+                    using var stream = item.Entry.Open();
                     using var ms = new MemoryStream();
                     stream.CopyTo(ms);
                     data = ms.ToArray();
@@ -214,11 +223,26 @@ public static class MinecraftDataLoader
                 yield return new ResourcePackFile
                 {
                     PackName = packName,
-                    RelativePath = rel,
+                    RelativePath = item.RelativePath,
                     Data = data
                 };
             }
         }
+    }
+
+    private static string GetActiveVersionOverlayPrefix()
+    {
+        string version = Path.GetFileName(GetVersionRoot());
+        return string.IsNullOrWhiteSpace(version) ? "" : version.Replace('.', '_') + "/";
+    }
+
+    private static bool StripVersionOverlayPrefix(ref string path, string overlayPrefix)
+    {
+        if (overlayPrefix.Length == 0 || !path.StartsWith(overlayPrefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        path = path[overlayPrefix.Length..];
+        return true;
     }
 
     public static bool IsMaterialTexturePath(string path)

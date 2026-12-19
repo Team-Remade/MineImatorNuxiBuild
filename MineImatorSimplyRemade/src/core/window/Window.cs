@@ -3,28 +3,43 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using GlmSharp;
 using Hexa.NET.ImGui;
-using Hexa.NET.ImGui.Backends.GLFW;
 using Hexa.NET.ImGui.Backends.OpenGL3;
-using Silk.NET.GLFW;
+using Hexa.NET.ImGui.Backends.SDL2;
 using Silk.NET.OpenGL;
 using StbImageSharp;
-using Monitor = Silk.NET.GLFW.Monitor;
+using Veldrid.Sdl2;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.diagnostics;
+using MineImatorSimplyRemade.core.graphics;
 
 namespace MineImatorSimplyRemade.core.window;
 
 public class Window : IDisposable
 {
-    // GLFW 3.3 hint not exposed by Silk.NET's WindowHintBool enum.
-    private const WindowHintBool ScaleToMonitor = (WindowHintBool)0x0002200C;
-    protected unsafe WindowHandle* windowHandle;
-    public unsafe WindowHandle* WindowHandle => windowHandle;
+    [StructLayout(LayoutKind.Explicit, Size = 56)]
+    private struct SdlPreciseMouseWheelFields
+    {
+        [FieldOffset(28)] public float X;
+        [FieldOffset(32)] public float Y;
+    }
+
+    private readonly SdlGlContext _glContext;
+    private Sdl2Window? _presentationWindow;
+    protected Sdl2Window windowHandle => _presentationWindow ?? _glContext.Window;
+    public Sdl2Window WindowHandle => windowHandle;
+    internal SdlGlContext GlContext => _glContext;
+    internal Sdl2Window GlContextHandle => _glContext.Window;
+    private VeldridImGuiRenderer? _presenter;
+    private string _title;
+    private ImageResult? _icon;
+    private bool _shouldClose;
+    private bool _globalEventsRegistered;
+    private readonly Action<SDL_Event> _windowEventTarget;
+    private readonly Action<SDL_Event> _globalEventTarget;
     public int WindowWidth, WindowHeight;
     
     private GL _gl;
     public GL GL => _gl;
-    protected Glfw Glfw;
     
     private vec4 clearColor = new vec4(0, 0, 0, 1);
     private ImGuiIOPtr io;
@@ -93,8 +108,8 @@ public class Window : IDisposable
         if (ImGuiContext.Handle != null)
         {
             ImGui.SetCurrentContext(ImGuiContext);
-            ImGuiImplGLFW.SetCurrentContext(ImGuiContext);
-            ImGuiImplOpenGL3.SetCurrentContext(ImGuiContext);
+            ImGuiImplSDL2.SetCurrentContext(ImGuiContext);
+            if (_presenter == null) ImGuiImplOpenGL3.SetCurrentContext(ImGuiContext);
         }
     }
 
@@ -125,82 +140,80 @@ public class Window : IDisposable
             ImGui.SetCurrentContext(previous);
     }
 
-    private unsafe void FrameBufferResizeCallback(WindowHandle* windowHandle, int width, int height)
+    private void UpdateWindowSize()
     {
-        WindowWidth = width;
-        WindowHeight = height;
+        (WindowWidth, WindowHeight) = SdlPlatform.GetDrawableSize(windowHandle.SdlWindowHandle);
     }
 
     /// <summary>
     /// Creates a visible window with its own GL context.
     /// Used for the main application window.
     /// </summary>
-    protected unsafe Window(int width, int height, string title, Glfw glfw, GL gl = null, bool visible = true,
-                            bool scaleToMonitor = false)
+    protected Window(int width, int height, string title, GL? gl = null, bool visible = true,
+        int major = 3, int minor = 3, bool resizable = true, SdlGlContext? shareWith = null, bool allowHighDpi = false)
     {
-        Glfw = glfw;
-
-        if (!visible)
-            Glfw.WindowHint(WindowHintBool.Visible, false);
-
-        Glfw.WindowHint(ScaleToMonitor, scaleToMonitor);
-        windowHandle = Glfw.CreateWindow(width, height, title, null, null);
-        Glfw.WindowHint(ScaleToMonitor, false);
-
-        if (!visible)
-            Glfw.WindowHint(WindowHintBool.Visible, true);
-
-        _gl = gl;
-
-        WindowWidth = width;
-        WindowHeight = height;
-
-        if (windowHandle != null)
-            Glfw.GetFramebufferSize(windowHandle, out WindowWidth, out WindowHeight);
-        Glfw.SetFramebufferSizeCallback(windowHandle, FrameBufferResizeCallback);
+        _title = title;
+        _gl = gl!;
+        _windowEventTarget = HandleWindowEvent;
+        _globalEventTarget = HandleGlobalEvent;
+        _glContext = SdlGlContext.TryCreate(title, width, height, major, minor, visible, shareWith, resizable, allowHighDpi)
+            ?? throw new InvalidOperationException($"SDL could not create an OpenGL {major}.{minor} window: {SdlPlatform.GetError()}");
+        SdlPlatform.SetEventTarget(_glContext.WindowHandle, _windowEventTarget);
+        UpdateWindowSize();
     }
 
-    /// <summary>
-    /// Creates a window that shares the GL context of <paramref name="shareWith"/>.
-    /// The window starts hidden; call <see cref="Show"/> to make it visible.
-    /// Use this for all secondary windows (camera view, render output, etc.) so
-    /// they can access textures and FBOs created on the main context.
-    /// </summary>
-    protected unsafe Window(int width, int height, string title, Glfw glfw, GL gl,
-                         WindowHandle* shareWith)
+    // Never attach a Vulkan/DXGI swapchain to a window which already owns a WGL drawable.
+    // Keep that (still hidden) window for legacy rendering and camera context sharing.
+    internal unsafe void EnableVeldridPresentation(Veldrid.GraphicsBackend backend)
     {
-        Glfw = glfw;
-
-        // Start hidden — caller decides when to show it.
-        Glfw.WindowHint(WindowHintBool.Visible, false);
-        Glfw.WindowHint(ScaleToMonitor, true);
-        windowHandle = Glfw.CreateWindow(width, height, title, null, shareWith);
-        Glfw.WindowHint(ScaleToMonitor, false);
-        // Reset the visible hint so subsequent windows aren't affected.
-        Glfw.WindowHint(WindowHintBool.Visible, true);
-
-        _gl = gl;
-
-        WindowWidth = width;
-        WindowHeight = height;
-
-        if (windowHandle != null)
-            Glfw.GetFramebufferSize(windowHandle, out WindowWidth, out WindowHeight);
-        Glfw.SetFramebufferSizeCallback(windowHandle, FrameBufferResizeCallback);
+        if (ImGuiContext.Handle != null || VeldridContext.IsInitialized)
+            throw new InvalidOperationException("Select the presentation backend before initializing ImGui.");
+        _glContext.MakeCurrent();
+        IntPtr compatibilityWindow = _glContext.WindowHandle;
+        bool wasVisible = SdlPlatform.IsWindowVisible(compatibilityWindow);
+        var (x, y) = SdlPlatform.GetWindowPosition(compatibilityWindow);
+        var (w, h) = SdlPlatform.GetWindowSize(compatibilityWindow);
+        SDL_WindowFlags flags = SDL_WindowFlags.Hidden | SDL_WindowFlags.Resizable | SDL_WindowFlags.AllowHighDpi;
+        if (backend == Veldrid.GraphicsBackend.Vulkan) flags |= (SDL_WindowFlags)0x10000000;
+        Sdl2Window candidate = SdlPlatform.CreateWindow(_title, x, y, w, h, flags);
+        try
+        {
+            SdlPlatform.SetEventTarget(candidate.SdlWindowHandle, _windowEventTarget);
+            var (width, height) = SdlPlatform.GetDrawableSize(candidate.SdlWindowHandle);
+            var chain = new Veldrid.SwapchainDescription(VeldridContext.CreateSwapchainSource(candidate.SdlWindowHandle),
+                (uint)Math.Max(1, width), (uint)Math.Max(1, height), null, false);
+            VeldridContext.CreateSceneRenderer(_gl, backend, chain);
+            _presentationWindow = candidate;
+            _presenter = VeldridContext.Presenter;
+            WindowWidth = width;
+            WindowHeight = height;
+            if (_icon != null) SetWindowIcon(_icon);
+            SdlPlatform.HideWindow(compatibilityWindow);
+            if (wasVisible) Show();
+        }
+        catch
+        {
+            SdlPlatform.SetEventTarget(candidate.SdlWindowHandle, null);
+            VeldridContext.Dispose();
+            SdlPlatform.DestroyWindow(candidate);
+            throw;
+        }
     }
 
     /// <summary>Makes the OS window visible.</summary>
-    public unsafe void Show() => Glfw.ShowWindow(windowHandle);
+    public void Show() => SdlPlatform.ShowWindow(windowHandle.SdlWindowHandle);
 
     /// <summary>Hides the OS window without destroying it.</summary>
-    public unsafe void Hide() => Glfw.HideWindow(windowHandle);
+    public void Hide() => SdlPlatform.HideWindow(windowHandle.SdlWindowHandle);
 
     /// <summary>Returns true if the OS close button has been pressed.</summary>
-    public unsafe bool ShouldClose => Glfw.WindowShouldClose(windowHandle);
+    public bool ShouldClose => _shouldClose;
+
+    public void SetCloseRequested(bool requested) => _shouldClose = requested;
 
     /// <summary>
     /// Creates an independent ImGui context for this window and fully initialises
-    /// both the GLFW and OpenGL3 backends against this window's GLFW handle.
+    /// both the SDL2 and OpenGL3 backends against this window's SDL handle.
     /// Each window that calls this owns its own context; <see cref="Render"/> sets
     /// it current at the start of every frame so windows never interfere.
     /// </summary>
@@ -243,13 +256,33 @@ public class Window : IDisposable
         UiTheme.ApplyTheme(UiTheme.ThemePreset.Darker, UiTheme.AccentPreset.Purple);
         _unscaledStyle = *ImGui.GetStyle().Handle;
         
-        ImGuiImplGLFW.SetCurrentContext(ImGuiContext);
-        
-        IntPtr nativeHandleValue = (IntPtr)windowHandle;
-        ImGuiImplGLFW.InitForOpenGL(Unsafe.BitCast<IntPtr, GLFWwindowPtr>(nativeHandleValue), true);
-        
-        ImGuiImplOpenGL3.SetCurrentContext(ImGuiContext);
-        ImGuiImplOpenGL3.Init("#version 150");
+        InitializeImguiBackends();
+    }
+
+    private unsafe void InitializeImguiBackends()
+    {
+        ImGuiImplSDL2.SetCurrentContext(ImGuiContext);
+        var platformWindow = Unsafe.BitCast<IntPtr, SDLWindowPtr>(windowHandle.SdlWindowHandle);
+        if (_presenter == null)
+        {
+            if (!ImGuiImplSDL2.InitForOpenGL(platformWindow, (void*)_glContext.Context))
+                throw new InvalidOperationException("SDL2 ImGui initialization failed for OpenGL.");
+            ImGuiImplOpenGL3.SetCurrentContext(ImGuiContext);
+            ImGuiImplOpenGL3.Init("#version 150");
+        }
+        else
+        {
+            bool initialized = VeldridContext.GraphicsDevice?.BackendType switch
+            {
+                Veldrid.GraphicsBackend.Vulkan => ImGuiImplSDL2.InitForVulkan(platformWindow),
+                _ => ImGuiImplSDL2.InitForOther(platformWindow)
+            };
+            if (!initialized)
+                throw new InvalidOperationException("SDL2 ImGui initialization failed for native presentation.");
+            _presenter.Attach();
+        }
+        SdlPlatform.AddGlobalEventTarget(_globalEventTarget);
+        _globalEventsRegistered = true;
         UpdateDpiScale();
 
         // Detached panels may be on a different monitor from their parent context.
@@ -265,12 +298,14 @@ public class Window : IDisposable
         {
             SetContextCurrent();
 
-            Glfw.MakeContextCurrent(windowHandle);
-            _gl.ClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
-            _gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
-
-            ImGuiImplOpenGL3.NewFrame();
-            ImGuiImplGLFW.NewFrame();
+            _glContext.MakeCurrent();
+            if (_presenter == null)
+            {
+                _gl.ClearColor(clearColor.r, clearColor.g, clearColor.b, clearColor.a);
+                _gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+                ImGuiImplOpenGL3.NewFrame();
+            }
+            ImGuiImplSDL2.NewFrame();
             UpdateDpiScale();
             ImGui.NewFrame();
         }
@@ -280,24 +315,72 @@ public class Window : IDisposable
         using (FrameProfiler.Shared.Measure(ProfileStage.ImGuiDraw))
         {
             ImGui.Render();
-            ImGuiImplOpenGL3.RenderDrawData(ImGui.GetDrawData());
+            if (_presenter == null) ImGuiImplOpenGL3.RenderDrawData(ImGui.GetDrawData());
         }
 
+        if (_presenter != null)
+        {
+            try
+            {
+                if ((io.ConfigFlags & ImGuiConfigFlags.ViewportsEnable) != 0)
+                {
+                    using var platformTiming = FrameProfiler.Shared.Measure(ProfileStage.PlatformWindows);
+                    ImGui.UpdatePlatformWindows();
+                }
+                using var swap = FrameProfiler.Shared.Measure(ProfileStage.SwapBuffers);
+                _presenter.Present(windowHandle.SdlWindowHandle,
+                    new Veldrid.RgbaFloat(ClearR, ClearG, ClearB, ClearA));
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[Veldrid] Editor presentation failed: {ex}. Restoring OpenGL presentation.");
+                RestoreOpenGlPresentation();
+            }
+            return;
+        }
         if ((io.ConfigFlags & ImGuiConfigFlags.ViewportsEnable) != 0)
         {
             using var platformTiming = FrameProfiler.Shared.Measure(ProfileStage.PlatformWindows);
             ImGui.UpdatePlatformWindows();
             ImGui.RenderPlatformWindowsDefault();
+            _glContext.MakeCurrent();
         }
-
         using (FrameProfiler.Shared.Measure(ProfileStage.SwapBuffers))
-            Glfw.SwapBuffers(windowHandle);
+            _glContext.SwapBuffers();
     }
+
+    private void RestoreOpenGlPresentation()
+    {
+        Sdl2Window old = windowHandle;
+        IntPtr oldHandle = old.SdlWindowHandle;
+        bool visible = SdlPlatform.IsWindowVisible(oldHandle);
+        bool maximized = SdlPlatform.IsWindowMaximized(oldHandle);
+        var (x, y) = SdlPlatform.GetWindowPosition(oldHandle);
+        var (w, h) = SdlPlatform.GetWindowSize(oldHandle);
+        _glContext.MakeCurrent();
+        _presenter!.Detach();
+        ImGuiImplSDL2.Shutdown();
+        VeldridContext.Dispose();
+        _presenter = null;
+        SdlPlatform.SetEventTarget(oldHandle, null);
+        _presentationWindow = null;
+        SdlPlatform.DestroyWindow(old);
+        IntPtr restoredHandle = _glContext.WindowHandle;
+        SdlPlatform.SetWindowTitle(restoredHandle, _title);
+        SdlPlatform.SetWindowPosition(restoredHandle, x, y);
+        SdlPlatform.SetWindowSize(restoredHandle, w, h);
+        if (maximized) SdlPlatform.MaximizeWindow(restoredHandle);
+        UpdateWindowSize();
+        InitializeImguiBackends();
+        OnPresentationWindowRestored(oldHandle);
+        if (visible) Show();
+    }
+
+    protected virtual void OnPresentationWindowRestored(IntPtr old) { }
 
     /// <summary>
     /// Tears down the ImGui backends and destroys the ImGui context for this window.
-    /// Must be called while the shared GL context is still alive (i.e. before the
-    /// owning GLFW window is destroyed) and while GLFW is still initialised.
+    /// Must be called while the shared GL context is still alive and SDL is still initialised.
     /// Idempotent: safe to call more than once.
     /// </summary>
     public unsafe void ShutdownImgui()
@@ -305,16 +388,25 @@ public class Window : IDisposable
         if (ImGuiContext.Handle == null)
             return;
 
+        if (_presenter == null) _glContext.MakeCurrent();
         ImGui.SetCurrentContext(ImGuiContext);
-        ImGuiImplGLFW.SetCurrentContext(ImGuiContext);
-        ImGuiImplOpenGL3.SetCurrentContext(ImGuiContext);
-
-        ImGuiImplOpenGL3.Shutdown();
-        ImGuiImplGLFW.Shutdown();
+        ImGuiImplSDL2.SetCurrentContext(ImGuiContext);
+        if (_presenter == null)
+        {
+            ImGuiImplOpenGL3.SetCurrentContext(ImGuiContext);
+            ImGuiImplOpenGL3.Shutdown();
+        }
+        else _presenter.Detach();
+        ImGuiImplSDL2.Shutdown();
         ImGui.DestroyContext(ImGuiContext);
         // Queued native window callbacks must not use the destroyed context.
-        ImGuiImplGLFW.SetCurrentContext(default);
+        ImGuiImplSDL2.SetCurrentContext(default);
         ImGuiImplOpenGL3.SetCurrentContext(default);
+        if (_globalEventsRegistered)
+        {
+            SdlPlatform.RemoveGlobalEventTarget(_globalEventTarget);
+            _globalEventsRegistered = false;
+        }
 
         ImGuiContext = default;
         _viewportChangedCallback = null;
@@ -342,21 +434,12 @@ public class Window : IDisposable
         clearColor = color;
     }
     
-    public unsafe void CenterWindow()
+    public void CenterWindow()
     {
-        Monitor* monitor = Glfw.GetPrimaryMonitor();
-        VideoMode* mode = Glfw.GetVideoMode(monitor);
-
-        int monitorX, monitorY;
-        Glfw.GetMonitorPos(monitor, out monitorX, out monitorY);
-        
-        int windowWidth, windowHeight;
-        Glfw.GetWindowSize(windowHandle, out windowWidth, out windowHeight);
-        
-        int centerX = monitorX + (mode->Width - windowWidth) / 2;
-        int centerY = monitorY + (mode->Height - windowHeight) / 2;
-        
-        Glfw.SetWindowPos(windowHandle, centerX, centerY);
+        var display = SdlPlatform.GetDisplayUsableBounds(0);
+        var (windowWidth, windowHeight) = SdlPlatform.GetWindowSize(windowHandle.SdlWindowHandle);
+        SdlPlatform.SetWindowPosition(windowHandle.SdlWindowHandle,
+            display.X + (display.W - windowWidth) / 2, display.Y + (display.H - windowHeight) / 2);
     }
 
     public ImageResult LoadEmbeddedImage(string resourceName)
@@ -376,30 +459,22 @@ public class Window : IDisposable
 
     public unsafe void SetWindowIcon(ImageResult imageResult)
     {
+        _icon = imageResult;
         if (imageResult.Comp != ColorComponents.RedGreenBlueAlpha)
         {
             throw new NotSupportedException("Only RedGreenBlueAlpha is supported for window icons");
         }
 
-        fixed (byte* ptr = imageResult.Data)
-        {
-            Image image = new Image
-            {
-                Width = imageResult.Width,
-                Height = imageResult.Height,
-                Pixels = ptr,
-            };
-            
-            Glfw.SetWindowIcon(windowHandle, 1, &image);
-        }
+        SdlPlatform.SetWindowIcon(windowHandle.SdlWindowHandle, imageResult.Data, imageResult.Width, imageResult.Height);
     }
 
-    public unsafe void SetWindowTitle(string title)
+    public void SetWindowTitle(string title)
     {
-        Glfw.SetWindowTitle(windowHandle, title);
+        _title = title;
+        SdlPlatform.SetWindowTitle(windowHandle.SdlWindowHandle, title);
     }
 
-    public virtual unsafe void Dispose()
+    public virtual void Dispose()
     {
         // ShutdownImgui() -> ImGuiImplOpenGL3.Shutdown() deletes this window's
         // GL objects (shader program, VBO/VAO, font texture) via raw GL calls
@@ -416,11 +491,68 @@ public class Window : IDisposable
         // Switching to this window's own context first (and restoring whatever
         // was current afterward) makes cleanup target the right objects
         // regardless of what the caller forgot to do.
-        var previousContext = Glfw.GetCurrentContext();
-        Glfw.MakeContextCurrent(windowHandle);
+        IntPtr previousContext = SdlGlContext.CurrentContext;
+        IntPtr previousWindow = SdlPlatform.CurrentGlWindow;
+        _glContext.MakeCurrent();
         ShutdownImgui();
-        Glfw.DestroyWindow(windowHandle);
-        if (previousContext != null)
-            Glfw.MakeContextCurrent(previousContext);
+        if (_presenter != null) VeldridContext.Dispose();
+        if (_presentationWindow != null)
+        {
+            SdlPlatform.SetEventTarget(_presentationWindow.SdlWindowHandle, null);
+            SdlPlatform.DestroyWindow(_presentationWindow);
+            _presentationWindow = null;
+        }
+        IntPtr ownContext = _glContext.Context;
+        SdlPlatform.SetEventTarget(_glContext.WindowHandle, null);
+        _glContext.Dispose();
+        if (previousContext != IntPtr.Zero && previousContext != ownContext)
+            Sdl2Native.SDL_GL_MakeCurrent(previousWindow, previousContext);
+    }
+
+    private void HandleWindowEvent(SDL_Event ev)
+    {
+        if (ev.type == SDL_EventType.WindowEvent)
+        {
+            SDL_WindowEvent windowEvent = Unsafe.As<SDL_Event, SDL_WindowEvent>(ref ev);
+            if (windowEvent.@event == SDL_WindowEventID.Close) _shouldClose = true;
+            else if (windowEvent.@event is SDL_WindowEventID.Resized or SDL_WindowEventID.SizeChanged)
+                UpdateWindowSize();
+        }
+        OnSdlEvent(ev);
+        ProcessImGuiEvent(ev);
+    }
+
+    private void HandleGlobalEvent(SDL_Event ev)
+    {
+        if (ev.type == SDL_EventType.Quit) _shouldClose = true;
+        OnSdlEvent(ev);
+        ProcessImGuiEvent(ev);
+    }
+
+    protected virtual void OnSdlEvent(SDL_Event ev) { }
+
+    private unsafe void ProcessImGuiEvent(SDL_Event ev)
+    {
+        if (ImGuiContext.Handle == null) return;
+        ImGuiContextPtr previous = ImGui.GetCurrentContext();
+        ImGui.SetCurrentContext(ImGuiContext);
+        ImGuiImplSDL2.SetCurrentContext(ImGuiContext);
+        if (!SdlPlatform.SupportsPreciseMouseWheel && ev.type == SDL_EventType.MouseWheel)
+        {
+            ref SDL_MouseWheelEvent wheel = ref Unsafe.As<SDL_Event, SDL_MouseWheelEvent>(ref ev);
+            int x = wheel.x;
+            int y = wheel.y;
+            ref SdlPreciseMouseWheelFields precise = ref Unsafe.As<SDL_Event, SdlPreciseMouseWheelFields>(ref ev);
+            precise.X = x;
+            precise.Y = y;
+        }
+        ref Hexa.NET.ImGui.Backends.SDL2.SDLEvent backendEvent =
+            ref Unsafe.As<SDL_Event, Hexa.NET.ImGui.Backends.SDL2.SDLEvent>(ref ev);
+        ImGuiImplSDL2.ProcessEvent(ref backendEvent);
+        if (previous != ImGuiContext)
+        {
+            ImGui.SetCurrentContext(previous);
+            ImGuiImplSDL2.SetCurrentContext(previous);
+        }
     }
 }

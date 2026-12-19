@@ -309,9 +309,9 @@ internal static partial class Program
             float Scale() => (float)typeof(Timeline).GetField("_pixelsPerFrame", flags)!.GetValue(timeline)!;
             float Scroll() => (float)typeof(Timeline).GetField("_hScrollOffset", flags)!.GetValue(timeline)!;
             bool popup = false;
-            void Draw(bool hovered = true, bool textInput = false)
+            void Draw(bool hovered = true, bool textInput = false, float? mouseX = null, float? mouseY = null)
             {
-                io.AddMousePosEvent(hovered ? 600 : 1600, 300);
+                io.AddMousePosEvent(hovered ? mouseX ?? 600 : 1600, mouseY ?? 300);
                 ImGui.NewFrame();
                 ImGui.SetNextWindowPos(new(1500, 0));
                 ImGui.SetNextWindowSize(new(300, 900));
@@ -329,6 +329,24 @@ internal static partial class Program
                 ImGui.SetNextWindowSize(new(1400, 700));
                 timeline.Render();
                 ImGui.Render();
+            }
+            float RulerPlayheadX()
+            {
+                var data = ImGui.GetDrawData();
+                float rulerTop = (float)typeof(Timeline).GetField("_timelineAreaTop", flags)!.GetValue(timeline)!;
+                float minX = float.PositiveInfinity;
+                float maxX = float.NegativeInfinity;
+                for (int i = 0; i < data.CmdListsCount; i++)
+                for (int j = 0; j < data.CmdLists[i].VtxBuffer.Size; j++)
+                {
+                    var vertex = data.CmdLists[i].VtxBuffer[j];
+                    if (vertex.Col != 0xFF3377FF || vertex.Pos.Y < rulerTop ||
+                        vertex.Pos.Y > rulerTop + 24f * UiTheme.Scale) continue;
+                    minX = Math.Min(minX, vertex.Pos.X);
+                    maxX = Math.Max(maxX, vertex.Pos.X);
+                }
+                Check(float.IsFinite(minX), "Ruler playhead is drawn");
+                return (minX + maxX) * 0.5f;
             }
             void Press(ImGuiKey key, bool hovered = true, bool textInput = false)
             {
@@ -370,51 +388,286 @@ internal static partial class Program
             Draw();
             float before = Scale();
             float anchor = (Scroll() + 400f) / before;
-            io.AddKeyEvent(ImGuiKey.ModShift, true);
-            io.AddMouseWheelEvent(0, 1);
-            Draw();
-            Draw();
-            Near(before * 1.25f, Scale(), "Shift wheel zooms in");
-            Near(anchor, (Scroll() + 400f) / Scale(), "Zoom preserves frame under mouse");
-            io.AddMouseWheelEvent(0, -1);
-            Draw();
-            Draw();
-            Near(before, Scale(), "Shift wheel zooms out");
-            io.AddKeyEvent(ImGuiKey.ModShift, false);
             io.AddKeyEvent(ImGuiKey.ModCtrl, true);
             io.AddMouseWheelEvent(0, 1);
             Draw();
             Draw();
-            Near(before * 1.25f, Scale(), "Existing Ctrl wheel zoom is preserved");
-            io.AddKeyEvent(ImGuiKey.ModCtrl, false);
+            Near(before * 1.25f, Scale(), "Ctrl wheel zooms in");
+            Near(anchor, (Scroll() + 400f) / Scale(), "Zoom preserves frame under mouse");
             io.AddMouseWheelEvent(0, -1);
             Draw();
             Draw();
-            Near(before * 1.25f, Scale(), "Plain wheel does not zoom");
+            Near(before, Scale(), "Ctrl wheel zooms out");
+            io.AddKeyEvent(ImGuiKey.ModCtrl, false);
+            float scrollBeforeShiftWheel = Scroll();
+            io.AddKeyEvent(ImGuiKey.ModShift, true);
+            io.AddMouseWheelEvent(0, -1);
+            Draw();
+            Draw();
+            Near(before, Scale(), "Shift wheel does not zoom");
+            Check(Scroll() > scrollBeforeShiftWheel, "Shift wheel pans the timeline horizontally");
+            io.AddKeyEvent(ImGuiKey.ModShift, false);
+            io.AddMouseWheelEvent(0, -1);
+            Draw();
+            Draw();
+            Near(before, Scale(), "Plain wheel does not zoom");
             io.AddKeyEvent(ImGuiKey.ModShift, true);
             io.AddMouseWheelEvent(0, 1);
             Draw(hovered: false);
-            Near(before * 1.25f, Scale(), "Wheel outside timeline does not zoom");
+            Near(before, Scale(), "Wheel outside timeline does not zoom");
             Draw();
             Draw();
+            io.AddKeyEvent(ImGuiKey.ModShift, false);
             io.AddMouseWheelEvent(0, 100);
+            io.AddKeyEvent(ImGuiKey.ModCtrl, true);
             Draw();
             Draw();
-            Near(40f, Scale(), "Shift wheel clamps to maximum zoom");
+            Near(40f, Scale(), "Ctrl wheel clamps to maximum zoom");
             float scrollAtLimit = Scroll();
             io.AddMouseWheelEvent(0, 1);
             Draw();
             Draw();
-            Near(scrollAtLimit, Scroll(), "Shift wheel at maximum zoom does not pan");
+            Near(scrollAtLimit, Scroll(), "Ctrl wheel at maximum zoom does not pan");
             io.AddMouseWheelEvent(0, -100);
             Draw();
             Draw();
-            Near(1f, Scale(), "Shift wheel clamps to minimum zoom");
+            Near(1f, Scale(), "Ctrl wheel clamps to minimum zoom");
             scrollAtLimit = Scroll();
             io.AddMouseWheelEvent(0, -1);
             Draw();
             Draw();
-            Near(scrollAtLimit, Scroll(), "Shift wheel at minimum zoom does not pan");
+            Near(scrollAtLimit, Scroll(), "Ctrl wheel at minimum zoom does not pan");
+            io.AddKeyEvent(ImGuiKey.ModCtrl, false);
+            io.AddKeyEvent(ImGuiKey.ModShift, false);
+
+            timeline.SetCurrentFrame(120);
+            typeof(Timeline).GetField("_pixelsPerFrame", flags)!.SetValue(timeline, 5f);
+            Draw();
+            float playheadAtStart = RulerPlayheadX();
+            typeof(Timeline).GetField("_pendingHScrollOffset", flags)!.SetValue(timeline, 400f);
+            Draw();
+            Draw();
+            Draw();
+            Near(400f, Scroll(), "Timeline horizontal scroll is applied to the track area");
+            Near(playheadAtStart - 400f, RulerPlayheadX(), "Ruler playhead follows horizontal track scrolling");
+
+            float leftColumnWidth = (float)typeof(Timeline).GetProperty("LeftColumnWidth",
+                BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            float rulerY = (float)typeof(Timeline).GetField("_timelineAreaTop", flags)!.GetValue(timeline)!;
+            float rulerClickX = timeline.WindowPos.X + ImGui.GetStyle().WindowPadding.X + leftColumnWidth +
+                100 * Scale() - Scroll();
+            io.AddMouseButtonEvent((int)ImGuiMouseButton.Left, true);
+            Draw(mouseX: rulerClickX, mouseY: rulerY + 5f);
+            io.AddMouseButtonEvent((int)ImGuiMouseButton.Left, false);
+            Draw(mouseX: rulerClickX, mouseY: rulerY + 5f);
+            Equal(100, timeline.CurrentFrame, "Ruler click seeks to the scrolled frame");
+
+            timeline.SetCurrentFrame(900);
+            typeof(Timeline).GetField("_pixelsPerFrame", flags)!.SetValue(timeline, 1f);
+            typeof(Timeline).GetField("_pendingHScrollOffset", flags)!.SetValue(timeline, 800f);
+            Draw();
+            Draw();
+            Draw();
+            Near(800f, Scroll(), "Zoomed-out timeline can scroll to a playhead beyond the project length");
+            Near(rulerClickX, RulerPlayheadX(), "Late playhead aligns with its frame after scrolling");
+        }
+        finally
+        {
+            Services.Shutdown();
+            Keybinds.LoadOverrides(bindings);
+            ImGui.DestroyContext(context);
+            ImGui.SetCurrentContext(previous);
+        }
+    }
+
+    private static unsafe void FramesPlaybackRegionResize(Fixture f)
+    {
+        var previous = ImGui.GetCurrentContext();
+        var context = ImGui.CreateContext();
+        var bindings = Keybinds.Overrides;
+        Services.Initialize();
+        try
+        {
+            Keybinds.Reset();
+            var io = ImGui.GetIO();
+            io.IniFilename = null;
+            io.LogFilename = null;
+            io.DisplaySize = new System.Numerics.Vector2(1800, 900);
+            io.DeltaTime = 1f / 60f;
+            io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures;
+            io.ConfigInputTrickleEventQueue = false;
+            var timeline = FramesTimeline();
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var regionStart = typeof(Timeline).GetField("_playbackRegionStart", flags)!;
+            var regionEnd = typeof(Timeline).GetField("_playbackRegionEnd", flags)!;
+            var pixelsPerFrame = typeof(Timeline).GetField("_pixelsPerFrame", flags)!;
+            var scrollOffset = typeof(Timeline).GetField("_hScrollOffset", flags)!;
+            var pendingScroll = typeof(Timeline).GetField("_pendingHScrollOffset", flags)!;
+            var maxFrames = typeof(Timeline).GetField("_maxFrames", flags)!;
+            var trackViewportWidth = typeof(Timeline).GetField("_trackViewportWidth", flags)!;
+            var rulerTop = typeof(Timeline).GetField("_timelineAreaTop", flags)!;
+            float leftColumnWidth = 0f;
+            void SetRegion(int? start, int? end)
+            {
+                regionStart.SetValue(timeline, start);
+                regionEnd.SetValue(timeline, end);
+            }
+            (int Start, int End) Region() => ((int?)regionStart.GetValue(timeline) ?? -1, (int?)regionEnd.GetValue(timeline) ?? -1);
+            float RulerX(int frame) => timeline.WindowPos.X + ImGui.GetStyle().WindowPadding.X + leftColumnWidth +
+                                       frame * (float)pixelsPerFrame.GetValue(timeline)! - (float)scrollOffset.GetValue(timeline)!;
+            float RulerLeft() => timeline.WindowPos.X + ImGui.GetStyle().WindowPadding.X + leftColumnWidth;
+            float RulerY() => (float)rulerTop.GetValue(timeline)! + 10f * UiTheme.Scale;
+            void Draw(float x = -100, float y = -100, bool left = false, bool right = false)
+            {
+                io.AddMousePosEvent(x, y);
+                io.AddMouseButtonEvent((int)ImGuiMouseButton.Left, left);
+                io.AddMouseButtonEvent((int)ImGuiMouseButton.Right, right);
+                ImGui.NewFrame();
+                ImGui.SetNextWindowPos(new(0, 0));
+                ImGui.SetNextWindowSize(new(1400, 700));
+                timeline.Render();
+                ImGui.Render();
+            }
+
+            SetRegion(10, 20);
+            timeline.SetCurrentFrame(73);
+            pixelsPerFrame.SetValue(timeline, 10f);
+            pendingScroll.SetValue(timeline, 80f);
+            Draw();
+            Draw();
+            Draw();
+            Near(80f, (float)scrollOffset.GetValue(timeline)!, "Ruler scroll is applied before endpoint dragging");
+            leftColumnWidth = (float)typeof(Timeline).GetProperty("LeftColumnWidth",
+                BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+            float y = RulerY();
+            float startX = RulerX(10);
+            Draw(startX, y, left: true);
+            Equal(0, (int)typeof(Timeline).GetField("_draggedPlaybackRegionHandle", flags)!.GetValue(timeline)!,
+                "Left endpoint captures the drag");
+            io.AddKeyEvent(ImGuiKey.ModAlt, true);
+            io.AddKeyEvent(ImGuiKey.S, true);
+            Draw(startX + 50f, y, left: true);
+            Check(!timeline.IsRetimingKeyframes, "Scale shortcut is blocked while dragging a region handle");
+            io.AddKeyEvent(ImGuiKey.S, false);
+            io.AddKeyEvent(ImGuiKey.ModAlt, false);
+            Draw(startX + 50f, y + 100f, left: true);
+            Draw(startX + 50f, y + 100f);
+            Equal((15, 20), Region(), "Left handle resizes with the current zoom and scroll after leaving the ruler");
+            Equal(73, timeline.CurrentFrame, "Resizing the left handle preserves the playhead");
+
+            float endX = RulerX(20);
+            Draw(endX, y, left: true);
+            Draw(endX + 40f, y, left: true);
+            Draw(endX + 40f, y + 100f, left: true);
+            Draw(endX + 40f, y + 100f);
+            Equal((15, 24), Region(), "Right handle resizes independently");
+            Equal(73, timeline.CurrentFrame, "Resizing the right handle preserves the playhead");
+
+            pendingScroll.SetValue(timeline, 0f);
+            Draw();
+            Draw();
+            Draw();
+            float rulerLeft = timeline.WindowPos.X + ImGui.GetStyle().WindowPadding.X + leftColumnWidth;
+            float leftHandleX = RulerX(15);
+            Draw(leftHandleX, y, left: true);
+            Draw(rulerLeft - 100f, y, left: true);
+            Draw(rulerLeft - 100f, y + 100f, left: true);
+            Draw(rulerLeft - 100f, y + 100f);
+            Equal((0, 24), Region(), "Left endpoint clamps at frame zero");
+
+            endX = RulerX(24);
+            Draw(endX, y, left: true);
+            Draw(rulerLeft - 100f, y, left: true);
+            Draw(rulerLeft - 100f, y + 100f, left: true);
+            Draw(rulerLeft - 100f, y + 100f);
+            Equal((0, 1), Region(), "Right endpoint stays at least one frame after the start");
+
+            SetRegion(10, 11);
+            pixelsPerFrame.SetValue(timeline, 2f);
+            pendingScroll.SetValue(timeline, 0f);
+            Draw();
+            Draw();
+            Draw();
+            y = RulerY();
+            startX = RulerX(10);
+            Draw(startX + 0.25f, y, left: true);
+            Draw(startX - 20f, y, left: true);
+            Draw(startX - 20f, y + 100f, left: true);
+            Draw(startX - 20f, y + 100f);
+            Equal((0, 11), Region(), "Nearest endpoint wins when handle hit areas overlap");
+            Equal(73, timeline.CurrentFrame, "Overlapping handle drag still preserves the playhead");
+
+            float seekX = RulerX(40);
+            Draw(seekX, y, left: true);
+            Draw(seekX, y);
+            Equal(40, timeline.CurrentFrame, "Left click away from handles still seeks");
+
+            SetRegion(null, null);
+            timeline.SetCurrentFrame(73);
+            float regionAnchorX = RulerX(50);
+            Draw(regionAnchorX, y, right: true);
+            Draw(RulerX(55), y, right: true);
+            Draw(RulerX(55), y);
+            Equal((50, 55), Region(), "Right drag still creates a playback region");
+            Equal(73, timeline.CurrentFrame, "Right-drag region creation preserves the playhead");
+
+            maxFrames.SetValue(timeline, 10000);
+            pixelsPerFrame.SetValue(timeline, 2f);
+            pendingScroll.SetValue(timeline, 5000f);
+            Draw();
+            Draw();
+            Draw();
+            y = RulerY();
+            float rulerRight = RulerLeft() + (float)trackViewportWidth.GetValue(timeline)!;
+            float creationAnchorX = RulerX(2520);
+            Draw(creationAnchorX, y, right: true);
+            Draw(rulerRight + 80f, y, right: true);
+            float creationScroll = (float)scrollOffset.GetValue(timeline)!;
+            int creationEnd = Region().End;
+            Draw(rulerRight + 80f, y, right: true);
+            Draw(rulerRight + 80f, y, right: true);
+            Check((float)scrollOffset.GetValue(timeline)! > creationScroll,
+                "Creating a region scrolls right while held beyond the ruler edge");
+            Check(Region().End > creationEnd, "A stationary right-edge drag continues moving the new endpoint");
+            Equal(73, timeline.CurrentFrame, "Edge scrolling during region creation preserves the playhead");
+            Draw(rulerRight + 80f, y);
+            float releasedCreationScroll = (float)scrollOffset.GetValue(timeline)!;
+            Draw(rulerRight + 80f, y);
+            Near(releasedCreationScroll, (float)scrollOffset.GetValue(timeline)!,
+                "Creation edge scrolling stops after releasing the drag");
+
+            SetRegion(2520, 2530);
+            pendingScroll.SetValue(timeline, 5000f);
+            Draw();
+            Draw();
+            Draw();
+            y = RulerY();
+            float edgeScrollHandleX = RulerX(2520);
+            Draw(edgeScrollHandleX, y, left: true);
+            Draw(RulerLeft() - 80f, y, left: true);
+            float resizeScroll = (float)scrollOffset.GetValue(timeline)!;
+            int resizedStart = Region().Start;
+            Draw(RulerLeft() - 80f, y, left: true);
+            Draw(RulerLeft() - 80f, y, left: true);
+            Check((float)scrollOffset.GetValue(timeline)! < resizeScroll,
+                "Resizing a region scrolls left while held beyond the ruler edge");
+            Check(Region().Start < resizedStart, "A stationary left-edge drag continues moving the existing endpoint");
+            Equal(73, timeline.CurrentFrame, "Edge scrolling during region resizing preserves the playhead");
+            Draw(RulerLeft() - 80f, y);
+            float releasedResizeScroll = (float)scrollOffset.GetValue(timeline)!;
+            Draw(RulerLeft() - 80f, y);
+            Near(releasedResizeScroll, (float)scrollOffset.GetValue(timeline)!,
+                "Resize edge scrolling stops after releasing the drag");
+
+            pendingScroll.SetValue(timeline, 0f);
+            Draw();
+            Draw();
+            Draw();
+            float contextX = RulerX(40);
+            Draw(contextX, y, right: true);
+            Draw(contextX, y);
+            Check(ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopupId | ImGuiPopupFlags.AnyPopupLevel),
+                "Right-click without dragging still opens the ruler context menu");
         }
         finally
         {
@@ -599,6 +852,179 @@ internal static partial class Program
             var key = keys.Single(key => key.Frame == address.Frame);
             selected.Add(key);
             owners.Add(key, (address.Object, address.Path));
+        }
+    }
+
+    private static unsafe void FramesTextMeshKeyframes(Fixture fixture)
+    {
+        var previous = ImGui.GetCurrentContext();
+        var context = ImGui.CreateContext();
+        SelectionManager.Instance.ClearSelection();
+        try
+        {
+            var io = ImGui.GetIO();
+            io.IniFilename = null;
+            io.LogFilename = null;
+            io.DisplaySize = new System.Numerics.Vector2(1000, 1800);
+            io.DeltaTime = 1f / 60f;
+            io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures;
+            var obj = Node("Text mesh");
+            obj.ObjectType = "Text Mesh";
+            obj.SpawnCategory = "Primitives";
+            obj.TextMeshBaseString = "Base text";
+            obj.TextMeshStringOverride = "";
+            var timeline = FramesTimeline(obj);
+            timeline.SetCurrentFrame(7);
+            var panel = new PropertiesPanel { Viewport = timeline.Viewport, Timeline = timeline };
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            typeof(PropertiesPanel).GetField("_currentObject", flags)!.SetValue(panel, obj);
+            var contextPath = typeof(PropertiesPanel).GetField("_ctxPropertyPath", flags)!;
+            var openContext = typeof(PropertiesPanel).GetField("_openPropContextMenu", flags)!;
+            var drawProperties = typeof(PropertiesPanel).GetMethod("RenderObjectProperties", flags)!;
+            var drawContext = typeof(PropertiesPanel).GetMethod("RenderPropertyContextMenu", flags)!;
+            string addKeyLabel = Localization.Label("text.panel.properties.add_keyframe_at_current_frame",
+                "Add Keyframe at Current Frame");
+            bool showContext = false;
+            uint hovered = 0, addKeyId = 0;
+            System.Numerics.Vector2 popupPosition = default, popupSize = default;
+            void Draw(float x = -100, float y = -100, bool left = false, bool right = false)
+            {
+                io.AddMousePosEvent(x, y);
+                io.AddMouseButtonEvent(0, left);
+                io.AddMouseButtonEvent(1, right);
+                ImGui.NewFrame();
+                ImGui.SetNextWindowPos(new System.Numerics.Vector2(10, 10), ImGuiCond.Always);
+                ImGui.SetNextWindowSize(new System.Numerics.Vector2(700, 1700), ImGuiCond.Always);
+                ImGui.Begin("Text mesh properties");
+                if (ImGui.BeginTabBar("Text mesh properties tabs") &&
+                    ImGui.BeginTabItem(Localization.Label("text.common.object", "Object")))
+                {
+                    ImGui.BeginChild("##ObjectProperties", System.Numerics.Vector2.Zero, ImGuiChildFlags.AlwaysUseWindowPadding);
+                    ImGui.GetStateStorage().SetInt(ImGui.GetID(Localization.Label("text.common.text_mesh", "Text Mesh")), 1);
+                    drawProperties.Invoke(panel, null);
+                    ImGui.EndChild();
+                    ImGui.EndTabItem();
+                    ImGui.EndTabBar();
+                }
+                if ((bool)openContext.GetValue(panel)!)
+                {
+                    openContext.SetValue(panel, false);
+                    if (showContext)
+                    {
+                        typeof(PropertiesPanel).GetField("_propertyContextObject", flags)!.SetValue(panel, obj);
+                        ImGui.OpenPopup("##prop_keyframe_ctx");
+                    }
+                }
+                if (showContext)
+                {
+                    drawContext.Invoke(panel, null);
+                    if (ImGui.BeginPopup("##prop_keyframe_ctx"))
+                    {
+                        popupPosition = ImGui.GetWindowPos();
+                        popupSize = ImGui.GetWindowSize();
+                        addKeyId = ImGui.GetID(addKeyLabel);
+                        ImGui.EndPopup();
+                    }
+                }
+                hovered = context.HoveredId;
+                ImGui.End();
+                ImGui.Render();
+            }
+
+            Draw();
+            Draw();
+            float overrideY = -1;
+            for (int y = 50; y < 1650; y += 3)
+            {
+                contextPath.SetValue(panel, null);
+                Draw(45, y, right: true);
+                bool found = (string?)contextPath.GetValue(panel) == "text.string";
+                Draw();
+                if (found) { overrideY = y; break; }
+            }
+            Check(overrideY >= 0, "String Override exposes a property context menu");
+            showContext = true;
+            Draw(45, overrideY, right: true);
+            Draw(45, overrideY);
+            Draw();
+            float addKeyY = -1;
+            for (int y = (int)popupPosition.Y + 4; y < popupPosition.Y + popupSize.Y - 4; y++)
+            {
+                Draw(popupPosition.X + 20, y);
+                if (hovered == addKeyId) { addKeyY = y; break; }
+            }
+            Check(addKeyY >= 0, "String Override menu offers manual keying");
+            Draw(popupPosition.X + 20, addKeyY, left: true);
+            Draw(popupPosition.X + 20, addKeyY);
+            Draw();
+            Equal("", obj.Keyframes["text.string"].Single(key => key.Frame == 7).Value,
+                "Manual key preserves an empty String Override instead of capturing Base String");
+
+            var propertyPaths = (IEnumerable<string>)typeof(Timeline).GetMethod("GetKeyframePropertyPaths",
+                BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [obj])!;
+            foreach (string path in new[] { "text.string", "text.font", "text.extruded", "text.extrusion_depth",
+                         "text.face_camera", "text.horizontal_alignment", "text.vertical_alignment", "text.antialiasing",
+                         "text.font_size", "text.outline_enabled", "text.outline_thickness", "text.outline.r",
+                         "text.outline.g", "text.outline.b", "text.outline.a" })
+                Check(propertyPaths.Contains(path), $"Text Mesh whole-object keying includes {path}");
+            Check(!propertyPaths.Contains("text.base_string"), "Base String is not a keyframe channel");
+
+            typeof(Timeline).GetField("_autoKeyframe", flags)!.SetValue(timeline, true);
+            timeline.SetCurrentFrame(10);
+            obj.TextMeshStringOverride = "Animated text";
+            timeline.RecordAutoKeyframe(obj, "text.string");
+            Equal("Animated text", obj.Keyframes["text.string"].Single(key => key.Frame == 10).Value,
+                "Auto-key records the String Override channel");
+
+            obj.TextMeshFontSize = 20f;
+            timeline.AddKeyframeForProperty(obj, "text.font_size", 0);
+            obj.TextMeshFontSize = 40f;
+            timeline.AddKeyframeForProperty(obj, "text.font_size", 10);
+            obj.TextMeshExtrusionDepth = 0.1f;
+            timeline.AddKeyframeForProperty(obj, "text.extrusion_depth", 0);
+            obj.TextMeshExtrusionDepth = 0.5f;
+            timeline.AddKeyframeForProperty(obj, "text.extrusion_depth", 10);
+            obj.TextMeshOutlineColor = GlmSharp.vec4.Zero;
+            foreach (string component in new[] { "r", "g", "b", "a" })
+                timeline.AddKeyframeForProperty(obj, $"text.outline.{component}", 0);
+            obj.TextMeshOutlineColor = new GlmSharp.vec4(0.2f, 0.4f, 0.6f, 0.8f);
+            foreach (string component in new[] { "r", "g", "b", "a" })
+                timeline.AddKeyframeForProperty(obj, $"text.outline.{component}", 10);
+            obj.TextMeshExtruded = false;
+            obj.TextMeshFaceCamera = false;
+            timeline.AddKeyframeForProperty(obj, "text.extruded", 0);
+            timeline.AddKeyframeForProperty(obj, "text.face_camera", 0);
+            obj.TextMeshExtruded = true;
+            obj.TextMeshFaceCamera = true;
+            timeline.AddKeyframeForProperty(obj, "text.extruded", 10);
+            timeline.AddKeyframeForProperty(obj, "text.face_camera", 10);
+
+            SelectionManager.Instance.SelectObject(obj);
+            typeof(Timeline).GetMethod("RebuildDisplayRows", flags)!.Invoke(timeline, null);
+            var rows = (List<TimelineProperty>)typeof(Timeline).GetField("_displayRows", flags)!.GetValue(timeline)!;
+            foreach (string path in new[] { "text.string", "text.extruded", "text.extrusion_depth", "text.face_camera" })
+                Check(rows.Any(row => row.Object == obj && row.PropertyPath == path), $"Timeline displays {path}");
+            Check(!rows.Any(row => row.PropertyPath == "text.base_string"), "Timeline has no Base String row");
+
+            timeline.SetCurrentFrame(5);
+            Equal("", timeline.GetPropertyValue(obj, "text.string"), "String Override holds the previous discrete value");
+            Equal("Base text", obj.GetEffectiveTextMeshString(), "Empty override falls back to Base String");
+            Near(30f, obj.TextMeshFontSize, "Font Size interpolates during playback");
+            Near(0.3f, obj.TextMeshExtrusionDepth, "Extrusion Depth interpolates during playback");
+            Near(0.1f, obj.TextMeshOutlineColor.x, "Outline Color interpolates during playback");
+            Check(!obj.TextMeshExtruded && !obj.TextMeshFaceCamera, "Text toggles hold their earlier values between keys");
+            timeline.SetCurrentFrame(10);
+            Equal("Animated text", timeline.GetPropertyValue(obj, "text.string"), "String Override applies at its key");
+            Check(obj.TextMeshExtruded && obj.TextMeshFaceCamera, "Extrusion and Face Camera apply at their keys");
+            timeline.SetCurrentFrame(0);
+            Equal("", timeline.GetPropertyValue(obj, "text.string"), "Backward seeking restores the empty override");
+            Equal("Base text", obj.TextMeshBaseString, "Timeline playback never animates Base String");
+        }
+        finally
+        {
+            SelectionManager.Instance.ClearSelection();
+            ImGui.DestroyContext(context);
+            ImGui.SetCurrentContext(previous);
         }
     }
 

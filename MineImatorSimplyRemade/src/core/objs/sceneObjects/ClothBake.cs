@@ -2,12 +2,13 @@ using GlmSharp;
 
 namespace MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
-/// <summary>Saved local-space positions, indexed by timeline frame from zero.</summary>
+/// <summary>Saved local-space positions, indexed from the bake's start frame.</summary>
 public sealed class ClothBake
 {
     public const long MaxBytes = 256L * 1024 * 1024;
     public string Id { get; init; } = Guid.NewGuid().ToString("N");
     public float Framerate { get; init; }
+    public int StartFrame { get; init; }
     public ClothSettings Settings { get; init; } = new();
     public int[] MeshVertexCounts { get; init; } = [];
     public float[][] Frames { get; init; } = [];
@@ -15,7 +16,7 @@ public sealed class ClothBake
     public void Validate()
     {
         if (!Guid.TryParseExact(Id, "N", out _) || !float.IsFinite(Framerate) || Framerate is < 1 or > 120 ||
-            Settings == null || MeshVertexCounts == null || MeshVertexCounts.Length == 0 ||
+            StartFrame < 0 || Settings == null || MeshVertexCounts == null || MeshVertexCounts.Length == 0 ||
             MeshVertexCounts.Any(n => n < 0) || Frames == null || Frames.Length == 0)
             throw new InvalidDataException("Invalid saved cloth bake.");
         Settings.Validate();
@@ -34,7 +35,7 @@ public sealed class ClothBake
         int offset = 0;
         for (int i = 0; i < mesh; i++) offset += MeshVertexCounts[i] * 3;
         var positions = new vec3[MeshVertexCounts[mesh]];
-        var data = Frames[frame];
+        var data = Frames[SimulationBakeRange.SampleIndex(frame, StartFrame, Frames.Length)];
         for (int i = 0; i < positions.Length; i++, offset += 3)
             positions[i] = new(data[offset], data[offset + 1], data[offset + 2]);
         return positions;

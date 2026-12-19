@@ -24,6 +24,7 @@ public partial class PropertiesPanel
         ImGui.Separator();
         changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.shadows", "Shadows"), ref ShadowsEnabled);
         RegisterProjectPropertyContext(nameof(ShadowsEnabled));
+        changed |= RenderTransparentShadowSetting();
         ImGui.BeginDisabled(!ShadowsEnabled);
         changed |= ShadowBufferCombo("Sun lamps", ref SunShadowBufferSize);
         RegisterProjectPropertyContext(nameof(SunShadowBufferSize));
@@ -48,5 +49,17 @@ public partial class PropertiesPanel
         if (!changed) return;
         WriteProjectSettingsToManifest(ProjectManager.Instance.Manifest);
         ProjectManager.Instance.SetDirty(true);
+    }
+
+    private bool RenderTransparentShadowSetting()
+    {
+        ImGui.BeginDisabled(!ShadowsEnabled);
+        bool changed = ImGui.Checkbox(Localization.Label("text.panel.properties.transparent_shadows", "Transparent Shadows"),
+            ref TransparentShadows);
+        RegisterProjectPropertyContext(nameof(TransparentShadows));
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Localization.T("text.panel.properties.transparent_shadows_help"));
+        ImGui.EndDisabled();
+        return changed;
     }
 }

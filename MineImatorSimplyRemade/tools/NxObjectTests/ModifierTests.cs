@@ -7,6 +7,7 @@ using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -480,18 +481,11 @@ internal static partial class Program
 
     private static unsafe void ModifierShakeGraphics(Fixture f)
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "Shake GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Shake graphics regression", null, null);
-        Check(window != null, "Shake OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Shake graphics regression", 64, 64);
+        Check(glContext != null, "Shake OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var preview = new PreviewRenderer(gl, 160) { Distance = 3, AutoRotateSpeed = 0 };
             using var mesh = new Mesh(gl,
                 [new(-0.15f, 0, 0), new(0.15f, 0, 0), new(0.15f, 1, 0), new(-0.15f, 1, 0)],
@@ -555,8 +549,7 @@ internal static partial class Program
         }
         finally
         {
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 
@@ -905,6 +898,7 @@ internal static partial class Program
         typeof(PropertiesPanel).GetField("_currentObject", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(panel, obj);
         var get = typeof(Timeline).GetMethod("GetPropertyValue", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var set = typeof(Timeline).GetMethod("SetPropertyValue", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        void Set(string path, object value) => set.Invoke(timeline, [obj, path, value, null]);
         var contextGet = typeof(PropertiesPanel).GetMethod("GetContextPropertyValue", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var contextSet = typeof(PropertiesPanel).GetMethod("ApplyContextPropertyValues", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var paths = typeof(Timeline).GetMethod("GetKeyframePropertyPaths", BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -958,16 +952,16 @@ internal static partial class Program
         timeline.AddKeyframeForProperty(obj, $"{prefix}.axis", 0);
         timeline.AddKeyframeForProperty(obj, $"{prefix}.enabled", 0);
         timeline.AddKeyframeForProperty(obj, $"{prefix}.scale.x", 0);
-        set.Invoke(timeline, [obj, $"{prefix}.distance", 4f]);
-        set.Invoke(timeline, [obj, $"{prefix}.count", 5f]);
-        set.Invoke(timeline, [obj, $"{prefix}.axis", 2f]);
-        set.Invoke(timeline, [obj, $"{prefix}.enabled", 0f]);
-        set.Invoke(timeline, [obj, $"{prefix}.scale.x", 0.5f]);
-        set.Invoke(timeline, [obj, $"{prefix}.target", ""]);
-        set.Invoke(timeline, [obj, followEnabled, 0f]);
-        set.Invoke(timeline, [obj, $"{prefix}.radial.radius", 4f]);
-        set.Invoke(timeline, [obj, $"{prefix}.radial.axis", 2f]);
-        set.Invoke(timeline, [obj, $"{prefix}.radial.enabled", 0f]);
+        Set($"{prefix}.distance", 4f);
+        Set($"{prefix}.count", 5f);
+        Set($"{prefix}.axis", 2f);
+        Set($"{prefix}.enabled", 0f);
+        Set($"{prefix}.scale.x", 0.5f);
+        Set($"{prefix}.target", "");
+        Set(followEnabled, 0f);
+        Set($"{prefix}.radial.radius", 4f);
+        Set($"{prefix}.radial.axis", 2f);
+        Set($"{prefix}.radial.enabled", 0f);
         foreach (string channel in new[] { "distance", "count", "axis", "enabled", "scale.x", "target", "radial.radius", "radial.axis", "radial.enabled" })
             timeline.AddKeyframeForProperty(obj, $"{prefix}.{channel}", 10);
         timeline.AddKeyframeForProperty(obj, followEnabled, 10);
@@ -1348,12 +1342,13 @@ internal static partial class Program
             "Follow Path remains a base-transform modifier after reordering");
         var timeline = new Timeline();
         var set = typeof(Timeline).GetMethod("SetPropertyValue", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        void Set(string path, object value) => set.Invoke(timeline, [obj, path, value, null]);
         foreach (bool closed in new[] { false, true })
         {
             path.Settings = path.Settings with { Closed = closed };
             foreach (float offset in new[] { -3f, 7f, 30f })
             {
-                set.Invoke(timeline, [obj, "path_follow.offset", offset]);
+                Set("path_follow.offset", offset);
                 InverseKinematicsSolver.Evaluate(roots);
                 var moved = new ModifierEvaluation(roots);
                 for (int i = 0; i < 4; i++)
@@ -1390,8 +1385,8 @@ internal static partial class Program
             "Follow Path remains active with array disabled");
         obj.Modifiers.RemoveAt(1);
         InverseKinematicsSolver.Evaluate(roots);
-        set.Invoke(timeline, [obj, "path_follow.target", path.ObjectId]);
-        set.Invoke(timeline, [obj, "path_follow.offset", 5f]);
+        Set("path_follow.target", path.ObjectId);
+        Set("path_follow.offset", 5f);
         Check(obj.FollowPathModifier == null && !obj.IsFollowingPath, "Removed follower is not recreated by timeline evaluation");
     }
 
@@ -1590,18 +1585,11 @@ internal static partial class Program
 
     private static unsafe void ModifierGraphics(string? modelPath = null)
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Array smoke test", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Array smoke test", 64, 64);
+        Check(glContext != null, "OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var ubo = new SceneUniformBuffer(gl);
             Mesh.SceneUBO = ubo;
             Mesh.ShadowsEnabled = false;
@@ -1861,6 +1849,6 @@ internal static partial class Program
                 Mesh.SceneUBO = null;
             }
         }
-        finally { glfw.DestroyWindow(window); glfw.Terminate(); }
+        finally { glContext!.Dispose(); }
     }
 }

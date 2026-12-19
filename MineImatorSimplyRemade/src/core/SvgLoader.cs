@@ -22,12 +22,7 @@ public static class SvgLoader
         SvgImage image = LoadEmbedded(resourceName, size);
         uint texture = gl.GenTexture();
         gl.BindTexture(GLEnum.Texture2D, texture);
-        fixed (byte* pixels = image.Data)
-        {
-            gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8,
-                (uint)image.Width, (uint)image.Height, 0,
-                PixelFormat.Rgba, GLEnum.UnsignedByte, pixels);
-        }
+        graphics.VeldridTextureAssets.Upload(gl, texture, image.Data, (uint)image.Width, (uint)image.Height, linear: true);
         gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Linear);
         gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)TextureMagFilter.Linear);
         gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)TextureWrapMode.ClampToEdge);

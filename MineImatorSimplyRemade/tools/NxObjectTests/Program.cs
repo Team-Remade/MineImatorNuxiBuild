@@ -10,8 +10,10 @@ using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
+using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -25,6 +27,185 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         SelectionManager.Initialize();
+        if (args.Contains("--sdl-input", StringComparer.Ordinal))
+        {
+            try
+            {
+                SdlInputTests();
+                Console.WriteLine("PASS SDL mouse and wheel input reaches ImGui");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        // Keep compiled Veldrid material variants out of the developer's cache; reruns reuse this one.
+        MineImatorSimplyRemade.core.graphics.VeldridMaterialShaders.CacheDirectory =
+            Path.Combine(Path.GetTempPath(), "NxObjectTests", "veldrid-material-cache");
+        if (args.Contains("--shader-cache-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                int selectorIndex = Array.IndexOf(args, "--shader-cache-graphics");
+                string? packagedCachePath = selectorIndex + 1 < args.Length &&
+                                            !args[selectorIndex + 1].StartsWith("--", StringComparison.Ordinal)
+                    ? args[selectorIndex + 1]
+                    : null;
+                string? outputCachePath = null;
+                int outputCacheIndex = Array.IndexOf(args, "--shader-cache-output");
+                if (outputCacheIndex >= 0)
+                {
+                    if (outputCacheIndex + 1 >= args.Length ||
+                        args[outputCacheIndex + 1].StartsWith("--", StringComparison.Ordinal))
+                        throw new ArgumentException("--shader-cache-output requires a file path.");
+                    outputCachePath = args[outputCacheIndex + 1];
+                }
+                NuxTShaderVariant variant = NuxTShaderVariant.Basic;
+                int variantIndex = Array.IndexOf(args, "--shader-cache-variant");
+                if (variantIndex >= 0 && (variantIndex + 1 >= args.Length ||
+                    !Enum.TryParse(args[variantIndex + 1], true, out variant) || !Enum.IsDefined(variant)))
+                    throw new ArgumentException("--shader-cache-variant requires Basic, SurfaceGraphs or Volumes.");
+                ShaderProgramCacheGraphics(packagedCachePath, outputCachePath, variant);
+                Console.WriteLine("PASS Built-in shader compilation, binary reload pixel parity and cache reuse");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        if (args.Contains("--shader-cache", StringComparer.Ordinal))
+        {
+            try
+            {
+                ShaderProgramCacheCpu();
+                NuxTShaderVariantCpuTests();
+                Console.WriteLine("PASS Shader cache catalog, source fingerprints, driver matching, malformed data and I/O fallback");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        bool nuxtImagesOnly = args.Contains("--nuxt-images-graphics", StringComparer.Ordinal);
+        if (nuxtImagesOnly || args.Contains("--nuxt-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                RunNuxTGraphicsTests(nuxtImagesOnly);
+                Console.WriteLine(nuxtImagesOnly
+                    ? "PASS NuxT shader graph node-owned image RGB and alpha"
+                    : "PASS NuxT compute tracing, large-scene paging, CPU pixel parity, accumulation and reset");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        if (args.Contains("--nuxt-optics-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                RunNuxTOpticsGraphicsTests();
+                Console.WriteLine("PASS NuxT GPU reflection and refraction match the CPU scene reference");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        int perfProject = Array.IndexOf(args, "--perf-project");
+        if (perfProject >= 0)
+        {
+            try
+            {
+                if (perfProject + 1 >= args.Length)
+                    throw new ArgumentException("--perf-project requires an .nxProj path or project folder.");
+                int Arg(int offset, int fallback) => perfProject + offset < args.Length &&
+                    int.TryParse(args[perfProject + offset], out int value) ? value : fallback;
+                string? capturePath = perfProject + 6 < args.Length ? args[perfProject + 6] : null;
+                Veldrid.GraphicsBackend? nativeBackend = perfProject + 7 >= args.Length ? null : args[perfProject + 7].ToLowerInvariant() switch
+                {
+                    "vulkan" => Veldrid.GraphicsBackend.Vulkan,
+                    _ => throw new ArgumentException("--perf-project backend must be 'vulkan'.")
+                };
+                PerfProject(args[perfProject + 1], Arg(2, 60), (uint)Arg(3, 1280), (uint)Arg(4, 720), Arg(5, 0),
+                    capturePath, nativeBackend);
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        int nuxtProject = Array.IndexOf(args, "--nuxt-project");
+        if (nuxtProject >= 0)
+        {
+            try
+            {
+                if (nuxtProject + 1 >= args.Length)
+                    throw new ArgumentException("--nuxt-project requires an .nxProj path or project folder.");
+                RunNuxTProject(args[nuxtProject + 1]);
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        if (args.Contains("--nuxt-viewport", StringComparer.Ordinal))
+        {
+            try
+            {
+                RunNuxTViewportPreparationTests();
+                Console.WriteLine("PASS NuxT viewport scan lifecycle and cached-image invalidation");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        if (args.Contains("--nuxt-emission", StringComparer.Ordinal))
+        {
+            try
+            {
+                RunNuxTEmissionTests();
+                Console.WriteLine("PASS NuxT emissive triangle lighting and occlusion");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        if (args.Contains("--nuxt", StringComparer.Ordinal))
+        {
+            try
+            {
+                RunNuxTTests();
+                Console.WriteLine("PASS NuxT intersections, lighting, deterministic sampling and progressive cancellation");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
         if (args.Contains("--resourcepack-animation-graphics", StringComparer.Ordinal))
         {
             try
@@ -110,6 +291,20 @@ internal static partial class Program
                 if (clothProject + 1 >= args.Length) throw new ArgumentException("--cloth-project requires an .nxProj path.");
                 ClothProjectWelds(args[clothProject + 1]);
                 Console.WriteLine("PASS Supplied project's cloth region welds and bake");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        if (args.Contains("--build-mode-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                BuildModeGraphics();
+                Console.WriteLine("PASS Build Mode uploaded meshes, undo and redo, and portable export");
                 return 0;
             }
             catch (Exception exception)
@@ -246,12 +441,40 @@ internal static partial class Program
                 return 1;
             }
         }
+        if (args.Contains("--ctm-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                CtmGraphics();
+                Console.WriteLine("PASS Connected texture rules, tiled blocks, schematic terrain and world previews");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
         if (args.Contains("--opaque-leaves-graphics", StringComparer.Ordinal))
         {
             try
             {
                 OpaqueLeavesGraphics();
                 Console.WriteLine("PASS Opaque leaf GPU textures, live toggling, restoration and connected textures");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        if (args.Contains("--transparent-shadows-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                TransparentShadowGraphics();
+                Console.WriteLine("PASS Transparent shadow opacity, color transmission, layered depth, alpha masks and point maps");
                 return 0;
             }
             catch (Exception exception)
@@ -279,6 +502,20 @@ internal static partial class Program
             try
             {
                 BlockRotationGraphics();
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
+        if (args.Contains("--indirect-lighting-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                IndirectLightingGraphics();
+                Console.WriteLine("PASS Screen-space bounce radiance, GI target sizes and full-resolution compositing");
                 return 0;
             }
             catch (Exception exception)
@@ -439,9 +676,11 @@ internal static partial class Program
             ("Frames ImGui timeline context menu and localization", FramesContextMenu),
             ("Frames interpolation families, Bezier controls, selection and persistence", FramesInterpolation),
             ("Frames timeline length survives refresh and extends for real keys", FramesTimelineLength),
+            ("Frames Text Mesh properties key, interpolate, hold discrete values and seek backward", FramesTextMeshKeyframes),
             ("Frames backward seeking before first keys matches export", FramesBackwardSeekBeforeFirstKey),
             ("Frames timeline maximum accepts typed edits without losing focus", FramesTimelineMaxInput),
             ("Frames timeline hover navigation and wheel zoom", FramesTimelineShortcuts),
+            ("Frames playback region handles resize without seeking", FramesPlaybackRegionResize),
             ("Frames retiming pivots, bounds, collisions, cancellation and undo", FramesRetiming),
             ("Frames retiming ImGui scale and stretch gestures", FramesRetimingInput),
             ("Visibility appearance right-click manual keys and multi-selection auto keys", VisibilityControls),
@@ -461,6 +700,9 @@ internal static partial class Program
             ("Snap actual transforms, Ctrl/Shift, group center and parent conversion", SnapTransforms),
             ("Snap face alignment, restoration, constraints and snapshot lifecycle", SnapAlignment),
             ("Snap scale and rotation increments through actual gizmo drags", SnapScaleRotation),
+            ("Snap rotation gizmo preserves winding through branch cuts and full turns", SnapRotationWinding),
+            ("Snap rotation edits preserve authored bone angles through keyframes and save", SnapAuthoredRotation),
+            ("Snap local gizmo axes with a multiple selection", SnapLocalMultiSelection),
             ("Snap viewport geometry collection, selection exclusion, hidden objects and pivots", SnapSceneCollection),
             ("Snap settings ImGui controls and localization", SnapControls),
             ("Snap input ownership, physical modifiers and overlay cancellation", SnapInput),
@@ -471,7 +713,14 @@ internal static partial class Program
             ("Backup interval boundaries, deferred capture, disable and project switching", BackupScheduling),
             ("Backup retention, changed limits and project isolation", BackupRetention),
             ("Backup failed capture/write preserves saves, rotation and retry interval", BackupFailures),
+            ("Schematic placement, legacy carpets and door metadata", SchematicPlacementRegression),
+            ("Build Mode grid alignment, picking and state interactions", BuildModeGridRegression),
+            ("Build Mode side inventory assigns blocks to the active slot", BuildModeInventoryControls),
+            ("Build Mode edits a bundled legacy schematic", BuildModeBundledSchematic),
+            ("Build Mode places and pairs both bed halves in all four directions", BuildModeBedPlacement),
+            ("Schematic fixtures parse and all used blocks have mappings/assets", SchematicFixtureAudit),
             ("Camera spawn local properties and view transforms without cursor placement", CameraSpawnTransforms),
+            ("Camera render distance uses 16 px per metre, clips and persists", CameraRenderDistance),
             ("Camera orbit defaults, transforms, look-at, poles and parented navigation", CameraOrbitTransforms),
             ("Camera orbit project/archive/library, duplication, undo and dirty detection", CameraOrbitPersistence),
             ("Camera orbit timeline discovery, read/write, interpolation and seeking", CameraOrbitTimeline),
@@ -485,6 +734,7 @@ internal static partial class Program
             ("Enchantment glint MI resource mapping, persistence, packaging, inheritance and duplication", EnchantmentGlintPersistence),
             ("Material color operations persistence, inheritance, undo and timeline", MaterialColorPersistence),
             ("Shader graph links, persistence and duplication", ShaderGraphPersistence),
+            ("Shader graph fog volume output, path node, output swapping and persistence", ShaderGraphFogVolume),
             ("Shader graph canvas socket interactions", ShaderGraphControls),
             ("Shader graph editor keyboard shortcuts edit nodes, not scene objects", ShaderGraphShortcuts),
             ("Material color operations controls, keyframe menus and multi-selection", MaterialColorControls),
@@ -499,14 +749,21 @@ internal static partial class Program
             ("Outline ImGui conditional normal-pass controls", OutlineControls),
             ("Pixelate persistence, independent copies, undo and timeline", PixelatePersistence),
             ("Pixelate ImGui pixel-size slider", PixelateControls),
+            ("Motion blur settings, persistence, copies, dirty fingerprint and keyframes", MotionBlurPersistence),
+            ("Motion blur neighboring-frame sampling, restoration, frame zero and camera cuts", MotionBlurSampling),
+            ("Motion blur ImGui shutter-angle slider", MotionBlurControls),
             ("Heat distort persistence, independent copies, undo and timeline", HeatDistortPersistence),
             ("Heat distort ImGui percentage sliders", HeatDistortControls),
+            ("VHS defaults, signed controls, persistence, duplication and timeline", VhsPersistence),
+            ("VHS ImGui percentage sliders", VhsControls),
             ("Cinematic bars persistence, independent copies, undo and timeline", CinematicBarsPersistence),
             ("Cinematic bars ImGui sliders and color picker", CinematicBarsControls),
             ("Chromatic aberration ImGui percentage sliders and checkbox", ChromaticAberrationControls),
             ("Wind defaults, project/object persistence, duplication, undo, animation and classification", WindPersistence),
             ("Biome catalog, independent custom colors, project persistence and reset", BiomeSettings),
             ("Opaque leaf defaults, persistence, texture selection and pixels", OpaqueLeavesSettings),
+            ("Transparent shadows defaults, project persistence, cache invalidation and ImGui checkbox", TransparentShadowSettings),
+            ("Indirect lighting defaults and project persistence", IndirectLightingSettings),
             ("Textured sky defaults, project persistence and background animation", SkySettings),
             ("Transparent background defaults, persistence and MOV extension", TransparencySettings),
             ("UI scale persistence, limits, fonts, metrics and independent contexts", UiScaleTests),
@@ -523,6 +780,7 @@ internal static partial class Program
             ("MI import Simply Upscaled icospheres and tori", MiImportShapes),
             ("MI import background colors, toggles, sparse keys, easing and persistence", MiImportBackground),
             ("MI import embedded particle presets, controls and references", MiImportParticles),
+            ("MI import path-based particle regions", MiImportParticlePathRegion),
             ("MI import unsupported particles report warnings and retain other objects", MiImportWarnings),
             ("MI import native lights, cameras, text, effect animation and persistence", MiImportNativeObjects),
             ("MI import scenery cache priority, missing schematics and fallback", MiImportScenery),
@@ -576,6 +834,12 @@ internal static partial class Program
             ("Missing animated texture preserves atomic destination", MissingAnimatedTexture),
             ("Animated texture manifest path validation", AnimatedTextureTraversal),
             ("Animated font dependency closure and built-in sentinel", AnimatedFont),
+            ("Bend IK all-axis target rotations beyond 90 degrees with scaled parenting", BendIkRotations),
+            ("Bend IK single/two-axis subsets match brute-force rotation fits", BendIkAxisSubsets),
+            ("Bend IK limits, inversion, influence, immutable channels and no drift", BendIkBlendLimits),
+            ("Bend IK reset, dependency ordering and cycles", BendIkLifecycleDependencies),
+            ("Bend IK archive, clone, fingerprint and timeline channels", BendIkPersistenceTimeline),
+            ("MI import Bend IK channels, null target keys and unsupported owners", MiImportBendIk),
             ("Rotation-to-bend world axes, multiplier, degree offset, blend and no drift", RotationBendMapping),
             ("Rotation-to-bend disabled and missing target reset evaluated pose", RotationBendReset),
             ("Rotation-to-bend limits, inversion and unsupported axes", RotationBendLimits),
@@ -617,6 +881,8 @@ internal static partial class Program
             ("Rigid body viewport bake, playback override, staleness, start frame, clearing and persistence", RigidBodyViewportBakeAndPlayback),
             ("Rigid body keyframed Animated handoff keeps momentum", RigidBodyAnimatedHandoff),
             ("Rigid body coupled fluid bake, floating playback, staleness and persistence", RigidBodyFluidBake),
+            ("Rigid body independent fluid inclusive range and hold", RigidBodyIndependentFluidRange),
+            ("Rigid body ragdoll handoff, joints, collisions and saved tracks", RigidBodyRagdollRange),
             ("IK long chains reach smoothly and repeat on seeking", IkLongChains),
             ("IK long-chain locks, poles, influence and degenerate targets", IkLongChainControls),
             ("IK long-chain bend limits and participation", IkLongChainBends),
@@ -667,9 +933,14 @@ internal static partial class Program
             ("All 15 bundled particle presets, assets and finite simulation", ParticleBundled),
             ("Particle spawn menu selection, search and all provided presets", ParticleSpawnMenu),
             ("Particle per-minute rate, multi-type burst, restart and amount limit", ParticleEmission),
+            ("Particle terrain box coordinates and rigid burst layout", ParticleTerrainDebris),
+            ("Particle terrain outline and viewport handle input", ParticleTerrainDebrisHandles),
             ("Particle project performance caps, same-frame restart and authored amounts", ParticlePerformanceLimits),
             ("Particle random ranges, per-axis motion, color, alpha and scale", ParticleParameters),
             ("Particle regions, ground/custom/sphere bounds, bounce and destruction", ParticleCollisions),
+            ("Particle rigid block bounce and independent smoke motion", ParticleRigidBodyMotion),
+            ("Particle impact splashes, timeline replay and scene template references", ParticleImpactFollowUp),
+            ("Particle lifetime follow-ups, continuous effects and bounded chains", ParticleLifetimeFollowUp),
             ("Particle animation frames, reverse, loop, ping-pong and destruction", ParticleAnimation),
             ("Particle deterministic fixed-step seek, freeze and runtime cleanup", ParticleRuntime),
             ("Particle active sprite save/load excludes runtime roots and library entries", ParticleRuntimePersistence),
@@ -680,12 +951,15 @@ internal static partial class Program
             ("World importer asynchronous preview scheduling, cancellation and errors", WorldPreviewScheduling),
             ("World importer player position from legacy and 26.1+ Java saves", WorldPlayerPositionReading),
             ("World importer large selection limits, filtering and schematic roundtrip", WorldLargeSelection),
-            ("World importer default block states for 26.1+ bare palette entries", WorldDefaultBlockStates)
+            ("World importer default block states for 26.1+ bare palette entries", WorldDefaultBlockStates),
+            ("Veldrid GLSL adapter sources match the embedded raster binaries", VeldridGlslAdapterCompile)
         ];
         if (args.Contains("--ik", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("IK ", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--meshcache", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Meshcache ", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--biome", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Biome catalog", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--world-player", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("World importer player", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--world-large", StringComparer.Ordinal))
@@ -698,6 +972,10 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Block model", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--visibility", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Visibility", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--transparent-shadows", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Transparent shadows ", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--indirect-lighting", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Indirect lighting ", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--property-reset", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Property reset", StringComparison.Ordinal) ||
                 test.Name.StartsWith("Modifier ImGui context menu", StringComparison.Ordinal)).ToArray();
@@ -717,6 +995,14 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Snap ", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--camera-spawn", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Camera spawn", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--camera-render-distance", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Camera render distance", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--schematic-placement", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Schematic placement", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--build-mode", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Build Mode", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--schematic-fixtures", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Schematic fixtures", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--camera-orbit", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Camera orbit", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--camera-blades", StringComparer.Ordinal))
@@ -727,14 +1013,18 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Camera material", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--camera-material-graphics", StringComparer.Ordinal))
             tests = [("Camera material GPU blend/mix, alpha, preview and export", CameraMaterialGraphics)];
+        if (args.Contains("--text-mesh-graphics", StringComparer.Ordinal))
+            tests = [("Text Mesh glyph size, multiline layout, alignment and dimensions", TextMeshGraphics)];
         if (args.Contains("--enchantment-glint", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Enchantment glint", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--enchantment-glint-graphics", StringComparer.Ordinal))
             tests = [("Enchantment glint GPU pixels, animation, alpha and disabled parity", EnchantmentGlintGraphics)];
         if (args.Contains("--material-colors", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Material color operations", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--instancing-graphics", StringComparer.Ordinal))
+            tests = [("Instanced scene draws match per-mesh pixels and every shading setting prevents merging", InstancingGraphics)];
         if (args.Contains("--material-colors-graphics", StringComparer.Ordinal))
-            tests = [("Material color operations GPU pixels, stacking, alpha, previews, export and D3D11", MaterialColorGraphics)];
+            tests = [("Material color operations GPU pixels, stacking, alpha, previews, export and Vulkan", MaterialColorGraphics)];
         if (args.Contains("--shader-graph", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Shader graph", StringComparison.Ordinal)).ToArray();
         int shaderGraphics = Array.IndexOf(args, "--shader-graph-graphics");
@@ -761,10 +1051,20 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Pixelate", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--pixelate-graphics", StringComparer.Ordinal))
             tests = [("Pixelate exact block dimensions, alpha, borders, previews and PNG export", PixelateGraphics)];
+        if (args.Contains("--motion-blur", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Motion blur", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--motion-blur-graphics", StringComparer.Ordinal))
+            tests = [("Motion blur camera reprojection pixels, no-ops, determinism and native parity", MotionBlurGraphics)];
         if (args.Contains("--heat-distort", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Heat distort", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--heat-distort-graphics", StringComparer.Ordinal))
             tests = [("Heat distort GPU controls, seeking, alpha, stacking, previews and PNG export", HeatDistortGraphics)];
+        if (args.Contains("--vhs", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("VHS", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--vhs-graphics", StringComparer.Ordinal))
+            tests = [("VHS GPU controls, no-op, alpha and timeline seeking", VhsGraphics)];
+        if (args.Contains("--vhs-native-graphics", StringComparer.Ordinal))
+            tests = [("VHS OpenGL and native fullscreen parity", VeldridVhsParity)];
         if (args.Contains("--cinematic-bars", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Cinematic bars", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--cinematic-bars-graphics", StringComparer.Ordinal))
@@ -813,6 +1113,9 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Frames ", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--copy-constraints", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Copy constraint ", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--bend-ik", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Bend IK ", StringComparison.Ordinal) ||
+                test.Name.StartsWith("MI import Bend IK ", StringComparison.Ordinal) || test.Run == CopyAxisControls).ToArray();
         if (args.Contains("--look-at-graphics", StringComparer.Ordinal))
             tests = [("Look At actual head front pixels and reciprocal camera aiming", LookAtGraphics)];
         if (args.Contains("--cloth", StringComparer.Ordinal))
@@ -849,6 +1152,32 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Item options", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--items-graphics", StringComparer.Ordinal))
             tests = [("Item options spawned settings, live 3D geometry, duplication and undo", ItemOptionsGraphics)];
+        if (args.Contains("--veldrid-glsl", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Veldrid GLSL", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--veldrid-post-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid post-process effects match their OpenGL references pixel for pixel", VeldridPostGraphics)];
+        if (args.Contains("--veldrid-overlay-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid editor overlays match the OpenGL reference", _ => RunVeldridGraphics(VeldridChecks.Overlays))];
+        if (args.Contains("--veldrid-picking-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid selection, surface placement and camera focus match OpenGL", _ => RunVeldridGraphics(VeldridChecks.Picking))];
+        if (args.Contains("--veldrid-materials-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid shader graphs, screen-space optics and fog volumes match OpenGL", _ => RunVeldridGraphics(VeldridChecks.Materials))];
+        if (args.Contains("--veldrid-presentation-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid texture ownership and native editor presentation", VeldridPresentationGraphics)];
+        if (args.Contains("--veldrid-camera-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid live camera feeds, preview windows and GL compatibility", f => VeldridPresentationGraphics(f, cameraOnly: true))];
+        if (args.Contains("--veldrid-nuxt-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid packaged NuxT compute dispatch and timing", _ => VeldridNuxTGraphics(args))];
+        if (args.Contains("--veldrid-export-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid image, video and progressive NuxT export", f => VeldridPresentationGraphics(f, cameraOnly: false, exportOnly: true))];
+        int miBenchmark = Array.IndexOf(args, "--mi-benchmark-project");
+        if (miBenchmark >= 0)
+        {
+            if (miBenchmark + 1 >= args.Length)
+                throw new ArgumentException("--mi-benchmark-project requires a .miproject path.");
+            string path = args[miBenchmark + 1];
+            tests = [("MI import benchmark project camera burn color", _ => MiImportProjectBurnColor(path))];
+        }
         int failures = 0;
         foreach (var test in tests)
         {
@@ -879,18 +1208,11 @@ internal static partial class Program
 
     private static unsafe void EffectGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization failed");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Procedural effect smoke test", null, null);
+        var glContext = SdlGlContext.TryCreate("Procedural effect smoke test", 64, 64);
         try
         {
-            Check(window != null, "OpenGL context creation failed");
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            Check(glContext != null, "OpenGL context creation failed");
+            using var gl = glContext!.CreateGL();
             using var ubo = new SceneUniformBuffer(gl);
             Mesh.SceneUBO = ubo;
             ubo.Upload(mat4.Identity, new vec3(0.1f), vec3.UnitY, vec3.Zero, vec3.UnitY, vec3.Zero,
@@ -962,8 +1284,7 @@ internal static partial class Program
         finally
         {
             Mesh.SceneUBO = null;
-            if (window != null) glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext?.Dispose();
         }
     }
 
@@ -1158,7 +1479,7 @@ internal static partial class Program
                 new() { Frame = 0, Value = control.Min }, new() { Frame = 10, Value = control.Max }
             };
             float expected = control.Discrete ? control.Min : (control.Min + control.Max) * 0.5f;
-            Near(expected, Convert.ToSingle(interpolate.Invoke(timeline, [keys, control.Path, 5, false])),
+            Near(expected, Convert.ToSingle(interpolate.Invoke(timeline, [keys, control.Path, 5])),
                 $"Interpolation {control.Path}");
         }
     }
@@ -1479,10 +1800,10 @@ internal static partial class Program
 
     private static void LookAtModelFacing(Fixture f)
     {
-        string steve = Path.GetFullPath(Path.Combine("MineImatorSimplyRemade", "data", "minecraft", "versions", "26.3",
+        string steve = Path.GetFullPath(Path.Combine("MineImatorSimplyRemade", "data", "minecraft", "versions", "26.4",
             "characters", "vanilla", "steve", "steve.mimodel"));
         if (!File.Exists(steve))
-            steve = Path.Combine(AppContext.BaseDirectory, "data", "minecraft", "versions", "26.3",
+            steve = Path.Combine(AppContext.BaseDirectory, "data", "minecraft", "versions", "26.4",
                 "characters", "vanilla", "steve", "steve.mimodel");
         foreach (string modelPath in new[] { ArmorEntry("armor").FilePath, ArmorEntry("armor_baby").FilePath, steve })
         {
@@ -1529,22 +1850,15 @@ internal static partial class Program
 
     private static unsafe void LookAtGraphics(Fixture f)
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Look At regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Look At regression", 64, 64);
+        Check(glContext != null, "OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             MineImatorLoader.Instance.Initialize(gl);
             using var renderer = new PreviewRenderer(gl, 128);
             string data = Directory.Exists("data") ? "data" : Path.Combine("MineImatorSimplyRemade", "data");
-            string steve = Path.GetFullPath(Path.Combine(data, "minecraft", "versions", "26.3",
+            string steve = Path.GetFullPath(Path.Combine(data, "minecraft", "versions", "26.4",
                 "characters", "vanilla", "steve", "steve.mimodel"));
             foreach (string path in new[] { ArmorEntry("armor").FilePath, ArmorEntry("armor_baby").FilePath, steve })
             {
@@ -1594,8 +1908,7 @@ internal static partial class Program
         }
         finally
         {
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 
@@ -1947,6 +2260,30 @@ internal static partial class Program
             Near(35f, Convert.ToSingle(readContext.Invoke(panel, ["copy_constraint.0.blend", false])), "Context copies percentage units");
             writeContext.Invoke(panel, ["copy_constraint.0.offset.y", 90f, false, false]);
             Near(MathF.PI / 2f, look.Offset.y, "Context offsets convert degrees to radians");
+
+            var bendIk = new CopyConstraint
+            {
+                Type = CopyConstraintType.BendIk, TargetObjectId = source.ObjectId,
+                UseBendAxisMask = true
+            };
+            owner.CopyConstraints = [bendIk];
+            Frame();
+            Frame();
+            float bendAxisY = Find("copy_constraint.0.axis.x", 75f);
+            Frame(75f, bendAxisY, left: true);
+            Frame(75f, bendAxisY);
+            Check(!bendIk.AxisX, "Bend IK UI disables a supported bend axis");
+            Frame(75f, bendAxisY, left: true);
+            Frame(75f, bendAxisY);
+            Check(bendIk.AxisX, "Bend IK UI re-enables a supported bend axis");
+            float influenceY = Find("copy_constraint.0.blend", 200f);
+            Frame(200f, influenceY, left: true);
+            Frame(200f, influenceY);
+            Check(bendIk.Blend < 1f, "Bend IK Influence slider stores a fractional blend");
+            Near(100f, Convert.ToSingle(readContext.Invoke(panel, ["copy_constraint.0.blend", true])),
+                "Bend IK Influence reset uses percentage units");
+            Near(1f, Convert.ToSingle(readContext.Invoke(panel, ["copy_constraint.0.axis.x", true])),
+                "Bend IK axis reset enables supported axes");
         }
         finally
         {
@@ -2520,14 +2857,15 @@ internal static partial class Program
             float end = channel.StartsWith("axis.", StringComparison.Ordinal) ? 1f : 2f;
             var keys = new List<TimelineKeyframe> { new() { Frame = 0, Value = 0f }, new() { Frame = 10, Value = end } };
             string path = "copy_constraint.0." + channel;
-            Near(0f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, 9, false])), "Checkbox/source selector animation must hold previous keyframe");
-            Near(end, Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, 10, false])), "Discrete channel must switch at exact keyframe");
-            Check(interpolate.Invoke(timeline, [keys, path, -1, false]) == null, "Before first keyframe must not change current mode/mapping");
+            Near(0f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, 9])), "Checkbox/source selector animation must hold previous keyframe");
+            Near(end, Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, 10])), "Discrete channel must switch at exact keyframe");
+            Near(0f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, path, -1])),
+                "Before the first keyframe, hold the first mode/mapping value");
         }
         foreach (string channel in new[] { "offset.x", "offset.y", "offset.z", "blend", "rotation_multiplier" })
         {
             var keys = new List<TimelineKeyframe> { new() { Frame = 0, Value = 0f }, new() { Frame = 10, Value = 1f } };
-            Near(0.5f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, "copy_constraint.0." + channel, 5, false])),
+            Near(0.5f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, "copy_constraint.0." + channel, 5])),
                 "Shared numeric bend controls and per-axis offsets must remain continuously animated");
         }
     }

@@ -6,6 +6,8 @@ public readonly record struct WindSettings(
     bool Enabled, float Speed, float Strength, float Direction,
     float DirectionalSpeed, float DirectionalStrength, float Time)
 {
+    internal const int WaterKind = 2;
+
     public vec4 Parameters => new(Time * Speed * MathF.Tau, Strength,
         Time * DirectionalSpeed * MathF.Tau, DirectionalStrength);
 
@@ -27,7 +29,7 @@ public readonly record struct WindSettings(
         string key = textureKey.Replace('\\', '/');
         key = key[(Math.Max(key.LastIndexOf('/'), key.LastIndexOf(':')) + 1)..].ToLowerInvariant();
         if (key.EndsWith(".png", StringComparison.Ordinal)) key = key[..^4];
-        if (key is "water_still" or "water_flow" or "water") return 2;
+        if (key is "water_still" or "water_flow" or "water") return WaterKind;
         if (key.EndsWith("_leaves", StringComparison.Ordinal) || key.StartsWith("leaves_", StringComparison.Ordinal))
             return 1;
         if (key is "grass" or "short_grass" or "tall_grass" or "tallgrass" or "fern" or "large_fern" or "dead_bush" or "deadbush" or

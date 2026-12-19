@@ -16,7 +16,8 @@ namespace MineImatorSimplyRemadeNuxi.core.objs;
 public enum MaterialAlphaMode
 {
     Blend,
-    Clip
+    Clip,
+    Hashed
 }
 
 public enum MaterialGlintMode
@@ -49,6 +50,11 @@ public class MaterialSettings
     public float Metallic = 0f;
     public float Roughness = 0.5f;
     public bool PbrEnabled = false;
+    public float Reflection = 0f;
+    public float Ior = 1.45f;
+    public float Transmission = 0f;
+    public float Specular = 0.5f;
+    public float RefractionDepth = 0.2f;
     public float NormalStrength = 1f;
     public float OcclusionStrength = 1f;
     public float HeightScale = 0f;
@@ -117,6 +123,11 @@ public class MaterialSettings
             Metallic = this.Metallic,
             Roughness = this.Roughness,
             PbrEnabled = this.PbrEnabled,
+            Reflection = this.Reflection,
+            Ior = this.Ior,
+            Transmission = this.Transmission,
+            Specular = this.Specular,
+            RefractionDepth = this.RefractionDepth,
             NormalStrength = this.NormalStrength,
             OcclusionStrength = this.OcclusionStrength,
             HeightScale = this.HeightScale,
@@ -209,6 +220,9 @@ public class SceneObject
     public string ObjectId;
     public string LibrarySourceId = "";
 
+    /// <summary>Set by Mine-imator imports; the timeline turns it into ghost tracks and clears it.</summary>
+    public bool ImportedGhost;
+
     public string SpawnCategory = "";
     public string BlockVariant = "";
     public bool HasBannerPattern;
@@ -242,6 +256,17 @@ public class SceneObject
     public int TileX = 1;
     public int TileY = 1;
     public int TileZ = 1;
+
+    internal vec3? SchematicDimensions { get; set; }
+    internal vec3? SchematicPlacementBoundsMin { get; set; }
+    internal vec3? SchematicPlacementBoundsMax { get; set; }
+
+    /// <summary>Scenery (schematic) option: randomize weighted block rotations per position.</summary>
+    public bool SceneryRandomize;
+    internal SchematicDebrisRegion? SceneryCutout { get; set; }
+    internal BuildCell[]? BuildCells { get; set; }
+    internal BuildGrid? EditableGrid { get; set; }
+    internal string DebrisSpawnerId { get; set; } = "";
 
     /// <summary>
     /// Returns <see cref="TileX"/> clamped to <c>[1, MaxTilesPerAxis]</c>.
@@ -312,6 +337,8 @@ public class SceneObject
     /// true = use a 3x2 cubemap unwrap layout.
     /// </summary>
     public bool PrimitiveCubeMapped = false;
+
+    public int PrimitivePlaneSubdivisions = 1;
 
     public bool PrimitiveSphereSmooth = true;
     public int PrimitiveSphereSegments = 32;
@@ -430,7 +457,7 @@ public class SceneObject
     }
 
     /// <summary>Sets the local rotation and keeps the cache in sync.</summary>
-    public void SetLocalRotation(vec3 rot)
+    public virtual void SetLocalRotation(vec3 rot)
     {
         InvalidateRenderEvaluation();
         _localRotation = rot;
@@ -443,7 +470,7 @@ public class SceneObject
     /// equivalent Euler value for editors and animation. The exact matrix is
     /// used until the rotation is subsequently edited through SetLocalRotation.
     /// </summary>
-    public void SetLocalRotationMatrix(mat4 matrix, vec3 equivalentEuler)
+    public virtual void SetLocalRotationMatrix(mat4 matrix, vec3 equivalentEuler)
     {
         InvalidateRenderEvaluation();
         _localRotation = equivalentEuler;
@@ -471,6 +498,9 @@ public class SceneObject
     /// the editor attachment setting and retained for older project files.
     /// </summary>
     public float LockBend = 1f;
+
+    /// <summary>Optional editor label colour (0xRRGGBB), imported from Mine-imator's timeline colour tag.</summary>
+    public uint? TagColor;
 
     private bool _lockToBentHalf = true;
 
@@ -705,6 +735,7 @@ public class SceneObject
     public bool IncludeInFog = true;
     public bool AffectedByWind;
     public bool TerrainAffectedByWind = true;
+    public bool WaterAffectedByWind = true;
 
     /// <summary>
     /// Controls whether this object renders while the viewport is in rendered mode.
@@ -885,6 +916,11 @@ public class SceneObject
             if (surface)
             {
                 resolved.PbrEnabled |= parent.PbrEnabled;
+                resolved.Reflection = 1f - (1f - resolved.Reflection) * (1f - parent.Reflection);
+                resolved.Ior = parent.Ior != 1.45f ? parent.Ior : resolved.Ior;
+                resolved.Transmission = 1f - (1f - resolved.Transmission) * (1f - parent.Transmission);
+                resolved.Specular = parent.Specular != 0.5f ? parent.Specular : resolved.Specular;
+                resolved.RefractionDepth = Math.Max(resolved.RefractionDepth, parent.RefractionDepth);
                 resolved.NormalStrength *= parent.NormalStrength;
                 resolved.OcclusionStrength *= parent.OcclusionStrength;
                 resolved.HeightScale = Math.Max(resolved.HeightScale, parent.HeightScale);
@@ -930,7 +966,11 @@ public class SceneObject
     {
         if (this is MiBoneSceneObject poseBone) poseBone.RefreshInheritedPoseBend();
         if (UsePropertyInheritance || _materialSettings != null || _inheritedTextures.Count > 0) ApplyMaterialSettingsToMeshes();
-        else ApplyAuxiliaryTextures();
+        else
+        {
+            if (CameraTextureId != 0) ApplyInheritedTexture();
+            ApplyAuxiliaryTextures();
+        }
         foreach (var child in _children)
             child.RefreshInheritedMaterials();
     }
@@ -1026,7 +1066,8 @@ public class SceneObject
 
     private void ApplyInheritedTexture()
     {
-        var source = UsePropertyInheritance ? GetEffectiveTextureSource() : null;
+        var source = UsePropertyInheritance ? GetEffectiveTextureSource() :
+            string.IsNullOrEmpty(CameraTextureObjectId) ? null : this;
         uint? inherited = source != null && source != this
             ? source.Visuals.FirstOrDefault(mesh => !mesh.PickOnly)?.TextureId
             : null;
@@ -1157,6 +1198,11 @@ public class SceneObject
                 material.Metallic = settings.Metallic;
                 material.Roughness = settings.Roughness;
                 material.PbrEnabled = settings.PbrEnabled;
+                material.Reflection = settings.Reflection;
+                material.Ior = settings.Ior;
+                material.Transmission = settings.Transmission;
+                material.Specular = settings.Specular;
+                material.RefractionDepth = settings.RefractionDepth;
                 material.NormalStrength = settings.NormalStrength;
                 material.OcclusionStrength = settings.OcclusionStrength;
                 material.HeightScale = settings.HeightScale;
@@ -1507,7 +1553,7 @@ public class SceneObject
             * mat4.Translate(_pivotOffset);
     }
 
-    protected mat4 GetLocalRotationMatrix()
+    protected internal mat4 GetLocalRotationMatrix()
     {
         mat4 rx = mat4.RotateX(Rotation.x);
         mat4 ry = mat4.RotateY(Rotation.y);
@@ -1542,7 +1588,7 @@ public class SceneObject
         }
 
         using var timing = FrameProfiler.Shared.Measure(ProfileStage.TransformEvaluation);
-        mat4 logicalWorld = this is BoneSceneObject { EvaluatedWiggleWorld: { } wiggleWorld }
+        mat4 logicalWorld = !HasEvaluatedRigidBodyWorld && this is BoneSceneObject { EvaluatedWiggleWorld: { } wiggleWorld }
             ? wiggleWorld : ComputeWorldMatrixNoPivot();
         mat4 world = logicalWorld * mat4.Translate(_pivotOffset);
         if (evaluation != 0)
@@ -1856,14 +1902,15 @@ public class SceneObject
 
         // Internal model parts retain their authored attachment and rebased positions.
         // Editor objects instead choose the bent-origin frame with their own flag.
-        bool followBentHalf = this is MiBoneSceneObject ? LockBend > 0f : LockToBentHalf;
-        if (followBentHalf && Parent is MiBoneSceneObject bendAncestor)
+        if (FollowsParentBend && Parent is MiBoneSceneObject bendAncestor)
         {
             parentWorld *= bendAncestor.GetBentHalfTransform(vec3.Zero);
         }
 
         return parentWorld;
     }
+
+    internal bool FollowsParentBend => this is MiBoneSceneObject ? LockBend > 0f : LockToBentHalf;
 
     // ── Pivot helpers ─────────────────────────────────────────────────────────
 

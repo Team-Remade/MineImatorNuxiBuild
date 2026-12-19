@@ -8,10 +8,10 @@ internal static partial class Program
 {
     private static void BannerPatterns(Fixture fixture)
     {
-        string version = Path.GetFullPath(Path.Combine("data", "minecraft", "versions", "26.3"));
+        string version = Path.GetFullPath(Path.Combine("data", "minecraft", "versions", "26.4"));
         if (!Directory.Exists(version))
             version = Path.GetFullPath(Path.Combine("MineImatorSimplyRemade", "data", "minecraft",
-                "versions", "26.3"));
+                "versions", "26.4"));
         Check(BannerPatternSystem.Colors.Count == 16 && BannerPatternSystem.Colors.Distinct().Count() == 16,
             "Banner editor uses exactly the 16 Minecraft dye colors");
         Check(BannerPatternSystem.Patterns.Count > 40 &&

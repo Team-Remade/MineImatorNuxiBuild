@@ -3,6 +3,7 @@ using System.Text.Json;
 using GlmSharp;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade;
+using Camera = MineImatorSimplyRemade.core.Camera;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui.Panels;
@@ -12,6 +13,69 @@ using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
 internal static partial class Program
 {
+    private static unsafe void CameraRenderDistance(Fixture fixture)
+    {
+        var previous = ImGui.GetCurrentContext();
+        var context = ImGui.CreateContext();
+        SelectionManager.Instance.ClearSelection();
+        try
+        {
+            var io = ImGui.GetIO();
+            io.IniFilename = null;
+            io.LogFilename = null;
+            io.DisplaySize = new System.Numerics.Vector2(800, 700);
+            io.DeltaTime = 1f / 60f;
+            io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures;
+            var camera = new CameraSceneObject { Far = 3f };
+            var second = new CameraSceneObject { Near = 4.5f };
+            var panel = new PropertiesPanel();
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            typeof(PropertiesPanel).GetField("_currentObject", flags)!.SetValue(panel, camera);
+            var draw = typeof(PropertiesPanel).GetMethod("DrawCameraRenderDistanceControl", flags)!;
+            SelectionManager.Instance.SelectObject(camera);
+            SelectionManager.Instance.SelectObject(second);
+            System.Numerics.Vector2 input = default;
+            void Frame(bool down = false, float offset = 0f)
+            {
+                io.AddMousePosEvent(input.X + offset, input.Y);
+                io.AddMouseButtonEvent(0, down);
+                ImGui.NewFrame();
+                ImGui.SetNextWindowPos(new System.Numerics.Vector2(10, 10), ImGuiCond.Always);
+                ImGui.Begin("Camera render distance");
+                draw.Invoke(panel, [camera]);
+                var min = ImGui.GetItemRectMin();
+                input = new(min.X + 16f, (min.Y + ImGui.GetItemRectMax().Y) / 2f);
+                ImGui.End();
+                ImGui.Render();
+            }
+            Frame();
+            Frame();
+            Frame(true);
+            Frame(true, 16f);
+            Frame(false, 16f);
+            Near(4f, camera.Far, "Dragging the distance by 16 editor units adds one metre");
+            Check(second.Far > second.Near && second.Far < second.Near + 0.001f,
+                "Multi-selection keeps each far clip beyond its own near clip");
+
+            var (archive, _) = fixture.Roundtrip(camera);
+            var restored = new CameraSceneObject();
+            typeof(ProjectSceneSerializer).GetMethod("ApplyEntryToObject", BindingFlags.Static | BindingFlags.NonPublic)!
+                .Invoke(null, [restored, archive.Root, null]);
+            var prepared = (Camera)typeof(Viewport).GetMethod("BuildPreparedCamera", flags)!
+                .Invoke(new Viewport(), [restored.ViewCamera, restored])!;
+            var projection = prepared.GetProjectionMatrix(1f);
+            vec4 near = projection * new vec4(0f, 0f, -3.9f, 1f);
+            vec4 far = projection * new vec4(0f, 0f, -4.1f, 1f);
+            Check(near.z < near.w && far.z > far.w, "Restored camera clips at four metres");
+        }
+        finally
+        {
+            SelectionManager.Instance.ClearSelection();
+            ImGui.DestroyContext(context);
+            ImGui.SetCurrentContext(previous);
+        }
+    }
+
     private static unsafe void CameraOrbitControls(Fixture fixture)
     {
         var previous = ImGui.GetCurrentContext();

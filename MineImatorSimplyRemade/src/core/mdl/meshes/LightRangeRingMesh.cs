@@ -17,10 +17,12 @@ public class LightRangeRingMesh : Mesh
     public const float InnerRadius = 0.97f;
     public const float OuterRadius = 1.0f;
 
-    public LightRangeRingMesh(GL gl) : base(gl)
+    public LightRangeRingMesh(GL gl) : this(gl, upload: true) { }
+
+    internal LightRangeRingMesh(GL gl, bool upload) : base(gl)
     {
         GenerateVertices();
-        Upload();
+        if (upload) Upload();
     }
 
     protected sealed override void GenerateVertices()

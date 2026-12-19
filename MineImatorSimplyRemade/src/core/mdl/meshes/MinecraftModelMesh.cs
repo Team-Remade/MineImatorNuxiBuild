@@ -322,7 +322,15 @@ public static class MinecraftModelMesh
                                    string resourcePackId = "",
                                    string blockName = "",
                                    int tileX = 1, int tileY = 1, int tileZ = 1,
-                                   Func<string, uint>? textureLoader = null)
+                                   Func<string, uint>? textureLoader = null) =>
+        Build(gl, model, variantRotX, variantRotY, resourcePackId, blockName, tileX, tileY, tileZ, textureLoader, null);
+
+    internal readonly record struct ModelFace((vec3, vec3, vec3, vec3) Quad, vec3 Normal, vec2[] Uv,
+        string TextureKey, string ResolvedTextureKey, uint Texture, BiomeTintKind BiomeTint, bool IsTranslucent);
+
+    internal static List<Mesh> Build(GL gl, ResolvedBlockModel model, int variantRotX, int variantRotY,
+        string resourcePackId, string blockName, int tileX, int tileY, int tileZ, Func<string, uint>? textureLoader,
+        Func<ModelFace, bool>? terrainFace)
     {
         tileX = ClampTileCount(tileX);
         tileY = ClampTileCount(tileY);
@@ -351,6 +359,7 @@ public static class MinecraftModelMesh
 
         // Blockstate variant rotation matrix (applied on top of element geometry)
         mat4 variantTransform = BuildVariantTransform(variantRotX, variantRotY);
+        bool capturedTerrainFace = false;
 
         // Generate geometry per tile, culling internal faces between adjacent tiles.
         for (int tz = 0; tz < tileZ; tz++)
@@ -361,7 +370,8 @@ public static class MinecraftModelMesh
             foreach (var element in model.Elements)
             {
                 AppendElement(element, model, groups, variantTransform, resourcePackId,
-                              blockName, tileOffset, tx, ty, tz, tileX, tileY, tileZ, textureLoader);
+                              blockName, tileOffset, tx, ty, tz, tileX, tileY, tileZ, textureLoader, terrainFace,
+                              ref capturedTerrainFace);
             }
         }
 
@@ -386,16 +396,16 @@ public static class MinecraftModelMesh
 
             mesh.AnimationKey = TerrainAtlas.GetAnimationKey(texId);
 
-            // Route true alpha-blend textures (water) through the depth-tested,
-            // depth-write-off blend pass instead of the cutout/opaque path — see
-            // Mesh.IsTranslucent.
-            mesh.IsTranslucent = TerrainAtlas.IsTextureTranslucent(texKey);
+            // Route alpha-blend textures and models that explicitly request it
+            // through the depth-tested, depth-write-off blend pass.
+            mesh.IsTranslucent = model.ForceTranslucent || TerrainAtlas.IsTextureTranslucent(texKey) ||
+                textureLoader == null && CtmAtlas.IsTranslucent(texId);
 
             mesh.Upload();
             result.Add(mesh);
         }
 
-        if (result.Count == 0)
+        if (result.Count == 0 && !capturedTerrainFace)
         {
             var fallbackMeshes = new List<Mesh>
             {
@@ -506,7 +516,7 @@ public static class MinecraftModelMesh
         else
         {
             mesh = new Mesh(gl);
-            vec2[] uvs = [new(0, 0), new(1, 0), new(1, 1), new(0, 1)];
+            vec2[] uvs = FullFaceUv;
             for (int z = 0; z < tileZ; z++)
             for (int y = 0; y < tileY; y++)
             for (int x = 0; x < tileX; x++)
@@ -552,12 +562,9 @@ public static class MinecraftModelMesh
         mesh.AnimationKey = TerrainAtlas.GetAnimationKey(texId);
         mesh.DoubleSided = false;
 
-        mesh.IsTranslucent = TerrainAtlas.IsTextureTranslucent(textureKey);
+        mesh.IsTranslucent = model?.ForceTranslucent == true || TerrainAtlas.IsTextureTranslucent(textureKey);
 
-        var uvCorners = new vec2[]
-        {
-            new vec2(0, 0), new vec2(1, 0), new vec2(1, 1), new vec2(0, 1)
-        };
+        var uvCorners = FullFaceUv;
 
         for (int tz = 0; tz < tileZ; tz++)
         for (int ty = 0; ty < tileY; ty++)
@@ -582,41 +589,8 @@ public static class MinecraftModelMesh
     {
         if (hasNeighbor) return;
 
-        var (x0, y0, z0, x1, y1, z1) = faceName switch
-        {
-            "down"  => (0f, 0f, 0f, 1f, 0f, 1f),
-            "up"    => (0f, 1f, 0f, 1f, 1f, 1f),
-            "north" => (0f, 0f, 0f, 1f, 1f, 0f),
-            "south" => (0f, 0f, 1f, 1f, 1f, 1f),
-            "west"  => (0f, 0f, 0f, 0f, 1f, 1f),
-            "east"  => (1f, 0f, 0f, 1f, 1f, 1f),
-            _       => (0f, 0f, 0f, 0f, 0f, 0f)
-        };
-
-        (vec3 v0, vec3 v1, vec3 v2, vec3 v3) = FaceQuad(faceName, x0, y0, z0, x1, y1, z1);
-        vec3 n = FaceNormal(faceName);
-        v0 += offset; v1 += offset; v2 += offset; v3 += offset;
-
-            if (faceName is "east" or "up" or "south" or "west")
-            {
-                // Positive-direction faces: (V0,V3,V2) and (V0,V2,V1) — CCW
-                mesh.Vertices.Add(v0); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[0]);
-                mesh.Vertices.Add(v3); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[3]);
-                mesh.Vertices.Add(v2); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[2]);
-                mesh.Vertices.Add(v0); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[0]);
-                mesh.Vertices.Add(v2); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[2]);
-                mesh.Vertices.Add(v1); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[1]);
-            }
-            else
-            {
-                // Negative-direction faces: (V0,V1,V2) and (V0,V2,V3) — CCW
-                mesh.Vertices.Add(v0); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[0]);
-                mesh.Vertices.Add(v1); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[1]);
-                mesh.Vertices.Add(v2); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[2]);
-                mesh.Vertices.Add(v0); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[0]);
-                mesh.Vertices.Add(v2); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[2]);
-                mesh.Vertices.Add(v3); mesh.Normals.Add(n); mesh.TexCoords.Add(uvCorners[3]);
-            }
+        var quad = QuadForFace(faceName, offset.x, offset.y, offset.z, offset.x + 1, offset.y + 1, offset.z + 1);
+        AppendFace(mesh.Vertices, mesh.Normals, mesh.TexCoords, quad, NormalForFace(faceName), uvCorners);
     }
 
     private static uint PickFallbackTexture(ResolvedBlockModel? model, string? blockNameHint, string resourcePackId,
@@ -723,32 +697,7 @@ public static class MinecraftModelMesh
         return mesh;
     }
 
-    // Same vertex order as QuadForFace but using direct world-space coords.
-    private static (vec3, vec3, vec3, vec3) FaceQuad(string face,
-        float x0, float y0, float z0, float x1, float y1, float z1)
-    {
-        return face switch
-        {
-            "down"  => (new vec3(x0, y0, z0), new vec3(x1, y0, z0), new vec3(x1, y0, z1), new vec3(x0, y0, z1)),
-            "up"    => (new vec3(x0, y1, z0), new vec3(x1, y1, z0), new vec3(x1, y1, z1), new vec3(x0, y1, z1)),
-            "north" => (new vec3(x0, y1, z0), new vec3(x1, y1, z0), new vec3(x1, y0, z0), new vec3(x0, y0, z0)),
-            "south" => (new vec3(x0, y1, z1), new vec3(x1, y1, z1), new vec3(x1, y0, z1), new vec3(x0, y0, z1)),
-            "west"  => (new vec3(x0, y1, z0), new vec3(x0, y1, z1), new vec3(x0, y0, z1), new vec3(x0, y0, z0)),
-            "east"  => (new vec3(x1, y1, z1), new vec3(x1, y1, z0), new vec3(x1, y0, z0), new vec3(x1, y0, z1)),
-            _       => (vec3.Zero, vec3.Zero, vec3.Zero, vec3.Zero)
-        };
-    }
-
-    private static vec3 FaceNormal(string face) => face switch
-    {
-        "down"  => new vec3( 0, -1,  0),
-        "up"    => new vec3( 0,  1,  0),
-        "north" => new vec3( 0,  0, -1),
-        "south" => new vec3( 0,  0,  1),
-        "west"  => new vec3(-1,  0,  0),
-        "east"  => new vec3( 1,  0,  0),
-        _       => vec3.UnitY
-    };
+    private static readonly vec2[] FullFaceUv = [new(0, 0), new(1, 0), new(1, 1), new(0, 1)];
 
     // ── Element geometry builder ──────────────────────────────────────────────
 
@@ -762,7 +711,8 @@ public static class MinecraftModelMesh
         vec3 tileOffset,
         int tx, int ty, int tz,
         int tileX, int tileY, int tileZ,
-        Func<string, uint>? textureLoader)
+        Func<string, uint>? textureLoader,
+        Func<ModelFace, bool>? terrainFace, ref bool capturedTerrainFace)
     {
         float x0 = element.From[0] * Scale;
         float y0 = element.From[1] * Scale;
@@ -779,6 +729,7 @@ public static class MinecraftModelMesh
         // Combined transform: element rotation first, then variant rotation
         mat4 transform = variantTransform * elementTransform;
 
+        Span<uint> ctmTextures = stackalloc uint[4];
         foreach (var (faceName, face) in element.Faces)
         {
             // Skip internal faces between adjacent tiles
@@ -797,114 +748,127 @@ public static class MinecraftModelMesh
 
             string resolvedTexKey = textureLoader == null
                 ? TerrainAtlas.ResolveTextureKey(texKey, resourcePackId, blockName) : texKey;
-            uint texId;
-            CtmResolvedTile? ctmTile = textureLoader == null ? CtmResolver.Resolve(blockName, texKey, faceName,
-                                                         tx, ty, tz, tileX, tileY, tileZ,
-                                                         resourcePackId) : null;
-
-            if (textureLoader != null)
-            {
-                texId = textureLoader(texKey);
-            }
-            else if (ctmTile != null)
-            {
-                texId = ctmTile.TextureId;
-            }
-            else
-            {
-                texId = TerrainAtlas.Textures.TryGetValue(resolvedTexKey, out uint t)
-                    ? t
-                    : TerrainAtlas.Textures.TryGetValue(texKey, out t) ? t : 0;
-            }
-
             bool hasFaceTint = TryGetFaceBiomeTint(blockName, face, texKey, resolvedTexKey, out BiomeTintKind tintKind, out vec3 faceTint);
-
-            string groupKey = ctmTile != null
-                ? $"ctm:{ctmTile.TextureId}:{ctmTile.TileIndex}:{resolvedTexKey}:{(hasFaceTint ? tintKind.ToString() : "none")}"
-                : $"{resolvedTexKey}:{(hasFaceTint ? tintKind.ToString() : "none")}";
-            if (!groups.TryGetValue(groupKey, out var group))
-            {
-                group = ([], [], [], texId, resolvedTexKey, hasFaceTint ? tintKind : BiomeTintKind.None, hasFaceTint ? faceTint : new vec3(1f, 1f, 1f));
-                groups[groupKey] = group;
-            }
-
-            var (verts, norms, uvs, _, _, _, _) = group;
-
-            // Determine UV from face data or derive from face extents
-            float uMin, vMin, uMax, vMax;
-            if (face.Uv != null)
-            {
-                uMin = face.Uv[0] / 16f;
-                vMin = face.Uv[1] / 16f;
-                uMax = face.Uv[2] / 16f;
-                vMax = face.Uv[3] / 16f;
-            }
-            else
-            {
-                (uMin, vMin, uMax, vMax) = DefaultUvForFace(faceName, element);
-            }
-
-            // Remap UV into CTM tile sub-region if a CTM tile is being used
-            if (ctmTile != null)
-            {
-                uMin = ctmTile.UMin + uMin * (ctmTile.UMax - ctmTile.UMin);
-                uMax = ctmTile.UMin + uMax * (ctmTile.UMax - ctmTile.UMin);
-                vMin = ctmTile.VMin + vMin * (ctmTile.VMax - ctmTile.VMin);
-                vMax = ctmTile.VMin + vMax * (ctmTile.VMax - ctmTile.VMin);
-            }
-
-            // Apply face UV rotation
-            var (ru0, rv0, ru1, rv1, ru2, rv2, ru3, rv3) =
-                RotateUv(face.Rotation, uMin, vMin, uMax, vMax);
-
-            // Build quad vertices + normals + UVs for this face
+            string groupKey = $"{resolvedTexKey}:{(hasFaceTint ? tintKind.ToString() : "none")}";
+            var uv = GetFaceUv(faceName, element, face);
             (vec3 v0, vec3 v1, vec3 v2, vec3 v3) = QuadForFace(faceName, x0, y0, z0, x1, y1, z1);
-            vec3 normal = NormalForFace(faceName);
+            v1 = TransformPoint(transform, v1);
+            v3 = TransformPoint(transform, v3);
+            v0 = TransformPoint(transform, v0);
+            var localQuad = (v0, v1, TransformPoint(transform, v2), v3);
+            v1 += tileOffset;
+            v3 += tileOffset;
+            v0 += tileOffset;
+            v2 = localQuad.Item3 + tileOffset;
+            vec3 normal = TransformNormal(transform, NormalForFace(faceName));
+            var quad = (v0, v1, v2, v3);
+            uint texId = textureLoader != null ? textureLoader(texKey) :
+                TerrainAtlas.Textures.TryGetValue(resolvedTexKey, out uint t) ? t :
+                TerrainAtlas.Textures.GetValueOrDefault(texKey);
 
-            // Apply transform to vertices and normals, then add tile offset
-            v0 = TransformPoint(transform, v0) + tileOffset;
-            v1 = TransformPoint(transform, v1) + tileOffset;
-            v2 = TransformPoint(transform, v2) + tileOffset;
-            v3 = TransformPoint(transform, v3) + tileOffset;
-            normal = TransformNormal(transform, normal);
-
-            if (faceName is "east" or "up" or "south" or "west" or "down")
+            if (terrainFace == null && textureLoader == null &&
+                CtmResolver.TryResolve(blockName, texKey, faceName, FaceNameForNormal(normal),
+                    new ivec3(tx, ty, tz), new ivec3(tileX, tileY, tileZ),
+                    TextureStep(localQuad, uv, uAxis: true), TextureStep(localQuad, uv, uAxis: false),
+                    resourcePackId, texId, ctmTextures))
             {
-                // Positive-direction faces: (V0,V3,V2) and (V0,V2,V1) — CCW
-                verts.Add(v0); norms.Add(normal); uvs.Add(new vec2(ru0, rv0));
-                verts.Add(v3); norms.Add(normal); uvs.Add(new vec2(ru3, rv3));
-                verts.Add(v2); norms.Add(normal); uvs.Add(new vec2(ru2, rv2));
-                verts.Add(v0); norms.Add(normal); uvs.Add(new vec2(ru0, rv0));
-                verts.Add(v2); norms.Add(normal); uvs.Add(new vec2(ru2, rv2));
-                verts.Add(v1); norms.Add(normal); uvs.Add(new vec2(ru1, rv1));
+                EmitCtmQuads<uint>(quad, uv, ctmTextures, (q, coords, texture) => Emit(q, coords, texture, connected: texture != texId));
             }
             else
             {
-                // Negative-direction faces: (V0,V1,V2) and (V0,V2,V3) — CCW
-                verts.Add(v0); norms.Add(normal); uvs.Add(new vec2(ru0, rv0));
-                verts.Add(v1); norms.Add(normal); uvs.Add(new vec2(ru1, rv1));
-                verts.Add(v2); norms.Add(normal); uvs.Add(new vec2(ru2, rv2));
-                verts.Add(v0); norms.Add(normal); uvs.Add(new vec2(ru0, rv0));
-                verts.Add(v2); norms.Add(normal); uvs.Add(new vec2(ru2, rv2));
-                verts.Add(v3); norms.Add(normal); uvs.Add(new vec2(ru3, rv3));
+                if (terrainFace != null && terrainFace(new ModelFace(quad, normal, uv, texKey, resolvedTexKey,
+                    texId, tintKind, model.ForceTranslucent || TerrainAtlas.IsTextureTranslucent(resolvedTexKey))))
+                    capturedTerrainFace = true;
+                else
+                    Emit(quad, uv, texId, connected: false);
+            }
+
+            void Emit((vec3, vec3, vec3, vec3) quad, vec2[] coords, uint texture, bool connected)
+            {
+                string key = connected ? $"ctm:{texture}:{groupKey}" : groupKey;
+                if (!groups.TryGetValue(key, out var group))
+                {
+                    group = ([], [], [], texture, resolvedTexKey, tintKind, faceTint);
+                    groups[key] = group;
+                }
+                var (vertices, normals, texCoords, _, _, _, _) = group;
+                AppendFace(vertices, normals, texCoords, quad, normal, coords);
             }
         }
     }
 
+    internal static ivec3 TextureStep((vec3 v0, vec3 v1, vec3 v2, vec3 v3) quad, vec2[] uv, bool uAxis)
+    {
+        vec2 acrossUv = uv[1] - uv[0], downUv = uv[3] - uv[0];
+        float across = uAxis ? acrossUv.x : acrossUv.y, down = uAxis ? downUv.x : downUv.y;
+        var tangent = across != 0f ? (quad.v1 - quad.v0) * MathF.Sign(across) :
+            (quad.v3 - quad.v0) * MathF.Sign(down);
+        var step = new ivec3((int)MathF.Round(tangent.x), (int)MathF.Round(tangent.y), (int)MathF.Round(tangent.z));
+        return Math.Abs(step.x) + Math.Abs(step.y) + Math.Abs(step.z) == 1 &&
+            (tangent - new vec3(step.x, step.y, step.z)).LengthSqr < TileBoundaryEpsilon * TileBoundaryEpsilon
+            ? step : ivec3.Zero;
+    }
+
+    internal static void EmitCtmQuads<T>((vec3 v0, vec3 v1, vec3 v2, vec3 v3) quad, vec2[] uv,
+        ReadOnlySpan<T> tiles, Action<(vec3, vec3, vec3, vec3), vec2[], T> emit) where T : IEquatable<T>
+    {
+        if (tiles[0].Equals(tiles[1]) && tiles[0].Equals(tiles[2]) && tiles[0].Equals(tiles[3]))
+        {
+            emit(quad, uv, tiles[0]);
+            return;
+        }
+
+        vec3 horizontal = quad.v1 - quad.v0, vertical = quad.v3 - quad.v0;
+        vec2 acrossUv = uv[1] - uv[0], downUv = uv[3] - uv[0];
+        // Split at the tile's UV midpoint, not the midpoint of a cropped face.
+        float splitX = SplitAtTextureMidpoint(uv[0], acrossUv);
+        float splitY = SplitAtTextureMidpoint(uv[0], downUv);
+        for (int y = 0; y < (splitY < 1f ? 2 : 1); y++)
+        for (int x = 0; x < (splitX < 1f ? 2 : 1); x++)
+        {
+            float sx = x == 0 ? 0f : splitX, ex = x == 0 ? splitX : 1f;
+            float sy = y == 0 ? 0f : splitY, ey = y == 0 ? splitY : 1f;
+            vec2 center = AtUv((sx + ex) * 0.5f, (sy + ey) * 0.5f);
+            int corner = center.y < 0.5f ? (center.x < 0.5f ? 0 : 1) : (center.x < 0.5f ? 3 : 2);
+            emit((At(sx, sy), At(ex, sy), At(ex, ey), At(sx, ey)),
+                [AtUv(sx, sy), AtUv(ex, sy), AtUv(ex, ey), AtUv(sx, ey)], tiles[corner]);
+        }
+
+        vec3 At(float x, float y) => quad.v0 + horizontal * x + vertical * y;
+        vec2 AtUv(float x, float y) => uv[0] + acrossUv * x + downUv * y;
+    }
+
+    private static float SplitAtTextureMidpoint(vec2 start, vec2 delta)
+    {
+        float split = delta.x != 0f ? (0.5f - start.x) / delta.x :
+                      delta.y != 0f ? (0.5f - start.y) / delta.y : 1f;
+        return split is > 0f and < 1f ? split : 1f;
+    }
+
     // ── Face geometry helpers ─────────────────────────────────────────────────
 
-    private static (vec3, vec3, vec3, vec3) QuadForFace(
+    internal static void AppendFace(List<vec3> vertices, List<vec3> normals, List<vec2> texCoords,
+        (vec3 v0, vec3 v1, vec3 v2, vec3 v3) quad, vec3 normal, vec2[] uv)
+    {
+        var (v0, v1, v2, v3) = quad;
+        // Reverse the exterior image corner order for counterclockwise triangles.
+        vertices.Add(v0); normals.Add(normal); texCoords.Add(uv[0]);
+        vertices.Add(v3); normals.Add(normal); texCoords.Add(uv[3]);
+        vertices.Add(v2); normals.Add(normal); texCoords.Add(uv[2]);
+        vertices.Add(v0); normals.Add(normal); texCoords.Add(uv[0]);
+        vertices.Add(v2); normals.Add(normal); texCoords.Add(uv[2]);
+        vertices.Add(v1); normals.Add(normal); texCoords.Add(uv[1]);
+    }
+
+    internal static (vec3, vec3, vec3, vec3) QuadForFace(
         string face, float x0, float y0, float z0, float x1, float y1, float z1)
     {
-        // Vertex order: V0=TL, V1=TR, V2=BR, V3=BL when viewed from outside.
-        // West and down use Mojang's original vertex order (V0=BL for up/down,
-        // V0↔V1, V2↔V3 for west); up uses the standard V0=TL convention.
-        // Down/north use negative-face winding; west uses positive-face winding.
+        // Minecraft image corners: top-left, top-right, bottom-right, bottom-left from outside.
         return face switch
         {
             "down"  => (new vec3(x0, y0, z1), new vec3(x1, y0, z1), new vec3(x1, y0, z0), new vec3(x0, y0, z0)),
             "up"    => (new vec3(x0, y1, z0), new vec3(x1, y1, z0), new vec3(x1, y1, z1), new vec3(x0, y1, z1)),
-            "north" => (new vec3(x0, y1, z0), new vec3(x1, y1, z0), new vec3(x1, y0, z0), new vec3(x0, y0, z0)),
+            "north" => (new vec3(x1, y1, z0), new vec3(x0, y1, z0), new vec3(x0, y0, z0), new vec3(x1, y0, z0)),
             "south" => (new vec3(x0, y1, z1), new vec3(x1, y1, z1), new vec3(x1, y0, z1), new vec3(x0, y0, z1)),
             "west"  => (new vec3(x0, y1, z0), new vec3(x0, y1, z1), new vec3(x0, y0, z1), new vec3(x0, y0, z0)),
             "east"  => (new vec3(x1, y1, z1), new vec3(x1, y1, z0), new vec3(x1, y0, z0), new vec3(x1, y0, z1)),
@@ -912,7 +876,7 @@ public static class MinecraftModelMesh
         };
     }
 
-    private static vec3 NormalForFace(string face)
+    internal static vec3 NormalForFace(string face)
     {
         return face switch
         {
@@ -925,6 +889,11 @@ public static class MinecraftModelMesh
             _       => vec3.UnitY
         };
     }
+
+    internal static string FaceNameForNormal(vec3 normal) =>
+        normal.x > 0.9999f ? "east" : normal.x < -0.9999f ? "west" :
+        normal.y > 0.9999f ? "up" : normal.y < -0.9999f ? "down" :
+        normal.z > 0.9999f ? "south" : normal.z < -0.9999f ? "north" : "";
 
     /// <summary>
     /// Derives default UV coordinates from the element extents when the face
@@ -939,46 +908,31 @@ public static class MinecraftModelMesh
 
         return face switch
         {
-            "down"  => (x0 / 16f, z0 / 16f, x1 / 16f, z1 / 16f),
-            "up"    => (x0 / 16f, z1 / 16f, x1 / 16f, z0 / 16f),
-            "north" => (x1 / 16f, (16f - y1) / 16f, x0 / 16f, (16f - y0) / 16f),
+            "down"  => (x0 / 16f, (16f - z1) / 16f, x1 / 16f, (16f - z0) / 16f),
+            "up"    => (x0 / 16f, z0 / 16f, x1 / 16f, z1 / 16f),
+            "north" => ((16f - x1) / 16f, (16f - y1) / 16f, (16f - x0) / 16f, (16f - y0) / 16f),
             "south" => (x0 / 16f, (16f - y1) / 16f, x1 / 16f, (16f - y0) / 16f),
             "west"  => (z0 / 16f, (16f - y1) / 16f, z1 / 16f, (16f - y0) / 16f),
-            "east"  => (z1 / 16f, (16f - y1) / 16f, z0 / 16f, (16f - y0) / 16f),
+            "east"  => ((16f - z1) / 16f, (16f - y1) / 16f, (16f - z0) / 16f, (16f - y0) / 16f),
             _       => (0f, 0f, 1f, 1f)
         };
     }
 
-    // ── UV rotation ───────────────────────────────────────────────────────────
-
-    /// <summary>
-    /// Applies a UV rotation (0/90/180/270 degrees) to the four corner UVs of a
-    /// quad by remapping which corner of the original UV rectangle each vertex
-    /// receives.
-    ///
-    /// All quad faces use V0=TL, V1=TR, V2=BR, V3=BL (CCW from outside).
-    /// A clockwise rotation of N degrees maps to a backward shift of N/90 steps
-    /// through the corner array: step = (4 - rotation/90) % 4.
-    /// </summary>
-    private static (float, float, float, float, float, float, float, float)
-        RotateUv(int rotation, float uMin, float vMin, float uMax, float vMax)
+    internal static vec2[] GetFaceUv(string faceName, BlockModelElement element, BlockModelFace face)
     {
-        var corners = new[]
+        var (u0, v0, u1, v1) = face.Uv is { Length: 4 } uv
+            ? (uv[0] / 16f, uv[1] / 16f, uv[2] / 16f, uv[3] / 16f)
+            : DefaultUvForFace(faceName, element);
+
+        vec2 tl = new(u0, v0), tr = new(u1, v0), br = new(u1, v1), bl = new(u0, v1);
+        // A clockwise quarter-turn moves the bottom-left sample to the top-left.
+        return ((face.Rotation / 90 % 4 + 4) % 4) switch
         {
-            (uMin, vMin), // 0 = TL
-            (uMax, vMin), // 1 = TR
-            (uMax, vMax), // 2 = BR
-            (uMin, vMax)  // 3 = BL
+            1 => [bl, tl, tr, br],
+            2 => [br, bl, tl, tr],
+            3 => [tr, br, bl, tl],
+            _ => [tl, tr, br, bl]
         };
-
-        int step = (4 - (rotation / 90) % 4) % 4;
-
-        var (ru0, rv0) = corners[(step + 0) % 4];
-        var (ru1, rv1) = corners[(step + 1) % 4];
-        var (ru2, rv2) = corners[(step + 2) % 4];
-        var (ru3, rv3) = corners[(step + 3) % 4];
-
-        return (ru0, rv0, ru1, rv1, ru2, rv2, ru3, rv3);
     }
 
     // ── Element rotation ──────────────────────────────────────────────────────

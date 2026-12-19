@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using GlmSharp;
 using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.mdl;
@@ -6,6 +6,7 @@ using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using Silk.NET.OpenGL;
 
@@ -13,14 +14,8 @@ internal static partial class Program
 {
     private static unsafe void SpawnPreviewGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Spawn preview test", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Spawn preview test", 64, 64);
+        Check(glContext != null, "OpenGL context");
         var previousLighting = Mesh.SceneUBO;
         var previousCamera = Mesh.GlobalCameraPosition;
         bool previousFog = Mesh.FogEnabled, previousHeightFog = Mesh.HeightFogEnabled;
@@ -28,8 +23,7 @@ internal static partial class Program
         var previousPoints = Mesh.PointLights.ToArray();
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var sceneLighting = new SceneUniformBuffer(gl);
             Mesh.SceneUBO = sceneLighting;
             MineImatorLoader.Instance.Initialize(gl);
@@ -42,7 +36,7 @@ internal static partial class Program
             var rendererField = typeof(SpawnMenu).GetField("_previewRenderer", flags)!;
             var rootField = typeof(SpawnMenu).GetField("_previewCharacter", flags)!;
             var visible = typeof(SpawnMenu).GetProperty("HasPreviewGeometry", flags)!;
-            string native = Path.GetFullPath(Path.Combine("data", "minecraft", "versions", "26.3",
+            string native = Path.GetFullPath(Path.Combine("data", "minecraft", "versions", "26.4",
                 "characters", "vanilla", "steve", "steve.mimodel"));
             string standard = Path.GetFullPath(Path.Combine("assets", "mesh", "Camera.glb"));
             using var fixture = new Fixture();
@@ -116,7 +110,7 @@ internal static partial class Program
                     Mesh.FogEnabled = Mesh.HeightFogEnabled = Mesh.IndirectWorldEnabled = Mesh.SssEnabled = true;
                     Mesh.GlobalCameraPosition = new vec3(1000f);
                     Mesh.PointLights.Add((vec3.Zero, new vec3(1f, 0f, 0f), 100f, 100f,
-                        -1, vec3.UnitY, 100f, -1f, -1f, 0.5f));
+                        -1, vec3.UnitY, 100f, -1f, -1f, 0.5f, false));
                     sceneLighting.Upload(mat4.Identity, new vec3(10f, 0f, 0f), vec3.UnitZ, new vec3(20f),
                         vec3.UnitY, new vec3(10f), vec3.UnitY, new vec3(10f), 0, true, true, true);
                     update.Invoke(spawn, [0d]);
@@ -133,6 +127,50 @@ internal static partial class Program
                     Mesh.PointLights.Clear();
                     Console.WriteLine($"PASS {name} {Path.GetExtension(customPath)}: {changed} visible pixels; lighting-independent output");
                 }
+
+                BlockRegistry.Initialize();
+                category.SetValue(spawn, "Blocks");
+                typeof(SpawnMenu).GetField("_placeWithCursor", flags)!.SetValue(spawn, false);
+                var trySpawnBlock = typeof(SpawnMenu).GetMethod("TrySpawnBlock", flags)!;
+                var bannerPixels = new List<byte[]>();
+                foreach (var (block, model, color) in new[]
+                {
+                    ("red_banner", "standing_banner", "red"),
+                    ("blue_banner", "standing_banner", "blue"),
+                    ("red_wall_banner", "wall_banner", "red")
+                })
+                {
+                    int blockIndex = BlockRegistry.Blocks.ToList().IndexOf(block);
+                    Check(blockIndex >= 0, $"{block} is listed in Blocks");
+                    index.SetValue(spawn, blockIndex);
+                    update.Invoke(spawn, [0d]);
+                    Check(rootField.GetValue(spawn) is SceneObject preview &&
+                          Path.GetFileNameWithoutExtension(preview.SourceAssetPath) == model &&
+                          preview.BannerBaseColor == color, $"{block} previews the correct dyed prop rig");
+                    byte[] pixels = ReadPixels((PreviewRenderer)rendererField.GetValue(spawn)!);
+                    Check(Enumerable.Range(0, pixels.Length / 4).Count(i =>
+                        Math.Abs(pixels[4 * i] - 31) > 2 || Math.Abs(pixels[4 * i + 1] - 31) > 2 ||
+                        Math.Abs(pixels[4 * i + 2] - 36) > 2) > 100, $"{block} draws visible preview pixels");
+                    bannerPixels.Add(pixels);
+                    Check(viewport.SceneObjects.Count == 0, "Banner preview is detached");
+
+                    trySpawnBlock.Invoke(spawn, []);
+                    var banner = viewport.SceneObjects.Single();
+                    Equal(block, banner.ObjectType, "Spawned banner retains the chosen block name");
+                    Check(banner.HasBannerPattern && banner.BannerBaseColor == color &&
+                          Path.GetFileNameWithoutExtension(banner.SourceAssetPath) == model &&
+                          banner.Children.Count > 0, "Spawned banner retains the correct rig and dye");
+                    var entry = ProjectSceneSerializer.SerializeObjectForLibrary(banner);
+                    var restored = ProjectSceneSerializer.SpawnObjectFromEntry(entry, viewport, spawn)!;
+                    Check(restored.HasBannerPattern && restored.BannerBaseColor == color &&
+                          restored.GetMeshInstancesRecursively().Any(), "Restored banner retains its dye and geometry");
+                    foreach (var root in viewport.SceneObjects)
+                        foreach (var mesh in root.GetMeshInstancesRecursively()) mesh.Dispose();
+                    viewport.SceneObjects.Clear();
+                }
+                Check(!bannerPixels[0].SequenceEqual(bannerPixels[1]), "Banner dye changes rendered pixels");
+                Check(!bannerPixels[0].SequenceEqual(bannerPixels[2]), "Standing and wall banners render differently");
+                Console.WriteLine("PASS Blocks banner previews, spawning and restore");
             }
             finally
             {
@@ -161,8 +199,7 @@ internal static partial class Program
             Mesh.SssEnabled = previousSss;
             Mesh.PointLights.Clear();
             Mesh.PointLights.AddRange(previousPoints);
-            if (window != null) glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext?.Dispose();
         }
     }
 }

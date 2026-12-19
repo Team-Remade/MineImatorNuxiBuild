@@ -3,9 +3,11 @@ using System.Reflection;
 using System.Text.Json.Nodes;
 using GlmSharp;
 using MineImatorSimplyRemade;
+using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using Silk.NET.OpenGL;
 
@@ -13,26 +15,27 @@ internal static partial class Program
 {
     private static unsafe void BlockRotationGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Block rotation test", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Block rotation test", 64, 64);
+        Check(glContext != null, "OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var fixture = new Fixture();
             const BindingFlags statics = BindingFlags.Static | BindingFlags.NonPublic;
-            string version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3");
+            string version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.4");
             typeof(BlockRegistry).GetProperty(nameof(BlockRegistry.VersionRoot))!.SetValue(null, version);
             var blocks = (List<string>)typeof(BlockRegistry).GetField("_blocks", statics)!.GetValue(null)!;
             var parse = typeof(BlockRegistry).GetMethod("ParseBlockstate", statics,
                 [typeof(string), typeof(JsonObject), typeof(string)])!;
-            foreach (string name in new[] { "stone_button", "oak_button", "oak_trapdoor", "iron_door", "oak_fence", "oak_log" })
+            foreach (string name in new[]
+                     {
+                         "gold_block", "stone_button", "oak_button", "oak_trapdoor", "oak_door", "iron_door", "spruce_door",
+                         "birch_door", "jungle_door", "acacia_door", "dark_oak_door", "oak_fence",
+                         "nether_brick_fence", "oak_fence_gate", "glass_pane", "black_stained_glass", "oak_log",
+                         "white_carpet", "orange_carpet", "magenta_carpet", "light_blue_carpet", "yellow_carpet",
+                         "lime_carpet", "pink_carpet", "gray_carpet", "light_gray_carpet", "cyan_carpet",
+                         "purple_carpet", "blue_carpet", "brown_carpet", "green_carpet", "red_carpet", "black_carpet"
+                     })
             {
                 var json = JsonNode.Parse(File.ReadAllText(Path.Combine(version, "blockstates", name + ".json")))!.AsObject();
                 parse.Invoke(null, [name, json, ""]);
@@ -47,6 +50,9 @@ internal static partial class Program
                     }
                 }
             }
+
+            var paneModel = BlockRegistry.ResolveModel("minecraft:block/glass_pane_post", blockName: "glass_pane");
+            Check(paneModel?.ForceTranslucent == true, "New glass-pane texture descriptors preserve force_translucent");
 
             var viewport = new Viewport();
             var spawn = new SpawnMenu { Viewport = viewport, Gl = gl };
@@ -234,6 +240,202 @@ internal static partial class Program
                 scenarios++;
             }
 
+            void CheckLegacyCarpetHeight()
+            {
+                var bounds = Activator.CreateInstance(boundsType, [0, 0, 0, 0, 0, 0])!;
+                var volume = Activator.CreateInstance(volumeType, [bounds])!;
+                volumeType.GetMethod("Set")!.Invoke(volume, [0, 0, 0, "legacy:171:14"]);
+                string path = fixture.NewPath(".schem");
+                volumeType.GetMethod("SaveSchematic")!.Invoke(volume, [path, null]);
+                var carpet = spawn.SpawnSchematicFromPath(path) ??
+                    throw new InvalidOperationException("Failed importing legacy red carpet");
+                try
+                {
+                    var vertices = Geometry(carpet).Select(vertex => vertex.Position).ToArray();
+                    Check(vertices.Length > 0, "Legacy carpet has rendered geometry");
+                    Near(0f, vertices.Min(vertex => vertex.y), "Legacy carpet bottom remains on the block floor");
+                    Near(1f / 16f, vertices.Max(vertex => vertex.y), "Legacy carpet uses its thin model height");
+                }
+                finally { DisposeObject(carpet); }
+            }
+
+            List<(vec3 Position, vec3 Normal)> ImportStates(string label, (int X, int Z, string State)[] states,
+                bool checkTranslucent = false, Action<SceneObject>? inspect = null)
+            {
+                int maxX = states.Max(state => state.X);
+                int maxZ = states.Max(state => state.Z);
+                var bounds = Activator.CreateInstance(boundsType, [0, 0, 0, maxX, 0, maxZ])!;
+                var volume = Activator.CreateInstance(volumeType, [bounds])!;
+                foreach (var (x, z, state) in states)
+                    volumeType.GetMethod("Set")!.Invoke(volume, [x, 0, z, state]);
+                string path = fixture.NewPath(".schem");
+                volumeType.GetMethod("SaveSchematic")!.Invoke(volume, [path, null]);
+                var terrain = spawn.SpawnSchematicFromPath(path) ??
+                    throw new InvalidOperationException("Failed importing " + label);
+                try
+                {
+                    inspect?.Invoke(terrain);
+                    if (checkTranslucent)
+                    {
+                        var meshes = terrain.Visuals.OfType<Mesh>().ToArray();
+                        string meshStates = string.Join(", ", meshes.Select(mesh =>
+                            $"{mesh.MinecraftTextureKey}:{mesh.IsTranslucent}"));
+                        Check(meshes.Length > 0 && meshes.All(mesh => mesh.IsTranslucent),
+                            label + ": texture descriptor uses alpha blending (" + meshStates + ")");
+                    }
+                    var geometry = Geometry(terrain);
+                    Check(geometry.Count > 0, label + ": rendered geometry");
+                    return geometry;
+                }
+                finally { DisposeObject(terrain); }
+            }
+
+            void CheckCubeUvs(IEnumerable<Mesh> meshes, string label, bool authored = false)
+            {
+                var vertices = meshes.SelectMany(mesh => mesh.Vertices.Select((p, i) =>
+                    (Position: p, Normal: mesh.Normals[i], Uv: mesh.TexCoords[i]))).ToArray();
+                foreach (var (normal, right, down) in new[]
+                {
+                    (-vec3.UnitX, vec3.UnitZ, -vec3.UnitY),
+                    (vec3.UnitX, -vec3.UnitZ, -vec3.UnitY),
+                    (-vec3.UnitY, vec3.UnitX, -vec3.UnitZ),
+                    (vec3.UnitY, vec3.UnitX, vec3.UnitZ),
+                    (-vec3.UnitZ, -vec3.UnitX, -vec3.UnitY),
+                    (vec3.UnitZ, vec3.UnitX, -vec3.UnitY)
+                })
+                {
+                    var face = vertices.Where(vertex => vertex.Normal == normal).ToArray();
+                    string side = $"{label}, normal {normal}";
+                    Equal(6, face.Length, side + ": face vertex count");
+                    for (int i = 0; i < face.Length; i += 3)
+                        Check(vec3.Dot(vec3.Cross(face[i + 1].Position - face[i].Position,
+                            face[i + 2].Position - face[i].Position), normal) > 0, side + ": outward winding");
+                    float left = face.Min(vertex => vec3.Dot(vertex.Position, right));
+                    float top = face.Min(vertex => vec3.Dot(vertex.Position, down));
+                    foreach (var vertex in face)
+                    {
+                        float x = vec3.Dot(vertex.Position, right) - left;
+                        float y = vec3.Dot(vertex.Position, down) - top;
+                        // Authored rectangle has reversed U and a clockwise quarter-turn.
+                        Near(authored ? 0.75f - 0.625f * y : x, vertex.Uv.x, side + ": U");
+                        Near(authored ? 0.875f - 0.625f * x : y, vertex.Uv.y, side + ": V");
+                    }
+                }
+            }
+
+            var uvModel = MakeTestModel([0, 0, 0], [16, 16, 16]);
+            using (var implicitCube = MinecraftModelMesh.Build(gl, uvModel, textureLoader: _ => 1).Single())
+                CheckCubeUvs([implicitCube], "Implicit block UVs");
+            foreach (var face in uvModel.Elements[0].Faces.Values)
+            {
+                face.Uv = [12, 4, 2, 14];
+                face.Rotation = 90;
+            }
+            using (var authoredCube = MinecraftModelMesh.Build(gl, uvModel, textureLoader: _ => 1).Single())
+                CheckCubeUvs([authoredCube], "Authored block UVs", authored: true);
+
+            uint testTexture = gl.GenTexture();
+            TerrainAtlas.Textures.Add("gold_block", testTexture);
+            try
+            {
+                gl.BindTexture(GLEnum.Texture2D, testTexture);
+                byte[] colors = [255, 0, 0, 255, 0, 0, 255, 255];
+                fixed (byte* pixels = colors)
+                    gl.TexImage2D(GLEnum.Texture2D, 0, (int)GLEnum.Rgba8, 2, 1, 0,
+                        GLEnum.Rgba, GLEnum.UnsignedByte, pixels);
+                gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
+                gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
+
+                using var fallback = MinecraftModelMesh.BuildTexturedFallbackCube(gl, null, blockNameHint: "gold_block");
+                CheckCubeUvs([fallback], "Textured fallback UVs");
+                ImportStates("Gold block schematic UVs", [(0, 0, "minecraft:gold_block")],
+                    inspect: terrain =>
+                    {
+                        CheckCubeUvs(terrain.Visuals, "Culled schematic UVs");
+                        var mesh = terrain.Visuals.Single();
+                        mesh.Unlit = true;
+                        var world = terrain.GetWorldMatrix();
+                        var min = new vec3(mesh.Vertices.Min(p => p.x), mesh.Vertices.Min(p => p.y), mesh.Vertices.Min(p => p.z));
+                        var max = new vec3(mesh.Vertices.Max(p => p.x), mesh.Vertices.Max(p => p.y), mesh.Vertices.Max(p => p.z));
+                        var center = (world * new vec4((min + max) * 0.5f, 1)).xyz;
+                        gl.Viewport(0, 0, 64, 64);
+                        gl.Disable(GLEnum.Blend);
+                        gl.Enable(GLEnum.CullFace);
+                        gl.Enable(GLEnum.DepthTest);
+                        var projection = mat4.Ortho(-0.5f, 0.5f, -0.5f, 0.5f, 0.1f, 10f);
+                        byte* sample = stackalloc byte[4];
+                        foreach (var normal in new[] { -vec3.UnitX, -vec3.UnitY, vec3.UnitZ })
+                        {
+                            gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
+                            var view = mat4.LookAt(center + normal * 3, center,
+                                normal == -vec3.UnitY ? vec3.UnitZ : vec3.UnitY);
+                            mesh.Render(world, view, projection, useSceneLighting: false);
+                            gl.ReadPixels(16, 32, 1, 1, GLEnum.Rgba, GLEnum.UnsignedByte, sample);
+                            Check(sample[0] > 200 && sample[2] < 20, $"Schematic face {normal}: red on left");
+                            gl.ReadPixels(48, 32, 1, 1, GLEnum.Rgba, GLEnum.UnsignedByte, sample);
+                            Check(sample[2] > 200 && sample[0] < 20, $"Schematic face {normal}: blue on right");
+                        }
+                    });
+            }
+            finally
+            {
+                TerrainAtlas.Textures.Remove("gold_block");
+                gl.DeleteTexture(testTexture);
+            }
+
+            void SameImportedGeometry(string label,
+                (int X, int Z, string State)[] legacy, (int X, int Z, string State)[] modern)
+            {
+                bool checkTranslucent = label.Contains("glass", StringComparison.OrdinalIgnoreCase) ||
+                                        label.Contains("pane", StringComparison.OrdinalIgnoreCase);
+                var expected = ImportStates(label + " legacy", legacy, checkTranslucent);
+                var actual = ImportStates(label + " modern", modern, checkTranslucent);
+                Equal(expected.Count, actual.Count, label + ": vertex count");
+                foreach (var vertex in expected)
+                {
+                    int match = actual.FindIndex(other => (vertex.Position - other.Position).Length < 0.0001f &&
+                        (vertex.Normal - other.Normal).Length < 0.0001f);
+                    Check(match >= 0, label + ": vertex and normal parity");
+                    actual.RemoveAt(match);
+                }
+            }
+
+            string OakFenceState(bool north, bool east, bool south, bool west) =>
+                $"minecraft:oak_fence[north={north.ToString().ToLowerInvariant()},east={east.ToString().ToLowerInvariant()}," +
+                $"south={south.ToString().ToLowerInvariant()},west={west.ToString().ToLowerInvariant()}]";
+            string NetherFenceState(bool north, bool east, bool south, bool west) =>
+                $"minecraft:nether_brick_fence[north={north.ToString().ToLowerInvariant()},east={east.ToString().ToLowerInvariant()}," +
+                $"south={south.ToString().ToLowerInvariant()},west={west.ToString().ToLowerInvariant()}]";
+            string PaneState(bool north, bool east, bool south, bool west) =>
+                $"minecraft:glass_pane[north={north.ToString().ToLowerInvariant()},east={east.ToString().ToLowerInvariant()}," +
+                $"south={south.ToString().ToLowerInvariant()},west={west.ToString().ToLowerInvariant()}]";
+
+            SameImportedGeometry("Oak fences connect along the row",
+                [(0, 0, "legacy:85:0"), (1, 0, "legacy:85:0")],
+                [(0, 0, OakFenceState(false, true, false, false)), (1, 0, OakFenceState(false, false, false, true))]);
+            SameImportedGeometry("Nether brick fences connect along the row",
+                [(0, 0, "legacy:113:0"), (1, 0, "legacy:113:0")],
+                [(0, 0, NetherFenceState(false, true, false, false)), (1, 0, NetherFenceState(false, false, false, true))]);
+            SameImportedGeometry("Oak and nether fences do not connect",
+                [(0, 0, "legacy:85:0"), (1, 0, "legacy:113:0")],
+                [(0, 0, OakFenceState(false, false, false, false)), (1, 0, NetherFenceState(false, false, false, false))]);
+            SameImportedGeometry("Fence connects to a parallel gate",
+                [(0, 0, "legacy:85:0"), (1, 0, "legacy:107:0")],
+                [(0, 0, OakFenceState(false, true, false, false)),
+                 (1, 0, "minecraft:oak_fence_gate[facing=south,in_wall=false,open=false,powered=false]")]);
+            SameImportedGeometry("Fence does not connect to a perpendicular gate",
+                [(0, 0, "legacy:85:0"), (1, 0, "legacy:107:1")],
+                [(0, 0, OakFenceState(false, false, false, false)),
+                 (1, 0, "minecraft:oak_fence_gate[facing=west,in_wall=false,open=false,powered=false]")]);
+            SameImportedGeometry("Legacy glass panes connect along the row",
+                [(0, 0, "legacy:102:0"), (1, 0, "legacy:102:0")],
+                [(0, 0, PaneState(false, true, false, false)), (1, 0, PaneState(false, false, false, true))]);
+            SameImportedGeometry("Legacy stained glass keeps its transparent sprite",
+                [(0, 0, "legacy:95:15")], [(0, 0, "minecraft:black_stained_glass")]);
+            SameImportedGeometry("An isolated boundary fence has no connections",
+                [(0, 0, "legacy:85:0")],
+                [(0, 0, OakFenceState(false, false, false, false))]);
+
             foreach (string name in new[] { "stone_button", "oak_button" })
             foreach (string face in new[] { "wall", "floor", "ceiling" })
             foreach (string facing in new[] { "north", "south", "east", "west" })
@@ -263,6 +465,14 @@ internal static partial class Program
                 }
             }
 
+            foreach (int id in new[] { 64, 71, 193, 194, 195, 196, 197 })
+            foreach (int facing in Enumerable.Range(0, 4))
+            foreach (bool open in new[] { false, true })
+            foreach (int hinge in Enumerable.Range(0, 2))
+                Scenario($"legacy:{id}:{facing | (open ? 4 : 0)}", $"legacy:{id}:{8 | hinge}");
+
+            CheckLegacyCarpetHeight();
+
             var multipart = typeof(BlockRegistry).GetMethod("GetMultipartVariants", statics)!;
             foreach (var (facing, y) in new[] { ("north", 0), ("east", 270), ("south", 180), ("west", 90) })
             {
@@ -278,8 +488,7 @@ internal static partial class Program
         }
         finally
         {
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 }

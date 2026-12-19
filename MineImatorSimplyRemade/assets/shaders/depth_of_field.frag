@@ -12,9 +12,10 @@ uniform int uColorFringe;
 uniform vec3 uFringeAngles;
 uniform vec3 uFringeOffsets;
 
+// The effect reads single-level render targets, including from inside the aperture loop.
 float linearDepth(vec2 uv)
 {
-    float d = texture(uDepth, uv).r;
+    float d = textureLod(uDepth, uv, 0.0).r;
     return uClip.x / (1.0 - d + d * uClip.x / uClip.y);
 }
 
@@ -26,14 +27,14 @@ float blurAmount(float depth)
 
 vec4 sampleColor(vec2 uv, float blur)
 {
-    vec4 color = texture(uScene, uv);
+    vec4 color = textureLod(uScene, uv, 0.0);
     if (uColorFringe != 0 && blur > 0.0)
     {
         vec3 angles = radians(uFringeAngles);
         vec3 offsets = uFringeOffsets * (uResolution.y / 1080.0) * blur;
-        color.r = texture(uScene, uv + vec2(cos(angles.r), sin(angles.r)) * offsets.r / uResolution).r;
-        color.g = texture(uScene, uv + vec2(cos(angles.g), sin(angles.g)) * offsets.g / uResolution).g;
-        color.b = texture(uScene, uv + vec2(cos(angles.b), sin(angles.b)) * offsets.b / uResolution).b;
+        color.r = textureLod(uScene, uv + vec2(cos(angles.r), sin(angles.r)) * offsets.r / uResolution, 0.0).r;
+        color.g = textureLod(uScene, uv + vec2(cos(angles.g), sin(angles.g)) * offsets.g / uResolution, 0.0).g;
+        color.b = textureLod(uScene, uv + vec2(cos(angles.b), sin(angles.b)) * offsets.b / uResolution, 0.0).b;
     }
     return color;
 }
@@ -46,7 +47,7 @@ void main()
     float maxRadius = uResolution.y * 0.025 * clamp(uFocus.w / 100.0, 0.0, 1.0);
     if (maxRadius < 0.01)
     {
-        FragColor = texture(uScene, uv);
+        FragColor = textureLod(uScene, uv, 0.0);
         return;
     }
 
@@ -84,8 +85,13 @@ void main()
         float sampleBlur = blurAmount(sampleDepth);
         bool inFront = sampleDepth < centerDepth - max(0.001, centerDepth * 0.001);
         float aperture = inFront ? sampleBlur : centerBlur;
-        float coverage = 1.0 - smoothstep(aperture, aperture + 1.0 / maxRadius, radius);
-        if (coverage <= 0.0 || aperture <= 0.0)
+        if (aperture <= 0.0)
+            continue;
+        // A subpixel aperture must shrink to zero, not keep a whole pixel of feather
+        // because the sampled focus plane rounded differently from the saved distance.
+        float feather = min(aperture, 1.0 / maxRadius);
+        float coverage = 1.0 - smoothstep(aperture, aperture + feather, radius);
+        if (coverage <= 0.0)
             continue;
 
         vec4 color = sampleColor(sampleUv, sampleBlur);

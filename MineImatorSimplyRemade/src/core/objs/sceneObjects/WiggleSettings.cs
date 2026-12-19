@@ -108,6 +108,7 @@ public sealed record WiggleColliderSettings
 
 public sealed class WiggleBake
 {
+    public int StartFrame { get; init; }
     public const long MaxBytes = 64 * 1024 * 1024;
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public ulong Configuration { get; set; }
@@ -125,6 +126,7 @@ public sealed class WiggleBake
         Settings.Validate();
         Scene.Validate();
         WiggleSettings.Range(Framerate, 1, 1000, "Bake framerate");
+        if (StartFrame < 0) throw new InvalidDataException("Invalid wiggle bake start frame.");
         if (EndOffset.Length != 3 || EndOffset.Any(v => !float.IsFinite(v)) ||
             Frames.Length == 0 || ((long)Frames.Length * 16 + (long)BendFrames.Length * 3) * sizeof(float) > MaxBytes)
             throw new InvalidDataException("Wiggle bake has invalid endpoints or exceeds 64 MiB.");

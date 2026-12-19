@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Numerics;
 using System.Reflection;
@@ -9,13 +9,14 @@ using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.material.materials;
 using MineImatorSimplyRemade.core.mdl.meshes;
+using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemade.core.window.windows;
 using MineImatorSimplyRemade.gizmo;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
-using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
 using StbImageSharp;
 using Buffer = System.Buffer;
@@ -56,6 +57,8 @@ public partial class Viewport : UiPanel
     private void ResetModifierEvaluation() =>
         (MainViewport ?? this)._modifierEvaluation = new ModifierEvaluation((MainViewport ?? this).SceneObjects);
 
+    private int _lastPreviewItemCount, _lastPreviewNoAoCount;
+
     private IEnumerable<mat4> GetModifiedWorldMatrices(SceneObject obj, mat4 source, vec3? cameraPos = null)
     {
         var owner = MainViewport ?? this;
@@ -69,6 +72,7 @@ public partial class Viewport : UiPanel
     }
 
     private Action<vec3>? _placeObject;
+    private Action<vec3, vec3>? _placeObjectOnSurface;
     private SceneObject? _placementExcludedRoot;
     private bool _consumePlacementClick;
     private int _placementReleaseFrame = -1;
@@ -77,6 +81,7 @@ public partial class Viewport : UiPanel
     {
         var owner = MainViewport ?? this;
         owner._placeObject = null;
+        owner._placeObjectOnSurface = null;
         owner._placementExcludedRoot = null;
     }
 
@@ -85,6 +90,16 @@ public partial class Viewport : UiPanel
         var owner = MainViewport ?? this;
         owner.CancelDepthOfFieldFocus();
         owner._placeObject = placeObject;
+        owner._placeObjectOnSurface = null;
+        owner._placementExcludedRoot = excludedRoot;
+    }
+
+    public void RequestObjectPlacementWithSurface(Action<vec3, vec3> placeObject, SceneObject? excludedRoot = null)
+    {
+        var owner = MainViewport ?? this;
+        owner.CancelDepthOfFieldFocus();
+        owner._placeObject = null;
+        owner._placeObjectOnSurface = placeObject;
         owner._placementExcludedRoot = excludedRoot;
     }
 
@@ -98,8 +113,8 @@ public partial class Viewport : UiPanel
     /// <summary>Capture-start metadata only; does not include camera or asset names.</summary>
     public string GetProfilingDescription()
     {
-        uint width = IsPreviewViewport ? _previewWidth : _viewportWidth;
-        uint height = IsPreviewViewport ? _previewHeight : _viewportHeight;
+        uint width = IsPreviewViewport ? (_displayPreviewWidth != 0 ? _displayPreviewWidth : _previewWidth) : _viewportWidth;
+        uint height = IsPreviewViewport ? (_displayPreviewHeight != 0 ? _displayPreviewHeight : _previewHeight) : _viewportHeight;
         int cameraIndex = IsPreviewViewport ? _selectedCameraIndex : _activeCameraIndex;
         return $"{(IsPreviewViewport ? "Preview" : "Main")}: framebuffer={width}x{height}; " +
                $"mode={_viewportRenderMode}; pass={_renderedPassMode}; overlays={OverlaysEnabled}; " +
@@ -119,18 +134,6 @@ public partial class Viewport : UiPanel
     /// </summary>
     public PreferencesPanel? PreferencesPanel { get; set; }
 
-    // ── GLFW references (for cursor lock during free-fly) ──────────────────────
-
-    /// <summary>
-    /// The GLFW API instance.  Set by <see cref="MainWindow"/> after construction
-    /// so the viewport can toggle <see cref="CursorModeValue.CursorDisabled"/>.
-    /// </summary>
-    public Glfw? GlfwApi { get; set; }
-
-    /// <summary>
-    /// The native GLFW window handle.  Set alongside <see cref="GlfwApi"/>.
-    /// </summary>
-    public unsafe WindowHandle* GlfwWindow { get; set; }
 
     // ── Ground plane ───────────────────────────────────────────────────────────
 
@@ -155,6 +158,8 @@ public partial class Viewport : UiPanel
     private uint _backgroundVao;
     private uint _backgroundVbo;
     private uint _backgroundTexture;
+    // Bumped whenever _backgroundTexture is replaced, so the Veldrid copy knows to re-import it.
+    private int _backgroundTextureRevision;
     private int _backgroundImageWidth;
     private int _backgroundImageHeight;
     private int _backgroundRenderMode;
@@ -167,6 +172,8 @@ public partial class Viewport : UiPanel
     private Shader? _skyShader;
     private uint _sunTexture, _moonTexture, _cloudTexture;
     private uint _environmentTexture;
+    // Bumped whenever a sun, moon, cloud or environment texture is replaced, so the Veldrid copies re-import.
+    private int _skyTextureRevision;
     private string _loadedEnvironmentPath = "";
     private string? _attemptedEnvironmentPath;
     public string SkyTextureError { get; private set; } = "";
@@ -247,8 +254,7 @@ public partial class Viewport : UiPanel
     // ── Click position for deferred pick ──────────────────────────────────────
 
     /// <summary>
-    /// Screen-space mouse position captured on left-button release so that the
-    /// colour-pick read-back can happen inside the render loop (GL context active).
+    /// Screen-space mouse position captured on left-button release for the scene renderer.
     /// NaN means no pick is pending.
     /// </summary>
     private float _pendingPickX = float.NaN;
@@ -265,6 +271,9 @@ public partial class Viewport : UiPanel
 
     private uint _fbo;
     private uint _colorTex;
+    private VeldridSceneRenderer? _nativeThumbnailSource;
+    internal void InvalidateNativeThumbnail() => _nativeThumbnailSource = null;
+    internal bool UsesOpenGlScene { get; private set; }
     private uint _depthTex;
     private uint _giAlbedoTex;
     private uint _giRadianceTex;
@@ -283,19 +292,23 @@ public partial class Viewport : UiPanel
     private Shader? _distortShader;
     private Shader? _pixelateShader;
     private Shader? _heatDistortShader;
+    private Shader? _vhsShader;
     private bool _colorManagementHdr;
     private bool _previewColorManagementHdr;
     private Shader? _depthOfFieldShader;
+    private Shader? _motionBlurShader;
     private CameraSceneObject? _focusCamera;
     private CameraEffect? _focusEffect;
     private DepthOfFieldFocusTarget _focusTarget;
-    private Vector2? _focusPoint;
-    private Viewport? _focusSource;
+    private (Viewport Source, Vector2 Offset, Vector2 Size)? _focusPoint;
     public string DepthOfFieldFocusMessage { get; private set; } = "";
-    private uint _indirectFbo;
-    private uint _indirectTex;
-    private uint _indirectPingFbo;
-    private uint _indirectPingTex;
+    private struct IndirectTargets
+    {
+        public uint Fbo, Texture, PingFbo, PingTexture;
+        public uint Width, Height;
+    }
+
+    private IndirectTargets _indirectTargets;
     private uint _glowFbo;
     private uint _glowTex;
     private uint _glowPingFbo;
@@ -349,6 +362,7 @@ public partial class Viewport : UiPanel
 
     /// <summary>Depth renderbuffer shared with the pick FBO.</summary>
     private uint _pickRbo;
+    private uint _pickWidth, _pickHeight;
 
     /// <summary>Flat-colour shader used in the pick pass (outputs uPickColor).</summary>
     private Shader? _pickShader;
@@ -451,8 +465,6 @@ public partial class Viewport : UiPanel
         set => _selectedCameraIndex = value;
     }
 
-    public Glfw? GlfwApiPreview { get; set; }
-    public unsafe WindowHandle* GlfwWindowPreview { get; set; }
 
     private uint _previewFbo;
     private uint _previewColorTex;
@@ -463,12 +475,10 @@ public partial class Viewport : UiPanel
     private uint _previewGlowTex;
     private uint _previewGlowPingFbo;
     private uint _previewGlowPingTex;
-    private uint _previewIndirectFbo;
-    private uint _previewIndirectTex;
-    private uint _previewIndirectPingFbo;
-    private uint _previewIndirectPingTex;
+    private IndirectTargets _previewIndirectTargets;
     private uint _previewWidth = 1;
     private uint _previewHeight = 1;
+    private uint _displayPreviewWidth, _displayPreviewHeight;
     private uint _previewShadowFbo;
     private uint _previewShadowTex;
     private uint _previewAllocatedShadowMapSize;
@@ -483,12 +493,7 @@ public partial class Viewport : UiPanel
     private int _previewPointShadowCacheSignature;
     private bool _hasPreviewPointShadowCache;
 
-    // Preview pick / silhouette FBOs. Mirrors the main viewport's resources so
-    // the camera preview can run its own GPU colour-ID pick and Sobel outline
-    // pass without disturbing the main viewport's framebuffers.
-    private uint _previewPickFbo;
-    private uint _previewPickColorTex;
-    private uint _previewPickRbo;
+    // The preview has its own Sobel outline targets.
     private uint _previewSilhouetteFbo;
     private uint _previewSilhouetteTex;
 
@@ -496,19 +501,18 @@ public partial class Viewport : UiPanel
     // texture is shared/resized by the UI and therefore cannot be bound
     // directly to scene objects.
     private readonly Dictionary<string, uint> _cameraFeedTextures = new(StringComparer.Ordinal);
+    private int _cameraFeedRevision;
+    private bool _editorFeedsPending;
+    internal void BeginCameraViewsFrame() => _editorFeedsPending = true;
     private uint _cameraFeedCopyFbo;
     private const uint CameraFeedSize = 512;
 
-    // Screen-space mouse position captured on left-button release inside the
-    // preview viewport so the colour-pick read-back can happen inside the
-    // preview render (GL context active). NaN means no pick is pending.
-    private float _pendingPreviewPickX = float.NaN;
-    private float _pendingPreviewPickY = float.NaN;
-    private bool  _pendingPreviewPickCtrl;
+    // Keep the relative point until the next preview render, which may have a different size.
+    private (Vector2 Offset, Vector2 Size, bool Ctrl)? _pendingPreviewPick;
 
     public uint ColorTexture => _previewColorTex;
 
-    /// <summary>True while a GLFW CameraWindow owns the rendering.</summary>
+    /// <summary>True while the preview is in its own window.</summary>
     private bool _undocked;
     public bool Undocked
     {
@@ -845,13 +849,6 @@ public partial class Viewport : UiPanel
         Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
         Gl.BindTexture(GLEnum.Texture2D, 0);
 
-        // ── Pick FBO ──────────────────────────────────────────────────────────
-        InitPickFramebuffer(width, height);
-
-        // ── Pick shader ───────────────────────────────────────────────────────
-        _pickShader = new Shader(Gl);
-        _pickShader.CompileShader("pick.vert", "pick.frag");
-
         // ── Silhouette mask FBO ───────────────────────────────────────────────
         InitSilhouetteFbo(width, height);
 
@@ -882,14 +879,14 @@ public partial class Viewport : UiPanel
         _colorCorrectionShader.CompileShader("edge.vert", "color_correction.frag");
         _depthOfFieldShader = new Shader(Gl);
         _depthOfFieldShader.CompileShader("edge.vert", "depth_of_field.frag");
+        _motionBlurShader = new Shader(Gl);
+        _motionBlurShader.CompileShader("edge.vert", "motion_blur.frag");
 
         // ── Background quad shader + geometry ───────────────────────────────
         InitBackgroundRenderer();
         InitSkyRenderer();
 
         // ── Glow ping texture/FBO ───────────────────────────────────────────
-        InitGlowResources(ref _indirectFbo, ref _indirectTex, width, height, "Main indirect", hdr: true);
-        InitGlowResources(ref _indirectPingFbo, ref _indirectPingTex, width, height, "Main indirect ping", hdr: true);
         InitGlowResources(ref _glowFbo, ref _glowTex, width, height, "Main glow");
         InitGlowResources(ref _glowPingFbo, ref _glowPingTex, width, height, "Main glow ping");
 
@@ -918,10 +915,6 @@ public partial class Viewport : UiPanel
         // ── Scene UBO (shared by all meshes) ──────────────────────────────────
         _sceneUBO = new SceneUniformBuffer(Gl);
         Mesh.SceneUBO = _sceneUBO;
-
-        // ── Export-quality shadow resources reused for viewport preview ───────
-        EnsureShadowResources();
-        EnsurePointShadowResources();
 
         // Apply persisted project background settings if available.
         if (PropertiesPanel != null)
@@ -989,8 +982,9 @@ public partial class Viewport : UiPanel
         if (path == _attemptedEnvironmentPath) return;
         _attemptedEnvironmentPath = path;
         SkyTextureError = "";
-        if (_environmentTexture != 0) Gl.DeleteTexture(_environmentTexture);
+        if (_environmentTexture != 0) VeldridTextureAssets.Delete(Gl, _environmentTexture);
         _environmentTexture = 0;
+        _skyTextureRevision++;
         _loadedEnvironmentPath = "";
         if (path.Length == 0) return;
         try
@@ -1059,9 +1053,10 @@ public partial class Viewport : UiPanel
 
         if (_moonTexture != 0)
         {
-            Gl.DeleteTexture(_moonTexture);
+            VeldridTextureAssets.Delete(Gl, _moonTexture);
             _moonTexture = 0;
         }
+        _skyTextureRevision++;
         _loadedMoonPath = LegacyMoonTexturePath;
         return true;
     }
@@ -1069,10 +1064,11 @@ public partial class Viewport : UiPanel
     private void DeleteMoonPhaseTextures()
     {
         if (Gl == null) return;
+        _skyTextureRevision++;
         for (int i = 0; i < _moonPhaseTextures.Length; i++)
         {
             if (_moonPhaseTextures[i] != 0)
-                Gl.DeleteTexture(_moonPhaseTextures[i]);
+                VeldridTextureAssets.Delete(Gl, _moonPhaseTextures[i]);
             _moonPhaseTextures[i] = 0;
             _loadedMoonPhasePaths[i] = "";
         }
@@ -1156,11 +1152,11 @@ public partial class Viewport : UiPanel
                     }
                 }
             }
-            if (texture != 0) Gl.DeleteTexture(texture);
+            if (texture != 0) VeldridTextureAssets.Delete(Gl, texture);
             Gl.GenTextures(1, out texture);
+            _skyTextureRevision++;
             Gl.BindTexture(GLEnum.Texture2D, texture);
-            fixed (byte* pixels = image.Data)
-                Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, (uint)image.Width, (uint)image.Height, 0, GLEnum.Rgba, GLEnum.UnsignedByte, pixels);
+            VeldridTextureAssets.Upload(Gl, texture, image.Data, (uint)image.Width, (uint)image.Height, linear: preserveColor);
             Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)(preserveColor ? GLEnum.Linear : GLEnum.Nearest));
             Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)(preserveColor ? GLEnum.Linear : GLEnum.Nearest));
             Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)(repeat ? GLEnum.Repeat : GLEnum.ClampToEdge));
@@ -1206,6 +1202,7 @@ public partial class Viewport : UiPanel
         Mesh.GlobalCameraPosition = camera.Position;
         Mesh.EffectTime = GetTimelineEffectTimeSeconds();
         Mesh.EffectFrame = Timeline.Instance?.CurrentFrame ?? 0;
+        Mesh.WaterSurface = PropertiesPanel?.GetWaterSurface() ?? WaterSurfaceSettings.Default;
         var p = PropertiesPanel;
         if (p == null) return (vec3.Zero, vec3.Zero, vec3.Zero);
         Mesh.Wind = new WindSettings(p.WindEnabled, p.WindSpeed, p.WindStrength, p.WindDirection,
@@ -1271,6 +1268,7 @@ public partial class Viewport : UiPanel
             {
                 mesh.AffectedByWind = obj.AffectedByWind;
                 mesh.TerrainAffectedByWind = obj.TerrainAffectedByWind && !mesh.MinecraftItemTexture;
+                mesh.WaterAffectedByWind = obj.WaterAffectedByWind;
             }
             ConfigureWind(obj.Children);
         }
@@ -1309,7 +1307,7 @@ public partial class Viewport : UiPanel
         C3("uCloudColor", p.CloudColor);
         C3("uNightCloudColor", p.NightCloudColor);
         int cloudMode = Gl.GetUniformLocation(program, "uCloudMode");
-        if (cloudMode >= 0) Gl.Uniform1(cloudMode, p.CloudRenderMode == "story" ? 1 : p.CloudRenderMode == "flat" ? 2 : 0);
+        if (cloudMode >= 0) Gl.Uniform1(cloudMode, !p.CloudsVisible ? -1 : p.CloudRenderMode == "story" ? 1 : p.CloudRenderMode == "flat" ? 2 : 0);
         float animationSeconds = (Timeline.Instance?.CurrentFrame ?? 0) / (float)Math.Max(1, p.GetFramerate());
         int cloudOffset = Gl.GetUniformLocation(program, "uCloudOffset");
         if (cloudOffset >= 0) Gl.Uniform2(cloudOffset, p.CloudOffset[0] + p.CloudSpeed * animationSeconds, p.CloudOffset[1]);
@@ -1440,13 +1438,9 @@ public partial class Viewport : UiPanel
             }
 
             Gl.GenTextures(1, out _backgroundTexture);
+            _backgroundTextureRevision++;
             Gl.BindTexture(GLEnum.Texture2D, _backgroundTexture);
-            fixed (byte* p = flipped)
-            {
-                Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8,
-                    (uint)img.Width, (uint)img.Height, 0,
-                    PixelFormat.Rgba, GLEnum.UnsignedByte, p);
-            }
+            VeldridTextureAssets.Upload(Gl, _backgroundTexture, flipped, (uint)img.Width, (uint)img.Height, linear: true);
 
             Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Linear);
             Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)TextureMagFilter.Linear);
@@ -1465,8 +1459,9 @@ public partial class Viewport : UiPanel
     {
         if (_backgroundTexture != 0)
         {
-            Gl.DeleteTexture(_backgroundTexture);
+            VeldridTextureAssets.Delete(Gl, _backgroundTexture);
             _backgroundTexture = 0;
+            _backgroundTextureRevision++;
         }
 
         _backgroundImageWidth = 0;
@@ -1534,11 +1529,11 @@ public partial class Viewport : UiPanel
 
     private unsafe void InitPickFramebuffer(uint width, uint height)
     {
-        Gl.GenFramebuffers(1, out _pickFbo);
+        if (_pickFbo != 0 && _pickWidth == width && _pickHeight == height) return;
+        if (_pickFbo == 0) Gl.GenFramebuffers(1, out _pickFbo);
         Gl.BindFramebuffer(GLEnum.Framebuffer, _pickFbo);
 
-        // RGBA colour texture — we read back individual pixels via GetTexImage.
-        Gl.GenTextures(1, out _pickColorTex);
+        if (_pickColorTex == 0) Gl.GenTextures(1, out _pickColorTex);
         Gl.BindTexture(GLEnum.Texture2D, _pickColorTex);
         Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, width, height, 0,
                       PixelFormat.Rgba, GLEnum.UnsignedByte, (void*)0);
@@ -1548,18 +1543,19 @@ public partial class Viewport : UiPanel
                                 GLEnum.Texture2D, _pickColorTex, 0);
 
         // Depth renderbuffer (no stencil needed for the pick pass).
-        Gl.GenRenderbuffers(1, out _pickRbo);
+        if (_pickRbo == 0) Gl.GenRenderbuffers(1, out _pickRbo);
         Gl.BindRenderbuffer(GLEnum.Renderbuffer, _pickRbo);
         Gl.RenderbufferStorage(GLEnum.Renderbuffer, GLEnum.DepthComponent24, width, height);
         Gl.FramebufferRenderbuffer(GLEnum.Framebuffer, GLEnum.DepthAttachment,
                                    GLEnum.Renderbuffer, _pickRbo);
 
         var status = Gl.CheckFramebufferStatus(GLEnum.Framebuffer);
-        if (status != GLEnum.FramebufferComplete)
-            Console.Error.WriteLine($"Pick framebuffer incomplete: {status}");
-
         Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
         Gl.BindTexture(GLEnum.Texture2D, 0);
+        if (status != GLEnum.FramebufferComplete)
+            throw new InvalidOperationException($"Pick framebuffer incomplete: {status}");
+        _pickWidth = width;
+        _pickHeight = height;
     }
 
     private unsafe void InitSilhouetteFbo(uint width, uint height)
@@ -1592,8 +1588,7 @@ public partial class Viewport : UiPanel
     // ── Light billboard init ───────────────────────────────────────────────────
 
     /// <summary>
-    /// Loads light billboard textures and creates the shared screen-aligned quad
-    /// VAO used by <see cref="RenderLightBillboards"/>.
+    /// Loads shared billboard assets. GL-only buffers and programs are created by the compatibility pass.
     /// </summary>
     private void InitLightBillboards()
     {
@@ -1603,38 +1598,24 @@ public partial class Viewport : UiPanel
         _lightIconTexture = LoadEmbeddedTexture("light",    nearest: true);
         _lightRayTexture  = LoadEmbeddedTexture("lightRay", nearest: true);
 
-        // Assign to shared static handles on LightSceneObject.
-        LightSceneObject.BillboardVao = CreateBillboardVao();
-
-        // Compile billboard shader (glow icon + ray).
-        _billboardShader = new Shader(Gl);
-        _billboardShader.CompileShader("billboard.vert", "billboard.frag");
-
-        // Bone indicator shader (flat MVP + colour, same as gizmo).
-        _boneShader = new Shader(Gl);
-        _boneShader.CompileShader("gizmo.vert", "gizmo.frag");
-
         // Mine-imator–style wireframe gizmo renderer for light range/shape.
         _lightGizmoRenderer = new LightGizmoRenderer(Gl);
     }
 
     /// <summary>
     /// Builds and returns a VAO for a unit XY quad (positions at ±0.5, UVs 0-1).
-    /// The billboard vertex shader uses <c>aPos</c> (loc 0) and <c>aTexCoord</c> (loc 2).
+    /// The billboard vertex shader uses <c>aPos</c> (loc 0) and <c>aTexCoord</c> (loc 1).
     /// </summary>
     private unsafe uint CreateBillboardVao()
     {
         if (Gl == null) return 0;
 
-        // Interleaved [ px py pz nx ny nz u v ] — same layout as Mesh so the
-        // same attribute pointers apply.  Normals are unused but keep the stride identical.
         float[] verts =
         {
-            //  px     py     pz    nx    ny    nz    u     v
-             0.5f,  0.5f,  0f,   0f,  0f, -1f,  1f,  1f,  // top-right
-             0.5f, -0.5f,  0f,   0f,  0f, -1f,  1f,  0f,  // bottom-right
-            -0.5f, -0.5f,  0f,   0f,  0f, -1f,  0f,  0f,  // bottom-left
-            -0.5f,  0.5f,  0f,   0f,  0f, -1f,  0f,  1f,  // top-left
+             0.5f,  0.5f, 1f, 1f,
+             0.5f, -0.5f, 1f, 0f,
+            -0.5f, -0.5f, 0f, 0f,
+            -0.5f,  0.5f, 0f, 1f,
         };
         uint[] indices = { 0, 1, 2, 0, 2, 3 };
 
@@ -1653,16 +1634,11 @@ public partial class Viewport : UiPanel
         fixed (uint* p = indices)
             Gl.BufferData(GLEnum.ElementArrayBuffer, (uint)(indices.Length * sizeof(uint)), p, GLEnum.StaticDraw);
 
-        uint stride = 8 * sizeof(float);
-        // loc 0: position (xyz)
-        Gl.VertexAttribPointer(0, 3, GLEnum.Float, false, stride, 0);
+        uint stride = 4 * sizeof(float);
+        Gl.VertexAttribPointer(0, 2, GLEnum.Float, false, stride, 0);
         Gl.EnableVertexAttribArray(0);
-        // loc 1: normal (xyz) — not used by billboard shader but keeps layout consistent
-        Gl.VertexAttribPointer(1, 3, GLEnum.Float, false, stride, 3 * sizeof(float));
+        Gl.VertexAttribPointer(1, 2, GLEnum.Float, false, stride, 2 * sizeof(float));
         Gl.EnableVertexAttribArray(1);
-        // loc 2: texcoord (uv)
-        Gl.VertexAttribPointer(2, 2, GLEnum.Float, false, stride, 6 * sizeof(float));
-        Gl.EnableVertexAttribArray(2);
 
         Gl.BindVertexArray(0);
         Gl.BindBuffer(GLEnum.ArrayBuffer, 0);
@@ -1683,8 +1659,13 @@ public partial class Viewport : UiPanel
     /// </summary>
     private unsafe void RenderLightBillboards(mat4 view, mat4 proj)
     {
-        if (_billboardShader == null) return;
-        if (LightSceneObject.BillboardVao == 0) return;
+        if (_lightGizmoRenderer == null) return;
+        if (_billboardShader == null)
+        {
+            _billboardShader = new Shader(Gl);
+            _billboardShader.CompileShader("billboard.vert", "billboard.frag");
+            LightSceneObject.BillboardVao = CreateBillboardVao();
+        }
 
         uint prog = _billboardShader.ShaderProgram;
         Gl.UseProgram(prog);
@@ -1731,8 +1712,14 @@ public partial class Viewport : UiPanel
         Gl.ActiveTexture(GLEnum.Texture0);
         if (texLoc >= 0) Gl.Uniform1(texLoc, 0);
 
-        foreach (var obj in SceneObjects)
-            RenderLightBillboardsRecursive(obj, posLoc, sizeLoc, tintLoc);
+        VisitLightBillboards((pos, size, texture, tint) =>
+        {
+            if (posLoc >= 0) Gl.Uniform3(posLoc, pos.x, pos.y, pos.z);
+            if (sizeLoc >= 0) Gl.Uniform1(sizeLoc, size);
+            if (tintLoc >= 0) Gl.Uniform4(tintLoc, tint.x, tint.y, tint.z, tint.w);
+            Gl.BindTexture(GLEnum.Texture2D, texture);
+            Gl.DrawElements(GLEnum.Triangles, 6, GLEnum.UnsignedInt, (void*)0);
+        });
 
         Gl.BindVertexArray(0);
         Gl.BindTexture(GLEnum.Texture2D, 0);
@@ -1741,47 +1728,27 @@ public partial class Viewport : UiPanel
         Gl.Enable(GLEnum.CullFace);
     }
 
-    private unsafe void RenderLightBillboardsRecursive(
-        SceneObject obj, int posLoc, int sizeLoc, int tintLoc)
+    private void VisitVisibleEditorObjects(Action<SceneObject> visit)
     {
-        if (!obj.GetEffectiveVisibility()) return;
-
-        if (obj is LightSceneObject light && (_showHiddenObjects || !obj.IsHiddenForRendering()))
+        foreach (var root in SceneObjects) Walk(root);
+        void Walk(SceneObject obj)
         {
-            mat4 world = obj.GetWorldMatrix();
-            vec3 worldPos = new vec3(world.m30, world.m31, world.m32);
-
-            if (posLoc >= 0) Gl.Uniform3(posLoc, worldPos.x, worldPos.y, worldPos.z);
-
-            // 1) Ray billboard (behind the icon, tinted to light colour)
-            if (_lightRayTexture != 0)
-            {
-                if (sizeLoc >= 0) Gl.Uniform1(sizeLoc, LightRayBillboardSize);
-                if (tintLoc >= 0)
-                    Gl.Uniform4(tintLoc,
-                        light.LightColor.x,
-                        light.LightColor.y,
-                        light.LightColor.z,
-                        light.LightColor.w);
-
-                Gl.BindTexture(GLEnum.Texture2D, _lightRayTexture);
-                Gl.DrawElements(GLEnum.Triangles, 6, GLEnum.UnsignedInt, (void*)0);
-            }
-
-            // 2) Icon billboard (white tint — preserve the PNG's own colours)
-            if (_lightIconTexture != 0)
-            {
-                if (sizeLoc >= 0) Gl.Uniform1(sizeLoc, LightBillboardSize);
-                if (tintLoc >= 0) Gl.Uniform4(tintLoc, 1f, 1f, 1f, 1f);
-
-                Gl.BindTexture(GLEnum.Texture2D, _lightIconTexture);
-                Gl.DrawElements(GLEnum.Triangles, 6, GLEnum.UnsignedInt, (void*)0);
-            }
+            if (!obj.GetEffectiveVisibility()) return;
+            if (_showHiddenObjects || !obj.IsHiddenForRendering()) visit(obj);
+            foreach (var child in obj.Children) Walk(child);
         }
+    }
 
-        var children = obj.Children;
-        for (int i = 0; i < children.Count; i++)
-            RenderLightBillboardsRecursive(children[i], posLoc, sizeLoc, tintLoc);
+    private void VisitLightBillboards(Action<vec3, float, uint, vec4> draw)
+    {
+        VisitVisibleEditorObjects(obj =>
+        {
+            if (obj is not LightSceneObject light) return;
+            var world = light.GetWorldMatrix();
+            vec3 pos = new(world.m30, world.m31, world.m32);
+            if (_lightRayTexture != 0) draw(pos, LightRayBillboardSize, _lightRayTexture, light.LightColor);
+            if (_lightIconTexture != 0) draw(pos, LightBillboardSize, _lightIconTexture, vec4.Ones);
+        });
     }
 
     // ── Bone indicator render ─────────────────────────────────────────────────
@@ -1790,14 +1757,16 @@ public partial class Viewport : UiPanel
     /// Draws a small flat-coloured octahedron at the origin of every visible
     /// <see cref="BoneSceneObject"/> in the scene, using the gizmo shader.
     /// Selected bones are drawn in a brighter colour.
-    /// Rendered with depth-test on so occluded bones are hidden by geometry,
-    /// but depth-write off so they never occlude other objects.
+    /// Indicators are visible through geometry and do not write scene depth.
     /// </summary>
     private void RenderBoneIndicators(mat4 view, mat4 proj)
     {
-        if (_boneShader == null) return;
-
-        var sm = SelectionManager.Instance;
+        if (_lightGizmoRenderer == null) return;
+        if (_boneShader == null)
+        {
+            _boneShader = new Shader(Gl);
+            _boneShader.CompileShader("gizmo.vert", "gizmo.frag");
+        }
 
         uint prog = _boneShader.ShaderProgram;
         Gl.UseProgram(prog);
@@ -1811,8 +1780,12 @@ public partial class Viewport : UiPanel
         int mvpLoc   = Gl.GetUniformLocation(prog, "uMVP");
         int colorLoc = Gl.GetUniformLocation(prog, "uColor");
 
-        foreach (var root in SceneObjects)
-            RenderBoneIndicatorsRecursive(root, view, proj, mvpLoc, colorLoc, sm);
+        VisitBoneIndicators(proj * view, (mesh, mvp, color) =>
+        {
+            UploadFlatMVP(mvpLoc, mvp);
+            if (colorLoc >= 0) Gl.Uniform4(colorLoc, color.x, color.y, color.z, color.w);
+            mesh.RenderPickPass(Gl);
+        });
 
         Gl.DepthMask(true);
         Gl.DepthFunc(GLEnum.Less); // restore normal depth testing
@@ -1823,42 +1796,15 @@ public partial class Viewport : UiPanel
         ? PreferencesPanel?.HideMineImatorBoneDisplayShapes != true
         : PreferencesPanel?.HideRegularAssetBoneDisplayShapes != true;
 
-    private unsafe void RenderBoneIndicatorsRecursive(
-        SceneObject obj, mat4 view, mat4 proj,
-        int mvpLoc, int colorLoc, SelectionManager? sm)
+    private void VisitBoneIndicators(mat4 viewProj, Action<Mesh, mat4, vec4> draw)
     {
-        if (!obj.GetEffectiveVisibility()) return;
-
-        if (obj is BoneSceneObject bone && bone.IndicatorMesh != null && ShouldShowBoneIndicator(bone) &&
-            (_showHiddenObjects || !obj.IsHiddenForRendering()))
+        VisitVisibleEditorObjects(obj =>
         {
+            if (obj is not BoneSceneObject { IndicatorMesh: { } indicator } bone || !ShouldShowBoneIndicator(bone)) return;
+            var color = SelectionManager.Instance?.SelectedObjects.Contains(obj) == true ? BoneColorSelected : BoneColor;
             foreach (mat4 model in GetModifiedWorldMatrices(obj, obj.GetWorldMatrix()))
-            {
-                mat4 mvp = proj * view * model;
-
-                if (mvpLoc >= 0)
-                {
-                    float[] f =
-                    {
-                    mvp.m00, mvp.m01, mvp.m02, mvp.m03,
-                    mvp.m10, mvp.m11, mvp.m12, mvp.m13,
-                    mvp.m20, mvp.m21, mvp.m22, mvp.m23,
-                    mvp.m30, mvp.m31, mvp.m32, mvp.m33,
-                };
-                    fixed (float* p = f) Gl.UniformMatrix4(mvpLoc, 1, false, p);
-                }
-
-                bool selected = sm != null && sm.SelectedObjects.Contains(obj);
-                vec4 col = selected ? BoneColorSelected : BoneColor;
-                if (colorLoc >= 0) Gl.Uniform4(colorLoc, col.x, col.y, col.z, col.w);
-
-                bone.IndicatorMesh.RenderPickPass(Gl);
-            }
-        }
-
-        var children = obj.Children;
-        for (int i = 0; i < children.Count; i++)
-            RenderBoneIndicatorsRecursive(children[i], view, proj, mvpLoc, colorLoc, sm);
+                draw(indicator, viewProj * model, color);
+        });
     }
 
     // ── Light wireframe gizmos (Mine-imator style) ────────────────────────────
@@ -1877,15 +1823,7 @@ public partial class Viewport : UiPanel
 
     private unsafe void UploadFlatMVP(int mvpLoc, mat4 mvp)
     {
-        if (mvpLoc < 0) return;
-        float[] f =
-        {
-            mvp.m00, mvp.m01, mvp.m02, mvp.m03,
-            mvp.m10, mvp.m11, mvp.m12, mvp.m13,
-            mvp.m20, mvp.m21, mvp.m22, mvp.m23,
-            mvp.m30, mvp.m31, mvp.m32, mvp.m33,
-        };
-        fixed (float* p = f) Gl.UniformMatrix4(mvpLoc, 1, false, p);
+        if (mvpLoc >= 0) Gl.UniformMatrix4(mvpLoc, 1, false, (float*)&mvp);
     }
 
     /// <summary>
@@ -1938,32 +1876,20 @@ public partial class Viewport : UiPanel
         if (Gl == null)
             return;
 
-        _particleEmissionWireCube ??= new CubeMesh(Gl)
-        {
-            Unlit = true,
-            DoubleSided = true,
-            IncludeInFog = false,
-            Albedo = new vec3(0.25f, 0.85f, 1f),
-            Alpha = 1f
-        };
-
-        _particleEmissionWireRing ??= new LightRangeRingMesh(Gl)
-        {
-            Unlit = true,
-            DoubleSided = true,
-            IncludeInFog = false,
-            Albedo = new vec3(0.25f, 0.85f, 1f),
-            Alpha = 1f
-        };
-
         Gl.Enable(GLEnum.DepthTest);
         Gl.DepthFunc(GLEnum.Always);
         Gl.DepthMask(false);
         Gl.Disable(GLEnum.CullFace);
         Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Line);
 
-        foreach (var root in SceneObjects)
-            RenderParticleSpawnerEmissionShapesRecursive(root, view, proj);
+        VisitEmissionShapes((box, model) =>
+        {
+            Mesh mesh = box ? _particleEmissionWireCube ??= new CubeMesh(Gl) :
+                _particleEmissionWireRing ??= new LightRangeRingMesh(Gl);
+            mesh.DoubleSided = true;
+            mesh.Albedo = EmissionGuideColor.xyz;
+            RenderMeshWithModeOverride(mesh, model, view, proj, true, includeFog: false);
+        });
 
         Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Fill);
         Gl.DepthMask(true);
@@ -1972,24 +1898,20 @@ public partial class Viewport : UiPanel
         Gl.CullFace(GLEnum.Back);
     }
 
-    private void RenderParticleSpawnerEmissionShapesRecursive(SceneObject obj, mat4 view, mat4 proj)
-    {
-        if (!obj.GetEffectiveVisibility())
-            return;
+    private static readonly vec4 EmissionGuideColor = new(0.25f, 0.85f, 1f, 1f);
 
-        if (obj is FluidSceneObject fluid && fluid.Settings.ShowBounds &&
-            (_showHiddenObjects || !obj.IsHiddenForRendering()))
+    private void VisitEmissionShapes(Action<bool, mat4> draw) => VisitVisibleEditorObjects(obj =>
+    {
+        if (obj is FluidSceneObject fluid && fluid.Settings.ShowBounds)
         {
             vec3 scale = new vec3(
                 MathF.Max(0.0001f, fluid.Settings.Bounds.x * 2f),
                 MathF.Max(0.0001f, fluid.Settings.Bounds.y * 2f),
                 MathF.Max(0.0001f, fluid.Settings.Bounds.z * 2f));
-            RenderMeshWithModeOverride(_particleEmissionWireCube!,
-                fluid.GetWorldMatrix() * mat4.Scale(scale), view, proj, true, includeFog: false);
+            draw(true, fluid.GetWorldMatrix() * mat4.Scale(scale));
         }
 
-        if (obj is ParticleSpawnerSceneObject spawner && !spawner.IsRuntimeTransient &&
-            (_showHiddenObjects || !obj.IsHiddenForRendering()))
+        if (obj is ParticleSpawnerSceneObject spawner && !spawner.IsRuntimeTransient)
         {
             vec3 extents = new vec3(
                 MathF.Max(0f, spawner.EmissionExtents.x),
@@ -2008,27 +1930,24 @@ public partial class Viewport : UiPanel
             if (spawner.EffectiveEmissionShape == ParticleEmissionShape.Box)
             {
                 mat4 boxModel = baseTransform * mat4.Scale(emissionScale);
-                RenderMeshWithModeOverride(_particleEmissionWireCube!, boxModel, view, proj, true, includeFog: false);
+                draw(true, boxModel);
             }
             else
             {
                 mat4 scaled = baseTransform * mat4.Scale(emissionScale);
 
                 // Draw 3 orthogonal rings to represent a wireframe ellipsoid.
-                RenderMeshWithModeOverride(_particleEmissionWireRing!, scaled, view, proj, true, includeFog: false);
+                draw(false, scaled);
 
                 mat4 xyRing = scaled * mat4.Rotate(MathF.PI * 0.5f, vec3.UnitX);
-                RenderMeshWithModeOverride(_particleEmissionWireRing!, xyRing, view, proj, true, includeFog: false);
+                draw(false, xyRing);
 
                 mat4 yzRing = scaled * mat4.Rotate(MathF.PI * 0.5f, vec3.UnitZ);
-                RenderMeshWithModeOverride(_particleEmissionWireRing!, yzRing, view, proj, true, includeFog: false);
+                draw(false, yzRing);
             }
         }
 
-        var children = obj.Children;
-        for (int i = 0; i < children.Count; i++)
-            RenderParticleSpawnerEmissionShapesRecursive(children[i], view, proj);
-    }
+    });
 
     /// <summary>
     /// Loads an image from the embedded assembly resources and uploads it as a
@@ -2067,12 +1986,7 @@ public partial class Viewport : UiPanel
         uint tex = Gl.GenTexture();
         Gl.BindTexture(GLEnum.Texture2D, tex);
 
-        fixed (byte* p = flipped)
-        {
-            Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8,
-                (uint)img.Width, (uint)img.Height, 0,
-                PixelFormat.Rgba, GLEnum.UnsignedByte, p);
-        }
+        VeldridTextureAssets.Upload(Gl, tex, flipped, (uint)img.Width, (uint)img.Height, linear: !nearest);
 
         var filter = nearest ? TextureMinFilter.Nearest : TextureMinFilter.Linear;
         Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)filter);
@@ -2084,6 +1998,7 @@ public partial class Viewport : UiPanel
 
     private unsafe void ResizeFramebuffer(uint width, uint height)
     {
+        _nativeThumbnailSource = null;
         _viewportWidth  = width;
         _viewportHeight = height;
 
@@ -2093,14 +2008,6 @@ public partial class Viewport : UiPanel
         Gl.BindTexture(GLEnum.Texture2D, _depthTex);
         Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.DepthComponent24, width, height, 0,
             PixelFormat.DepthComponent, GLEnum.UnsignedInt, null);
-
-        // Resize pick FBO attachments.
-        Gl.BindTexture(GLEnum.Texture2D, _pickColorTex);
-        Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, width, height, 0,
-                      PixelFormat.Rgba, GLEnum.UnsignedByte, (void*)0);
-
-        Gl.BindRenderbuffer(GLEnum.Renderbuffer, _pickRbo);
-        Gl.RenderbufferStorage(GLEnum.Renderbuffer, GLEnum.DepthComponent24, width, height);
 
         // Resize silhouette mask FBO attachment.
         Gl.BindTexture(GLEnum.Texture2D, _silhouetteTex);
@@ -2113,8 +2020,6 @@ public partial class Viewport : UiPanel
         ResizeGlowResources(_giAlbedoTex, width, height, hdr: true);
         ResizeGlowResources(_giRadianceTex, width, height, hdr: true);
         ResizeGlowResources(_outlineNormalTex, width, height, hdr: true);
-        ResizeGlowResources(_indirectTex, width, height, hdr: true);
-        ResizeGlowResources(_indirectPingTex, width, height, hdr: true);
         ResizeGlowResources(_glowTex, width, height, hdr: _colorManagementHdr);
         ResizeGlowResources(_glowPingTex, width, height, hdr: _colorManagementHdr);
     }
@@ -2197,10 +2102,25 @@ public partial class Viewport : UiPanel
 
     public void DisposeFramebufferResources()
     {
+        _nativeThumbnailSource = null;
         if (Gl == null)
             return;
 
+        foreach (uint texture in _cameraFeedTextures.Values) VeldridTextureAssets.Delete(Gl, texture);
+        _cameraFeedTextures.Clear();
+        DeleteFramebuffer(ref _cameraFeedCopyFbo);
         DisposeLensDirtResources();
+        DisposeCustomFillShadowTargets();
+        _pickShader?.Dispose();
+        _pickShader = null;
+        DeleteFramebuffer(ref _pickFbo);
+        DeleteTexture(ref _pickColorTex);
+        if (_pickRbo != 0) Gl.DeleteRenderbuffer(_pickRbo);
+        _pickRbo = _pickWidth = _pickHeight = 0;
+        ReleaseTransparentShadowTargets(preview: false);
+        ReleaseTransparentShadowTargets(preview: true);
+        _motionBlurShader?.Dispose();
+        _motionBlurShader = null;
         _outlineShader?.Dispose();
         _outlineShader = null;
         _watermarkShader?.Dispose();
@@ -2230,21 +2150,39 @@ public partial class Viewport : UiPanel
             _heatDistortShader.Dispose();
             _heatDistortShader = null;
         }
+        _vhsShader?.Dispose();
+        _vhsShader = null;
         _cinematicBarsShader?.Dispose();
         _cinematicBarsShader = null;
         DeleteFramebuffer(ref _fbo);
         DeleteFramebuffer(ref _graphBackdropFbo);
         DeleteTexture(ref _graphBackdropTex);
         _graphBackdropWidth = _graphBackdropHeight = 0;
+        DeleteFramebuffer(ref _reflectionFbo);
+        DeleteTexture(ref _reflectionDepthTex);
+        DeleteTexture(ref _reflectionNormalTex);
+        _reflectionWidth = _reflectionHeight = 0;
         DeleteTexture(ref _colorTex);
         DeleteTexture(ref _depthTex);
         DeleteTexture(ref _giAlbedoTex);
         DeleteTexture(ref _giRadianceTex);
         DeleteTexture(ref _outlineNormalTex);
-        DeleteFramebuffer(ref _indirectFbo);
-        DeleteTexture(ref _indirectTex);
-        DeleteFramebuffer(ref _indirectPingFbo);
-        DeleteTexture(ref _indirectPingTex);
+        DisposeIndirectTargets(ref _indirectTargets);
+        DeleteTexture(ref _shadowColorTex);
+        DeleteTexture(ref _previewShadowColorTex);
+        for (int i = 0; i < MaxPointShadowLights; i++)
+        {
+            DeleteTexture(ref _pointShadowColorCubeTextures[i]);
+            DeleteTexture(ref _previewPointShadowColorCubeTextures[i]);
+            _pointShadowColorTextureSizes[i] = 0;
+            _previewPointShadowColorTextureSizes[i] = 0;
+        }
+        _shadowColorTextureSize = 0;
+        _previewShadowColorTextureSize = 0;
+        _hasDirectionalShadowCache = false;
+        _hasPointShadowCache = false;
+        _hasPreviewDirectionalShadowCache = false;
+        _hasPreviewPointShadowCache = false;
 
         DeleteFramebuffer(ref _previewFbo);
         DeleteTexture(ref _previewColorTex);
@@ -2252,10 +2190,16 @@ public partial class Viewport : UiPanel
         DeleteTexture(ref _previewGiAlbedoTex);
         DeleteTexture(ref _previewGiRadianceTex);
         DeleteTexture(ref _previewOutlineNormalTex);
-        DeleteFramebuffer(ref _previewIndirectFbo);
-        DeleteTexture(ref _previewIndirectTex);
-        DeleteFramebuffer(ref _previewIndirectPingFbo);
-        DeleteTexture(ref _previewIndirectPingTex);
+        DisposeIndirectTargets(ref _previewIndirectTargets);
+
+        void DisposeIndirectTargets(ref IndirectTargets targets)
+        {
+            DeleteFramebuffer(ref targets.Fbo);
+            DeleteTexture(ref targets.Texture);
+            DeleteFramebuffer(ref targets.PingFbo);
+            DeleteTexture(ref targets.PingTexture);
+            targets = default;
+        }
 
         void DeleteTexture(ref uint texture)
         {
@@ -2423,6 +2367,7 @@ public partial class Viewport : UiPanel
         int srcStride = srcWidth * 3;
         byte[] source = new byte[srcStride * srcHeight];
 
+        _nativeThumbnailSource?.CopyCompletedFrameToGl(_colorTex);
         Gl.BindFramebuffer(GLEnum.Framebuffer, _fbo);
         Gl.PixelStore(GLEnum.PackAlignment, 1);
         fixed (byte* p = source)
@@ -2666,6 +2611,8 @@ public partial class Viewport : UiPanel
                     _activeCameraIndex = 0;
             }
 
+            DrawNuxTRendererSelector(itemY);
+
             // Overlays toggle button — right-aligned at the end of the bar.
             {
                 ImGui.SameLine();
@@ -2787,11 +2734,25 @@ public partial class Viewport : UiPanel
             ImGui.SetCursorPosY(barBottomLocal);
         }
 
+        if (!IsPreviewViewport)
+            RenderBuildModeToolbar();
+
         // ── 3D image child window ─────────────────────────────────────────────
         // A zero-padding child window fills the remaining area below the bar.
         // Using a child means the image's clip rect is independent of the outer
         // window's padding/tab-bar, so nothing clips the top of the 3D view.
         var imageAreaSize = ImGui.GetContentRegionAvail();
+        if (_buildMode && !IsPreviewViewport && imageAreaSize.X > 4f && imageAreaSize.Y > 0f)
+        {
+            float spacing = ImGui.GetStyle().ItemSpacing.X;
+            float inventoryWidth = MathF.Min(250f * UiTheme.Scale, (imageAreaSize.X - spacing) * 0.4f);
+            if (inventoryWidth >= 1f)
+            {
+                RenderBuildInventory(new Vector2(inventoryWidth, imageAreaSize.Y));
+                ImGui.SameLine();
+                imageAreaSize = ImGui.GetContentRegionAvail();
+            }
+        }
         if (imageAreaSize.X < 1) imageAreaSize.X = 1;
         if (imageAreaSize.Y < 1) imageAreaSize.Y = 1;
 
@@ -2800,14 +2761,22 @@ public partial class Viewport : UiPanel
             ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse);
         ImGui.PopStyleVar();
 
-        bool graphFallback = VeldridContext.SceneRenderer != null && SceneObjects.Any(UsesShaderGraph);
-        if (graphFallback)
-            UiText.Disabled("OpenGL scene | Custom shader materials");
+        var (activeCamera, activeCamObj) = GetActiveRenderCamera();
+        Mesh.WaterSurface = PropertiesPanel?.GetWaterSurface() ?? WaterSurfaceSettings.Default;
+        string? openGlSceneReason = VeldridContext.SceneRenderer is { } preparing && !NativeMaterialsReady(preparing, wait: false)
+            ? preparing.MaterialFailure ?? "Preparing native material shaders"
+            : null;
+        if (openGlSceneReason != null)
+        {
+            UiText.Disabled($"Lantern (OpenGL) | {openGlSceneReason}");
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Graph, reflection, refraction and fog materials compile once per machine; OpenGL draws the scene meanwhile.");
+        }
         else if (VeldridContext.SceneRenderer != null)
         {
-            UiText.Disabled($"Experimental {VeldridContext.GraphicsDevice!.BackendType} scene | OpenGL UI and editor overlays");
+            UiText.Disabled($"Lantern ({VeldridContext.GraphicsDevice!.BackendType}) | {(VeldridContext.Presenter == null ? "OpenGL bridge" : "native presentation")}");
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Directional, point and spot lighting plus fog use Veldrid. Shadows, advanced lighting/effects, camera previews and exports still use OpenGL. GPU readback displays this viewport.");
+                ImGui.SetTooltip("Veldrid draws the scene, camera feeds, previews and exports on the selected device.");
         }
 
         var size = ImGui.GetContentRegionAvail();
@@ -2826,17 +2795,18 @@ public partial class Viewport : UiPanel
         var imageMin  = ImGui.GetCursorScreenPos();
         var imageSize = size;
 
-        // Use the active camera (work camera or a spawned camera) for both
-        // input and rendering so controls always affect what is being viewed.
-        var (activeCamera, activeCamObj) = GetActiveRenderCamera();
+        // The active camera (work camera or a spawned camera) drives both input and
+        // rendering so controls always affect what is being viewed.
         EnsureColorManagementTargets(false, w, h, ResolveColorManagementSettings(PropertiesPanel, activeCamObj).Enabled &&
             _viewportRenderMode == ViewportRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined);
 
         // ── Camera orbit/pan input ─────────────────────────────────────────────
         // A child window stays above the image and is submitted before scene input.
-        HandleGizmoModeShortcuts(_input, ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows));
-        bool transformToolbarHovered = RenderTransformToolbar(imageMin, imageSize);
-        HandleCameraInput(imageMin, imageSize, activeCamera, activeCamObj, transformToolbarHovered);
+        if (!_buildMode)
+            HandleGizmoModeShortcuts(_input, ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows));
+        bool transformToolbarHovered = !_buildMode && RenderTransformToolbar(imageMin, imageSize);
+        var nativeScene = openGlSceneReason == null ? VeldridContext.SceneRenderer : null;
+        HandleCameraInput(imageMin, imageSize, activeCamera, activeCamObj, transformToolbarHovered, nativeScene);
 
         Mesh.DeltaTime = ImGui.GetIO().DeltaTime;
         bool timelinePlaying = Timeline.Instance?.IsPlaying ?? false;
@@ -2857,25 +2827,31 @@ public partial class Viewport : UiPanel
         UpdateProceduralEffects(IsPreviewViewport ? MainViewport?.SceneObjects ?? SceneObjects : SceneObjects,
             GetTimelineEffectTimeSeconds());
         PreviewViewport?.UpdateCameraTextureFeeds();
+        if (VeldridContext.SceneRenderer == null) nativeScene = null;
 
         // ── 3D render into FBO ────────────────────────────────────────────────
         bool renderedWithVeldrid = false;
-        if (!graphFallback && VeldridContext.SceneRenderer is { } sceneRenderer)
+        ulong displayTexture = _colorTex;
+        _nativeThumbnailSource = null;
+        if (nativeScene != null)
         {
             try
             {
-                RenderVeldridScene(sceneRenderer, activeCamera, activeCamObj, w, h, imageMin, imageSize);
+                displayTexture = RenderVeldridScene(nativeScene, VeldridContext.PostProcessor!, activeCamera, activeCamObj,
+                    w, h, imageMin, imageSize, VeldridContext.Presenter);
                 renderedWithVeldrid = true;
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[Veldrid] Scene rendering failed: {ex}. Reverting to OpenGL.");
-                VeldridContext.Dispose();
+                _nativeThumbnailSource = null;
+                VeldridContext.DisableSceneRenderer();
             }
         }
 
         if (!renderedWithVeldrid)
         {
+            VeldridContext.SyncCameraFeedsToGl();
             // Excludes camera feeds above and the inline preview below.
             using var mainSceneScope = FrameProfiler.Shared.Measure(ProfileStage.MainScene);
             FrameProfiler.Shared.Count(ProfileCounter.MainRenderInvocations);
@@ -2950,36 +2926,27 @@ public partial class Viewport : UiPanel
             SceneRenderMode renderMode = _viewportRenderMode == ViewportRenderMode.Rendered
                 ? SceneRenderMode.Rendered
                 : SceneRenderMode.Unrendered;
+            SceneRenderMode rasterRenderMode = renderMode;
+            FillLightUniforms fillLights = CollectFillLights(SceneObjects, rasterRenderMode,
+                globalShadows && rasterRenderMode == SceneRenderMode.Rendered);
             bool forceUnshaded = _viewportRenderMode == ViewportRenderMode.FlatUnshaded ||
                                  _viewportRenderMode == ViewportRenderMode.Wireframe;
             bool wireframeMode = _viewportRenderMode == ViewportRenderMode.Wireframe;
-            bool useWorldGi = renderMode == SceneRenderMode.Rendered &&
+            bool useWorldGi = rasterRenderMode == SceneRenderMode.Rendered &&
                       PropertiesPanel?.IndirectLightingEnabled == true &&
                       string.Equals(PropertiesPanel.GlobalIlluminationMode, "world", StringComparison.OrdinalIgnoreCase);
-            bool useScreenSpaceGi = renderMode == SceneRenderMode.Rendered &&
+            bool useScreenSpaceGi = rasterRenderMode == SceneRenderMode.Rendered &&
                         PropertiesPanel?.IndirectLightingEnabled == true &&
                         !string.Equals(PropertiesPanel.GlobalIlluminationMode, "world", StringComparison.OrdinalIgnoreCase);
             Mesh.IndirectWorldEnabled = useWorldGi;
             Mesh.IndirectWorldStrength = Math.Clamp(PropertiesPanel?.IndirectLightingStrength ?? 1f, 0f, 4f);
-            Mesh.SssEnabled = renderMode == SceneRenderMode.Rendered && PropertiesPanel?.SubsurfaceEnabled == true;
-            if (renderMode == SceneRenderMode.Rendered)
+            Mesh.SssEnabled = rasterRenderMode == SceneRenderMode.Rendered && PropertiesPanel?.SubsurfaceEnabled == true;
+            if (rasterRenderMode == SceneRenderMode.Rendered)
             {
-                Mesh.ShadowBlurStrength = Math.Clamp(PropertiesPanel?.ShadowBlurStrength ?? 1f, 0f, 4f);
-                Mesh.SssBlurSamples = Math.Clamp(PropertiesPanel?.SubsurfaceBlurSamples ?? 8, 0, 32);
-                Mesh.SssStrength = Math.Clamp(PropertiesPanel?.SubsurfaceStrength ?? 1f, 0f, 4f);
-                Mesh.SssDesaturation = Math.Clamp(PropertiesPanel?.SubsurfaceDesaturation ?? 0f, 0f, 1f);
-                Mesh.SssColorThreshold = Math.Clamp(PropertiesPanel?.SubsurfaceColorThreshold ?? 0f, 0f, 1f);
-                float[] sssRadius = PropertiesPanel?.SubsurfaceRadiusRgb ?? [1f, 1f, 1f];
-                Mesh.SssRadius = new vec3(
-                    Math.Clamp(sssRadius[0], 0f, 8f),
-                    Math.Clamp(sssRadius[1], 0f, 8f),
-                    Math.Clamp(sssRadius[2], 0f, 8f));
-                Mesh.SssHighlightSize = Math.Clamp(PropertiesPanel?.SubsurfaceHighlightSize ?? 1f, 0f, 8f);
-                Mesh.SssHighlightStrength = Math.Clamp(PropertiesPanel?.SubsurfaceHighlightStrength ?? 1f, 0f, 8f);
-                Mesh.SssHighlightSharpness = Math.Clamp(PropertiesPanel?.SubsurfaceHighlightSharpness ?? 2f, 0.01f, 16f);
-                Mesh.SssHighlightDesaturation = Math.Clamp(PropertiesPanel?.SubsurfaceHighlightDesaturation ?? 0f, 0f, 1f);
-                Mesh.SssHighlightColorThreshold = Math.Clamp(PropertiesPanel?.SubsurfaceHighlightColorThreshold ?? 0f, 0f, 1f);
-                Mesh.SssAbsorption = Math.Clamp(PropertiesPanel?.SubsurfaceAbsorption ?? 0.35f, -0.95f, 0.95f);
+                Mesh.TransparentShadowsEnabled = globalShadows && PropertiesPanel?.TransparentShadows == true;
+                if (!Mesh.TransparentShadowsEnabled)
+                    ReleaseTransparentShadowTargets(preview: false);
+                ConfigureShadowAndSubsurfaceProperties(PropertiesPanel);
                 Mesh.ShadowDebugMode = _renderedPassMode == RenderedPassMode.Shadow ? 1 : (_renderedPassMode == RenderedPassMode.SolidColors ? 2 : 0);
                 if (Mesh.DirectionalShadowEnabled)
                     RenderShadowMap();
@@ -2987,7 +2954,10 @@ public partial class Viewport : UiPanel
                     pointShadowIndices = RenderPointShadowMaps(camPos);
             }
 
-            CollectPointLights(SceneObjects, renderMode, pointShadowIndices, useScreenSpaceGi, _cachedAllPointLights);
+            if (rasterRenderMode == SceneRenderMode.Rendered)
+                CollectPointLights(SceneObjects, rasterRenderMode, pointShadowIndices, useScreenSpaceGi, _cachedAllPointLights);
+
+            using var fillShadowMap = BindCustomFillShadowMap(SceneObjects, ref fillLights);
 
             // ── Upload scene UBO ──────────────────────────────────────────────────
             if (_sceneUBO != null)
@@ -3022,14 +2992,16 @@ public partial class Viewport : UiPanel
                     Mesh.ShadowDebugMode,
                     mainShadows,
                     sunShadows,
-                    moonShadows);
+                    moonShadows,
+                    fillLights);
             }
 
             // ── Ground plane ──────────────────────────────────────────────────────
             bool outlineNormals = renderMode == SceneRenderMode.Rendered &&
                 _renderedPassMode == RenderedPassMode.Combined && NeedsOutlineNormals(activeCamObj);
+            bool reflectionNormals = !forceUnshaded && NeedsReflectionNormals(PropertiesPanel, SceneObjects);
             SetGiDrawBuffers(useScreenSpaceGi && _renderedPassMode == RenderedPassMode.Combined,
-                clear: true, outlineNormals: outlineNormals);
+                clear: true, outlineNormals: outlineNormals || reflectionNormals);
             if (wireframeMode)
                 Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Line);
 
@@ -3048,47 +3020,51 @@ public partial class Viewport : UiPanel
                 _cachedRenderItemsNoAo.Clear();
                 _cachedOverlays.Clear();
 
-                CollectRenderPairs(SceneObjects, camPos, renderMode, frustum, _cachedRenderItems, _cachedRenderItemsNoAo, _cachedOverlays);
+                CollectRenderPairs(SceneObjects, camPos, rasterRenderMode, frustum, _cachedRenderItems, _cachedRenderItemsNoAo, _cachedOverlays);
             }
 
-            bool splitAoObjects = renderMode == SceneRenderMode.Rendered &&
+            bool splitAoObjects = rasterRenderMode == SceneRenderMode.Rendered &&
                                   _ambientOcclusionShader != null &&
                                   PropertiesPanel?.AmbientOcclusionEnabled == true;
 
             if (splitAoObjects)
             {
-                RenderDepthOrdered(view, proj, _cachedRenderItems, _cachedAllPointLights, forceUnshaded, translucentOnly: false);
+                RenderDepthOrdered(view, proj, _cachedRenderItems, _cachedAllPointLights, forceUnshaded, translucentOnly: false,
+                    reflectionNormals: reflectionNormals);
             }
             else
             {
                 _cachedRenderItems.AddRange(_cachedRenderItemsNoAo);
-                RenderDepthOrdered(view, proj, _cachedRenderItems, _cachedAllPointLights, forceUnshaded);
+                RenderDepthOrdered(view, proj, _cachedRenderItems, _cachedAllPointLights, forceUnshaded,
+                    reflectionNormals: reflectionNormals);
             }
             if (wireframeMode)
                 Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Fill);
 
             SetGiDrawBuffers(false);
-            if (renderMode == SceneRenderMode.Rendered)
+            if (rasterRenderMode == SceneRenderMode.Rendered)
                 RenderAmbientOcclusion(_fbo, _depthTex, w, h, renderNear, renderFar, PropertiesPanel, _renderedPassMode);
 
             if (splitAoObjects && _renderedPassMode != RenderedPassMode.AmbientOcclusion)
             {
                 SetGiDrawBuffers(useScreenSpaceGi && _renderedPassMode == RenderedPassMode.Combined,
-                    outlineNormals: outlineNormals);
-                RenderDepthOrdered(view, proj, _cachedRenderItemsNoAo, _cachedAllPointLights, forceUnshaded, translucentOnly: false);
+                    outlineNormals: outlineNormals || reflectionNormals);
+                RenderDepthOrdered(view, proj, _cachedRenderItemsNoAo, _cachedAllPointLights, forceUnshaded, translucentOnly: false,
+                    reflectionNormals: reflectionNormals);
                 SetGiDrawBuffers(false);
                 _cachedRenderItems.AddRange(_cachedRenderItemsNoAo);
                 if (wireframeMode)
                     Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Line);
-                RenderDepthOrdered(view, proj, _cachedRenderItems, _cachedAllPointLights, forceUnshaded, translucentOnly: true);
+                RenderDepthOrdered(view, proj, _cachedRenderItems, _cachedAllPointLights, forceUnshaded, translucentOnly: true,
+                    reflectionNormals: reflectionNormals);
                 if (wireframeMode)
                     Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Fill);
             }
 
             ResolveSceneAlpha(_fbo, _glowFbo, _glowTex, w, h);
 
-            if (renderMode == SceneRenderMode.Rendered)
-                ApplyIndirectLightingPassGeneric(_fbo, _colorTex, _depthTex, _indirectFbo, _indirectTex, _indirectPingFbo, _indirectPingTex,
+            if (rasterRenderMode == SceneRenderMode.Rendered)
+                ApplyIndirectLightingPassGeneric(_fbo, _colorTex, _depthTex, _glowPingFbo,
                     w, h, _giAlbedoTex, _giRadianceTex, proj, PropertiesPanel, _renderedPassMode);
 
             PrepareLensDirt(renderMode == SceneRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined
@@ -3099,6 +3075,8 @@ public partial class Viewport : UiPanel
             ResolveDepthOfFieldFocus(_fbo, w, h, renderNear, renderFar, activeCamObj);
             if (renderMode == SceneRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined)
             {
+                ApplyMotionBlurPass(_fbo, _colorTex, _depthTex, _glowFbo, _glowTex, w, h,
+                    renderCamera, activeCamObj);
                 ApplyOutlinePass(_fbo, _depthTex, _outlineNormalTex, _glowFbo, _glowTex,
                     w, h, renderNear, renderFar, activeCamObj);
                 ApplyDepthOfFieldPass(_fbo, _colorTex, _depthTex, _glowFbo, _glowTex, w, h, renderNear, renderFar, activeCamObj);
@@ -3110,6 +3088,7 @@ public partial class Viewport : UiPanel
                 ApplyChromaticAberrationPass(_fbo, _glowFbo, _glowTex, w, h, activeCamObj);
                 ApplyDistortPass(_fbo, _glowFbo, _glowTex, w, h, activeCamObj);
                 ApplyHeatDistortPass(_fbo, _glowFbo, _glowTex, w, h, activeCamObj);
+                ApplyVhsPass(_fbo, _glowFbo, _glowTex, w, h, activeCamObj);
                 ApplyAntiAliasingPass(_fbo, _glowFbo, _glowTex, w, h, PropertiesPanel);
                 ApplyFilmGrainPass(_fbo, _colorTex, _glowFbo, _glowTex, w, h, activeCamObj);
                 ApplyPixelatePass(_fbo, _glowFbo, _glowTex, w, h, activeCamObj);
@@ -3167,7 +3146,7 @@ public partial class Viewport : UiPanel
                 RenderEdgePass();
 
                 // ── Gizmo 3D ──────────────────────────────────────────────────────────
-                Gizmo?.Render(Camera, view, proj, imageMin, size);
+                Gizmo?.Render(activeCamera, view, proj, imageMin, size);
             }
 
             Gl.Disable(GLEnum.CullFace);
@@ -3182,25 +3161,32 @@ public partial class Viewport : UiPanel
 
             // ── Colour-pick pass (only when a click was queued this frame) ─────────
             if (!float.IsNaN(_pendingPickX))
-                ExecutePendingPick(imageMin, imageSize);
+                ExecutePendingPick(imageMin, imageSize, view, proj);
         }
 
-        // ── Display FBO as ImGui image (flip V for OpenGL→ImGui convention) ────
+        UsesOpenGlScene = !renderedWithVeldrid;
+
+        // ── Display renderer image as ImGui image (flip V for OpenGL→ImGui convention) ────
         RenderTransparencyBackground(imageMin, imageSize);
         ImGui.Image(
-            new ImTextureRef(texId: (ulong)_colorTex),
+            new ImTextureRef(texId: displayTexture),
             size,
             new Vector2(0, 1),
             new Vector2(1, 0));
+
+        if (UseNuxTRenderer)
+            DrawNuxTStatusOverlay(this, imageMin);
 
         RenderRuleOfThirdsOverlay(imageMin, imageSize);
         if (OverlaysEnabled)
             RenderPathOverlay(BuildPreparedCamera(activeCamera, activeCamObj), imageMin, imageSize);
         RenderClothVertexOverlay(BuildPreparedCamera(activeCamera, activeCamObj), imageMin, imageSize);
+        RenderTerrainDebrisOverlay(BuildPreparedCamera(activeCamera, activeCamObj), imageMin, imageSize);
+        RenderBuildCrosshair(imageMin, imageSize);
 
         // ── Gizmo overlay (rotation arc drawn on the ImGui draw list) ─────────
         if (OverlaysEnabled)
-            Gizmo?.RenderOverlay(Camera, imageMin, size);
+            Gizmo?.RenderOverlay(activeCamera, imageMin, size);
 
         // ── Inline preview viewport (bottom-right overlay) ──────────────────────
         if (PreviewViewport?.IsInlineVisible == true)
@@ -3532,29 +3518,274 @@ public partial class Viewport : UiPanel
         }
     }
 
-    private static bool UsesShaderGraph(SceneObject obj) =>
-        obj.Visuals.Any(mesh => mesh.CustomShader is { Enabled: true, ValidationError: null }) ||
-        obj.GetChildrenObjects().Any(UsesShaderGraph);
+    private static bool NeedsReflectionNormals(PropertiesPanel? settings, List<SceneObject> objects) =>
+        settings?.ReflectionBounces > 1 && objects.Any(HasReflectiveMesh);
 
-    private void RenderVeldridScene(
-        VeldridSceneRenderer renderer, Camera activeCamera, CameraSceneObject? activeCamObj,
-        uint width, uint height, Vector2 imageMin, Vector2 imageSize)
+    private static bool HasReflectiveMesh(SceneObject obj) =>
+        obj.Visuals.Any(mesh => mesh.UsesScreenSpaceReflections) || obj.GetChildrenObjects().Any(HasReflectiveMesh);
+
+    /// <summary>
+    /// Whether the native renderer has the shader variant of every graph, reflection, refraction and fog material in the
+    /// scene. Missing variants start compiling in the background; <paramref name="wait"/> finishes them first.
+    /// </summary>
+    internal bool NativeMaterialsReady(VeldridSceneRenderer renderer, bool wait)
     {
-        if (activeCamObj?.Effects.Any(effect => effect.Enabled && effect.Type == CameraEffectType.Outline &&
-            effect.Outline.Strength > 0f && effect.Outline.Radius > 0f) == true &&
-            _viewportRenderMode == ViewportRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined)
-            throw new NotSupportedException("Camera outlines require OpenGL depth and material-normal attachments.");
-        using var mainSceneScope = FrameProfiler.Shared.Measure(ProfileStage.MainScene);
-        FrameProfiler.Shared.Count(ProfileCounter.MainRenderInvocations);
+        bool ready = true;
+        void Visit(IEnumerable<SceneObject> objects)
+        {
+            foreach (var obj in objects)
+            {
+                foreach (var mesh in obj.Visuals)
+                    ready &= renderer.PrepareMaterial(mesh, wait);
+                Visit(obj.GetChildrenObjects());
+            }
+        }
+        Visit(SceneObjects);
+        return ready;
+    }
+
+    /// <summary>
+    /// Draws the sky and then the background image into the Veldrid scene before any geometry. Both follow the same
+    /// conditions and settings as <c>RenderSky</c> and <c>RenderBackgroundPlane</c>; neither touches the depth buffer.
+    /// </summary>
+    private void DrawVeldridBackdrop(VeldridSceneRenderer renderer, VeldridPostProcessor processor, Camera camera,
+        (vec3 Sun, vec3 Moon, vec3 Fog) environment, uint width, uint height)
+    {
+        var p = PropertiesPanel;
+        if (p == null || p.TransparentBackground) return;
+        var nearest = processor.GetSampler(Veldrid.SamplerFilter.MinPoint_MagPoint_MipPoint,
+            Veldrid.SamplerAddressMode.Clamp, Veldrid.SamplerAddressMode.Clamp);
+
+        if (p.UseSky)
+        {
+            ReloadSkyTextures();
+            bool texturedSky = p.SkyMode is "sphere" or "box";
+            if (!texturedSky || _environmentTexture != 0)
+            {
+                mat4 cameraWorld = camera.GetViewMatrix().Inverse;
+                vec3 forward = (cameraWorld * new vec4(0f, 0f, -1f, 0f)).xyz.Normalized;
+                vec3 right = (cameraWorld * new vec4(1f, 0f, 0f, 0f)).xyz.Normalized;
+                vec3 up = (cameraWorld * new vec4(0f, 1f, 0f, 0f)).xyz.Normalized;
+                static vec3 Color(float[] value) => new(value[0], value[1], value[2]);
+                float animationSeconds = (Timeline.Instance?.CurrentFrame ?? 0) / (float)Math.Max(1, p.GetFramerate());
+                var sky = processor.GetPass("sky.frag", "sky.vert", VeldridPostProcessor.QuadPositionLayout);
+                sky.Set("uSkyMode", p.SkyMode == "sphere" ? 1 : p.SkyMode == "box" ? 2 : 0);
+                sky.Set("uSkyboxMapped", p.SkyboxMapped);
+                sky.Set("uSkyRotation", Color(p.SkyRotation));
+                sky.Set("uCameraForward", forward);
+                sky.Set("uCameraRight", right);
+                sky.Set("uCameraUp", up);
+                sky.Set("uCameraPosition", camera.Position);
+                sky.Set("uTanHalfFov", MathF.Tan(camera.FovY * 0.5f));
+                sky.Set("uAspect", height > 0 ? (float)width / height : 1f);
+                sky.Set("uCameraNear", camera.Near);
+                sky.Set("uCameraFar", camera.Far);
+                sky.Set("uHorizonDay", Color(p.SkyHorizonDay));
+                sky.Set("uZenithDay", Color(p.SkyZenithDay));
+                sky.Set("uHorizonSunset", Color(p.SkyHorizonSunset));
+                sky.Set("uZenithSunset", Color(p.SkyZenithSunset));
+                sky.Set("uHorizonNight", Color(p.SkyHorizonNight));
+                sky.Set("uZenithNight", Color(p.SkyZenithNight));
+                sky.Set("uCloudColor", Color(p.CloudColor));
+                sky.Set("uNightCloudColor", Color(p.NightCloudColor));
+                sky.Set("uCloudMode", !p.CloudsVisible ? -1 : p.CloudRenderMode == "story" ? 1 : p.CloudRenderMode == "flat" ? 2 : 0);
+                sky.Set("uCloudOffset", new vec2(p.CloudOffset[0] + p.CloudSpeed * animationSeconds, p.CloudOffset[1]));
+                sky.Set("uCloudHeight", p.CloudHeight);
+                sky.Set("uCloudBlockSize", p.CloudBlockSize);
+                sky.Set("uCloudThickness", p.CloudThickness);
+                sky.Set("uSunDirection", environment.Sun);
+                sky.Set("uMoonDirection", environment.Moon);
+                sky.Set("uSunSize", p.SunSize);
+                sky.Set("uMoonSize", p.MoonSize);
+                sky.Set("uMoonPhase", p.MoonPhase);
+                sky.Set("uMoonAtlasEnabled", _moonTextureIsAtlas);
+                sky.Set("uTwilight", p.Twilight);
+                sky.Set("uShowStars", p.ShowStars);
+                sky.Set("uStarDensity", p.StarDensity);
+                sky.Set("uStarBrightness", p.StarBrightness);
+                sky.Set("uStarTwinkleSpeed", p.StarTwinkleSpeed);
+                sky.Set("uStarColor", Color(p.StarColor));
+                sky.Set("uTime", animationSeconds);
+                sky.Set("uFogEnabled", p.FogEnabled && p.SkyFog);
+                sky.Set("uFogColor", environment.Fog);
+                sky.Set("uCloudFogEnabled", p.FogEnabled);
+                sky.Set("uObjectFogColor", Mesh.FogColor);
+                sky.Set("uFogDistance", Mesh.FogDistance);
+                sky.Set("uFogFadeSize", Mesh.FogFadeSize);
+                uint moonTexture = GetMoonTextureForPhase(p.MoonPhase);
+                sky.SetTexture("uSunTex", renderer.ImportPersistentTexture("sky.sun", _sunTexture, _skyTextureRevision).TextureView, nearest);
+                sky.SetTexture("uMoonTex", renderer.ImportPersistentTexture($"sky.moon.{moonTexture}", moonTexture, _skyTextureRevision).TextureView, nearest);
+                sky.SetTexture("uCloudTex", renderer.ImportPersistentTexture("sky.cloud", _cloudTexture, _skyTextureRevision).TextureView,
+                    processor.GetSampler(Veldrid.SamplerFilter.MinPoint_MagPoint_MipPoint,
+                        Veldrid.SamplerAddressMode.Wrap, Veldrid.SamplerAddressMode.Wrap));
+                sky.SetTexture("uEnvironmentTex", renderer.ImportPersistentTexture("sky.environment", _environmentTexture, _skyTextureRevision).TextureView,
+                    processor.GetSampler(Veldrid.SamplerFilter.MinLinear_MagLinear_MipPoint,
+                        p.SkyMode == "sphere" ? Veldrid.SamplerAddressMode.Wrap : Veldrid.SamplerAddressMode.Clamp,
+                        Veldrid.SamplerAddressMode.Clamp));
+                renderer.DrawBackdrop(sky, VeldridFullscreenPass.BlendMode.Opaque, processor.BackdropQuad, 6);
+            }
+        }
+
+        if (_backgroundTexture != 0)
+        {
+            var image = processor.GetPass("background.frag", "background.vert", VeldridPostProcessor.QuadPositionUvLayout);
+            image.Set("uMode", _backgroundRenderMode);
+            image.Set("uUserScale", _backgroundUserScale);
+            image.Set("uUserRotationRadians", _backgroundRotationRadians);
+            image.Set("uUserOffset", new vec2(_backgroundUserOffset.X, _backgroundUserOffset.Y));
+            image.Set("uViewportSize", new vec2(width, height));
+            image.Set("uImageSize", new vec2(_backgroundImageWidth, _backgroundImageHeight));
+            image.SetTexture("uBackgroundTex",
+                renderer.ImportPersistentTexture("background", _backgroundTexture, _backgroundTextureRevision).TextureView,
+                processor.LinearClamp);
+            renderer.DrawBackdrop(image, VeldridFullscreenPass.BlendMode.Alpha, processor.BackdropQuad, 6);
+        }
+    }
+
+    private static bool IsWatermarkActive(PropertiesPanel? settings) =>
+        settings?.WatermarkEnabled == true && !string.IsNullOrWhiteSpace(settings.WatermarkImagePath) &&
+        settings.WatermarkOpacity > 0f;
+
+    private Camera? SampleMotionBlurCamera(CameraSceneObject? camera)
+    {
+        var timeline = Timeline.Instance;
+        if (camera == null || timeline == null || !camera.Effects.Any(effect => effect.Enabled &&
+                effect.Type == CameraEffectType.MotionBlur && float.IsFinite(effect.MotionBlur.ShutterAngle) &&
+                effect.MotionBlur.ShutterAngle > 0f))
+            return null;
+
+        bool followsSelectedCamera = ReferenceEquals(GetActiveRenderCamera().sceneObj, camera);
+        Func<CameraSceneObject?> resolveCamera = followsSelectedCamera
+            ? () => GetActiveRenderCamera().sceneObj
+            : () => camera;
+        return timeline.SampleMotionBlurCamera(camera, MainViewport?.SceneObjects ?? SceneObjects,
+            resolveCamera, sampled => BuildPreparedCamera(sampled.ViewCamera, sampled));
+    }
+
+    /// <summary>
+    /// Camera effects that run natively on Veldrid, in the order the OpenGL path applies them.
+    /// <paramref name="openGlTail"/> is true only when the configured watermark image could not be
+    /// imported; in that case the watermark and cinematic bars remain on OpenGL.
+    /// </summary>
+    private List<IVeldridPostEffect> BuildVeldridEffects(CameraSceneObject? camera, Camera sceneCamera,
+        VeldridSceneRenderer renderer, uint width, uint height, bool renderedCombined, bool combined,
+        VeldridSceneRenderer.View view, Camera? previousMotionCamera, out bool openGlTail)
+    {
+        var effects = new List<IVeldridPostEffect>();
+        if (TransparentBackground)
+            effects.Add(VeldridCameraEffects.AlphaResolve());
+        bool feed = view == VeldridSceneRenderer.View.Feed;
+        if (renderedCombined || (feed && combined))
+        {
+            if (renderedCombined && (feed || !UseNuxTRenderer) && ScreenSpaceGiSettings.From(PropertiesPanel) is { } gi)
+                effects.Add(new VeldridSceneEffects.IndirectLighting(gi, sceneCamera.GetProjectionMatrix((float)width / height)));
+            bool bloomActive = camera?.Effects.Any(effect => effect.Enabled && effect.Type == CameraEffectType.Bloom &&
+                effect.Bloom.Intensity != 0f) == true;
+            bool glowActive = PropertiesPanel is { GlowEnabled: true } &&
+                Math.Clamp(PropertiesPanel.GlowStrength, 0f, 2f) > 0f && Math.Clamp(PropertiesPanel.GlowSize, 0f, 20f) > 0f;
+            var dirtEffects = camera?.Effects.Where(effect => effect.Enabled && effect.Type == CameraEffectType.LensDirt &&
+                !string.IsNullOrEmpty(effect.LensDirt.TexturePath) && effect.LensDirt.Intensity > 0f &&
+                (effect.LensDirt.AffectedByBloom || effect.LensDirt.AffectedByGlow)).ToArray() ?? [];
+            bool captureGlow = glowActive && dirtEffects.Any(effect => effect.LensDirt.AffectedByGlow);
+            bool captureBloom = bloomActive && dirtEffects.Any(effect => effect.LensDirt.AffectedByBloom);
+            if ((renderedCombined || captureGlow) && VeldridCameraEffects.Glow(PropertiesPanel, captureGlow, renderedCombined) is { } glow)
+                effects.Add(glow);
+            if (previousMotionCamera != null)
+                effects.AddRange(VeldridCameraEffects.MotionBlur(camera, sceneCamera, previousMotionCamera,
+                    (float)width / height));
+            effects.AddRange(VeldridCameraEffects.Outline(camera, sceneCamera.Near, sceneCamera.Far));
+            effects.AddRange(VeldridCameraEffects.DepthOfField(camera, sceneCamera.Near, sceneCamera.Far));
+            effects.AddRange(VeldridCameraEffects.Bloom(camera, TransparentBackground, captureBloom));
+            float glowStrength = glowActive ? Math.Clamp(PropertiesPanel!.GlowStrength, 0f, 2f) : 0f;
+            foreach (var effect in dirtEffects)
+            {
+                var settings = effect.LensDirt;
+                uint dirtTexture = camera!.LoadTexture(settings.TexturePath);
+                if (dirtTexture == 0)
+                {
+                    Console.Error.WriteLine($"Could not load lens dirt texture '{settings.TexturePath}'.");
+                    continue;
+                }
+                var dirt = renderer.ImportPersistentTexture($"lens-dirt:{dirtTexture}", dirtTexture, 0);
+                bool useBloom = settings.AffectedByBloom && bloomActive;
+                bool useGlow = settings.AffectedByGlow && glowActive;
+                effects.Add(VeldridCameraEffects.LensDirt(settings, dirt, glowStrength, TransparentBackground,
+                    useBloom, useGlow));
+            }
+            var colorManagement = ResolveColorManagementSettings(PropertiesPanel, camera);
+            if (VeldridCameraEffects.ColorManagement(colorManagement.Enabled, colorManagement.ToneMapper,
+                    colorManagement.Exposure, colorManagement.Gamma, colorManagement.Look) is { } toneMap)
+                effects.Add(toneMap);
+            else if (UseNuxTRenderer && view != VeldridSceneRenderer.View.Feed)
+                effects.Add(VeldridCameraEffects.NuxTOutputTransform());
+            effects.AddRange(VeldridCameraEffects.ColorCorrection(camera));
+            effects.AddRange(VeldridCameraEffects.Vignette(camera));
+            effects.AddRange(VeldridCameraEffects.ChromaticAberration(camera));
+            effects.AddRange(VeldridCameraEffects.Distort(camera));
+            effects.AddRange(VeldridCameraEffects.HeatDistort(camera, GetTimelineEffectTimeSeconds()));
+            effects.AddRange(VeldridCameraEffects.Vhs(camera, GetTimelineEffectTimeSeconds()));
+            if (PropertiesPanel is { } panel && VeldridCameraEffects.AntiAliasing(panel.AntiAliasingEnabled,
+                    panel.AntiAliasingSubpixel, panel.AntiAliasingEdgeThreshold, panel.AntiAliasingMinimumThreshold) is { } antiAliasing)
+                effects.Add(antiAliasing);
+            if (VeldridCameraEffects.FilmGrain(camera, Timeline.Instance?.CurrentFrame ?? 0) is { } grain)
+                effects.Add(grain);
+            effects.AddRange(VeldridCameraEffects.Pixelate(camera));
+        }
+        else if (combined)
+            effects.AddRange(VeldridCameraEffects.CameraMaterial(camera));
+        openGlTail = false;
+        bool watermarkLast = view is VeldridSceneRenderer.View.Preview or VeldridSceneRenderer.View.Export;
+        if (watermarkLast)
+            effects.AddRange(VeldridCameraEffects.CinematicBars(camera));
+        if (!feed && (renderedCombined || view == VeldridSceneRenderer.View.Export) && IsWatermarkActive(PropertiesPanel))
+        {
+            string path = ProjectManager.Instance.ResolveAssetPath(PropertiesPanel!.WatermarkImagePath);
+            uint texture = MineImatorLoader.Instance.LoadTextureFromFile(path, flipVertically: true);
+            if (texture != 0)
+            {
+                var image = renderer.ImportPersistentTexture("watermark", texture, 0);
+                float scale = Math.Clamp(PropertiesPanel.WatermarkScale, 0.01f, 20f);
+                float padding = Math.Clamp(PropertiesPanel.WatermarkPadding, 0f, 100000f);
+                effects.Add(VeldridCameraEffects.Watermark(image, width, height, scale, padding,
+                    PropertiesPanel.WatermarkHorizontalAlignment, PropertiesPanel.WatermarkVerticalAlignment,
+                    PropertiesPanel.WatermarkOpacity));
+            }
+            else
+            {
+                Console.Error.WriteLine($"Could not load watermark image '{path}'.");
+                openGlTail = true;
+            }
+        }
+        if (!openGlTail && !watermarkLast)
+            effects.AddRange(VeldridCameraEffects.CinematicBars(camera));
+        return effects;
+    }
+
+    internal ulong RenderVeldridScene(
+        VeldridSceneRenderer renderer, VeldridPostProcessor processor, Camera activeCamera, CameraSceneObject? activeCamObj,
+        uint width, uint height, Vector2 imageMin, Vector2 imageSize, VeldridImGuiRenderer? presenter = null,
+        Viewport? cameraViewport = null, VeldridTextureAssets.CameraFeed? feed = null, bool highQuality = false,
+        bool export = false, bool progressiveExport = false, bool nativeOnly = false)
+    {
+        var output = cameraViewport ?? this;
+        var destination = export ? VeldridSceneRenderer.View.Export : cameraViewport == null ? VeldridSceneRenderer.View.Main :
+            feed == null ? VeldridSceneRenderer.View.Preview : VeldridSceneRenderer.View.Feed;
+        using var sceneScope = FrameProfiler.Shared.Measure(cameraViewport == null ? ProfileStage.MainScene :
+            feed == null ? ProfileStage.PreviewScene : ProfileStage.CameraFeeds);
+        if (feed == null) FrameProfiler.Shared.Count(cameraViewport == null ? ProfileCounter.MainRenderInvocations : ProfileCounter.PreviewRenderInvocations);
+        var mode = highQuality ? ViewportRenderMode.Rendered : output._viewportRenderMode;
+        var pass = highQuality ? RenderedPassMode.Combined : output._renderedPassMode;
+        bool interactive = !export && feed == null;
+        bool overlays = interactive && output.OverlaysEnabled;
         Camera camera = BuildPreparedCamera(activeCamera, activeCamObj);
-        PrepareSceneEnvironment(camera);
+        var environment = PrepareSceneEnvironment(camera);
         mat4 view = camera.GetViewMatrix();
         mat4 projection = camera.GetProjectionMatrix((float)width / height);
         var frustum = Frustum.FromViewProj(projection * view);
         float[] background = PropertiesPanel?.BackgroundColor ?? [0.18f, 0.18f, 0.18f, 1f];
-        bool wireframe = _viewportRenderMode == ViewportRenderMode.Wireframe;
-        bool forceUnshaded = wireframe || _viewportRenderMode == ViewportRenderMode.FlatUnshaded;
-        SceneRenderMode renderMode = _viewportRenderMode == ViewportRenderMode.Rendered
+        bool wireframe = mode == ViewportRenderMode.Wireframe;
+        bool forceUnshaded = wireframe || mode == ViewportRenderMode.FlatUnshaded;
+        SceneRenderMode renderMode = mode == ViewportRenderMode.Rendered
             ? SceneRenderMode.Rendered : SceneRenderMode.Unrendered;
 
         Mesh.DeltaTime = ImGui.GetIO().DeltaTime;
@@ -3571,94 +3802,184 @@ public partial class Viewport : UiPanel
         _cachedRenderItems.Clear();
         _cachedRenderItemsNoAo.Clear();
         _cachedOverlays.Clear();
+        bool renderedCombined = renderMode == SceneRenderMode.Rendered && pass == RenderedPassMode.Combined;
+        bool trace = feed == null && ShouldUseNuxTRasterFallback(UseNuxTRenderer,
+            renderMode == SceneRenderMode.Rendered, pass == RenderedPassMode.Combined);
+        if (trace) renderMode = SceneRenderMode.Unrendered;
+        bool rendered = renderMode == SceneRenderMode.Rendered;
+        bool screenSpaceGi = rendered && ScreenSpaceGiSettings.Enabled(PropertiesPanel);
+        Mesh.IndirectWorldEnabled = rendered && PropertiesPanel?.IndirectLightingEnabled == true && !screenSpaceGi;
+        Mesh.IndirectWorldStrength = Math.Clamp(PropertiesPanel?.IndirectLightingStrength ?? 1f, 0f, 4f);
+        Mesh.ShadowDebugMode = !rendered ? 0 : pass switch
+        {
+            RenderedPassMode.Shadow => 1,
+            RenderedPassMode.SolidColors => 2,
+            _ => 0
+        };
+        bool shadows = rendered && (PropertiesPanel?.ShadowsEnabled ?? true);
+        Mesh.SssEnabled = rendered && PropertiesPanel?.SubsurfaceEnabled == true;
+        if (rendered) ConfigureShadowAndSubsurfaceProperties(PropertiesPanel);
+        Dictionary<LightSceneObject, int> shadowIndices = new();
+        var fills = CollectFillLights(SceneObjects, renderMode, shadows);
+
+        bool combinedPass = pass == RenderedPassMode.Combined;
         CollectRenderPairs(SceneObjects, camera.Position, renderMode, frustum,
             _cachedRenderItems, _cachedRenderItemsNoAo, _cachedOverlays);
-        _cachedRenderItems.AddRange(_cachedRenderItemsNoAo);
-        _cachedAllPointLights.Clear();
-        if (renderMode == SceneRenderMode.Rendered)
-            CollectPointLights(SceneObjects, renderMode, new Dictionary<LightSceneObject, int>(),
-                screenSpaceIndirectFallback: false, _cachedAllPointLights);
-
-        renderer.BeginFrame(width, height, view, projection,
+        bool needsAuxiliaryAttachments = rendered || !forceUnshaded &&
+            (_cachedRenderItems.Any(item => item.mesh.UsesScreenSpaceOptics) ||
+             _cachedRenderItemsNoAo.Any(item => item.mesh.UsesScreenSpaceOptics)) ||
+            activeCamObj?.Effects.Any(effect => effect.Enabled && effect.Type == CameraEffectType.Outline) == true;
+        renderer.BeginFrame(destination, width, height, view, projection,
             PropertiesPanel?.TransparentBackground == true ? Vector4.Zero :
-                new Vector4(background[0], background[1], background[2], background[3]), wireframe);
+                new Vector4(background[0], background[1], background[2], background[3]), wireframe,
+            fills, shadows ? () => RecordVeldridShadows(renderer, camera.Position, fills, shadowIndices) : null,
+            hdr: (renderedCombined || feed != null && combinedPass) &&
+                 (ResolveColorManagementSettings(PropertiesPanel, activeCamObj).Enabled || trace),
+            auxiliaryAttachments: needsAuxiliaryAttachments,
+            fastPreview: !rendered && !forceUnshaded && !trace && !needsAuxiliaryAttachments);
+        _cachedAllPointLights.Clear();
+        if (rendered)
+            CollectPointLights(SceneObjects, renderMode, shadowIndices, screenSpaceGi, _cachedAllPointLights);
+        _pointLightSelections.Clear();
+        _pointLightSelectionIndices.Clear();
+        // Screen-space optical materials use the normal attachment; the target retains MRTs for those views.
+        var (reflectionTrace, reflectionDivisor) = ResolveReflectionTrace(MainViewport?.PropertiesPanel ?? PropertiesPanel,
+            reflectionNormals: true);
+        renderer.SetReflectionTrace(reflectionTrace, reflectionDivisor);
+        DrawVeldridBackdrop(renderer, processor, camera, environment, width, height);
         if (_groundPlane != null && GroundPlaneVisible)
         {
             SelectPointLightsForMesh(vec3.Zero, _cachedAllPointLights);
             renderer.Draw(_groundPlane, _groundPlaneModel, forceUnshaded);
         }
-        foreach (var item in _cachedRenderItems.OrderBy(item =>
-                     item.mesh.GetRenderSortKey(item.model, camera.Position, item.sortDepth, 0)))
+        bool aoOnly = rendered && pass == RenderedPassMode.AmbientOcclusion;
+        bool splitAo = rendered && PropertiesPanel?.AmbientOcclusionEnabled == true;
+        if (splitAo)
         {
-            bool previousBlur = item.mesh.BlurTexture;
-            bool previousIncludeFog = item.mesh.IncludeInFog;
-            item.mesh.BlurTexture = item.blurTexture;
-            item.mesh.IncludeInFog = item.includeFog;
-            SelectPointLightsForMesh(new vec3(item.model.m30, item.model.m31, item.model.m32),
-                _cachedAllPointLights);
-            try { renderer.Draw(item.mesh, item.model, forceUnshaded); }
-            finally
+            DrawItems(_cachedRenderItems, translucentOnly: false);
+            if (combinedPass || aoOnly)
+                renderer.ApplyAmbientOcclusion(processor, PropertiesPanel, camera.Near, camera.Far, aoOnly);
+            if (!aoOnly)
             {
-                item.mesh.BlurTexture = previousBlur;
-                item.mesh.IncludeInFog = previousIncludeFog;
+                DrawItems(_cachedRenderItemsNoAo, translucentOnly: false);
+                _cachedRenderItems.AddRange(_cachedRenderItemsNoAo);
+                DrawItems(_cachedRenderItems, translucentOnly: true);
             }
-            FrameProfiler.Shared.Count(ProfileCounter.MeshesSubmitted);
         }
-        if (OverlaysEnabled)
-            foreach (var (model, mesh) in _cachedOverlays)
-            {
-                SelectPointLightsForMesh(new vec3(model.m30, model.m31, model.m32), _cachedAllPointLights);
-                renderer.Draw(mesh, model, true);
-            }
-        renderer.EndFrame(_colorTex);
-        ResolveSceneAlpha(_fbo, _glowFbo, _glowTex, width, height);
-
-        if (renderMode == SceneRenderMode.Rendered && _renderedPassMode == RenderedPassMode.Combined)
+        else
         {
-            ApplyColorManagementPass(_fbo, _glowFbo, _glowTex, width, height, PropertiesPanel, activeCamObj);
-            ApplyColorCorrectionPass(_fbo, _glowFbo, _glowTex, width, height, activeCamObj);
-            ApplyVignettePass(_fbo, _glowFbo, _glowTex, width, height, activeCamObj);
-            ApplyChromaticAberrationPass(_fbo, _glowFbo, _glowTex, width, height, activeCamObj);
-            ApplyDistortPass(_fbo, _glowFbo, _glowTex, width, height, activeCamObj);
-            ApplyHeatDistortPass(_fbo, _glowFbo, _glowTex, width, height, activeCamObj);
-            ApplyAntiAliasingPass(_fbo, _glowFbo, _glowTex, width, height, PropertiesPanel);
-            ApplyPixelatePass(_fbo, _glowFbo, _glowTex, width, height, activeCamObj);
+            _cachedRenderItems.AddRange(_cachedRenderItemsNoAo);
+            DrawItems(_cachedRenderItems, translucentOnly: null);
+            if (aoOnly)
+                renderer.ApplyAmbientOcclusion(processor, PropertiesPanel, camera.Near, camera.Far, true);
+        }
+        if (interactive) output.ResolveDepthOfFieldFocus(0, width, height, camera.Near, camera.Far, activeCamObj, renderer);
+        Camera? previousMotionCamera = renderedCombined || feed != null && combinedPass
+            ? output.SampleMotionBlurCamera(activeCamObj)
+            : null;
+        var nativeEffects = BuildVeldridEffects(activeCamObj, camera, renderer, width, height,
+            renderedCombined, combinedPass, destination, previousMotionCamera, out bool openGlTail);
+        if (trace)
+        {
+            var traced = RenderNuxTImage(activeCamera, activeCamObj, width, height, export, output, progressiveExport, renderer);
+            var traceView = traced.NativeTexture;
+            if (traced.GlTexture != 0 && VeldridContext.Assets!.TryResolve(traced.GlTexture, out var cpuTexture, out _)) traceView = cpuTexture.TextureView;
+            if (traceView != null)
+                nativeEffects.Insert(TransparentBackground ? 1 : 0, new VeldridCameraEffects.NuxTComposite(traceView));
+        }
+        bool retryPreviewOnGl = cameraViewport != null && openGlTail;
+        bool direct = export || feed != null || retryPreviewOnGl || ((nativeOnly || presenter != null) && !openGlTail);
+        uint glImage = cameraViewport?._previewColorTex ?? _colorTex;
+        var image = renderer.FinishFrame(direct ? null : glImage, processor, nativeEffects, overlays && !openGlTail ? _cachedOverlays : null,
+            overlays && !openGlTail ? DrawEditorOverlays : null, feed);
+        if (cameraViewport == null) _nativeThumbnailSource = direct ? renderer : null;
+        if (interactive && direct && !retryPreviewOnGl && presenter != null)
+        {
+            if (cameraViewport == null) presenter!.SceneView = image.ColorTextureView;
+            else presenter!.PreviewView = image.ColorTextureView;
+        }
+        if (openGlTail && cameraViewport == null)
+        {
+            // The watermark could not be imported by Veldrid; keep it and the bars on OpenGL.
             ApplyWatermarkPass(_fbo, _glowFbo, _glowTex, width, height, PropertiesPanel);
+            ApplyCinematicBarsPass(_fbo, width, height, activeCamObj);
         }
-        else if (_renderedPassMode == RenderedPassMode.Combined)
-            ApplyCameraMaterialPass(_fbo, _glowFbo, _glowTex, width, height, activeCamObj);
 
-        ApplyCinematicBarsPass(_fbo, width, height, activeCamObj);
-
-        // Keep editor tools usable during the scene-renderer migration. These
-        // draw over the bridged colour target; scene shading above is Veldrid.
         Mesh.ShadowsEnabled = false;
         Mesh.ShadowMapTexture = 0;
         Mesh.ShadowLightSpaceMatrix = mat4.Identity;
         Mesh.ShadowDebugMode = 0;
         Mesh.IndirectWorldEnabled = false;
         Array.Clear(Mesh.PointShadowCubeTextures);
-        Gl.BindFramebuffer(GLEnum.Framebuffer, _fbo);
-        Gl.DrawBuffer(GLEnum.ColorAttachment0);
-        Gl.ReadBuffer(GLEnum.ColorAttachment0);
-        Gl.Viewport(0, 0, width, height);
-        Gl.DepthMask(true);
-        Gl.Clear(ClearBufferMask.DepthBufferBit);
-        if (OverlaysEnabled)
+        if (openGlTail && cameraViewport == null && overlays)
         {
+            Gl.BindFramebuffer(GLEnum.Framebuffer, _fbo);
+            Gl.DrawBuffer(GLEnum.ColorAttachment0);
+            Gl.ReadBuffer(GLEnum.ColorAttachment0);
+            Gl.Viewport(0, 0, width, height);
+            Gl.DepthMask(true);
+            Gl.Clear(ClearBufferMask.DepthBufferBit);
+            foreach (var (model, mesh) in _cachedOverlays)
+                mesh.Render(model, view, projection, useSceneLighting: false);
             RenderLightBillboards(view, projection);
             RenderBoneIndicators(view, projection);
             RenderLightGizmos(view, projection, (int)width, (int)height, glm.Degrees(camera.FovY));
             RenderParticleSpawnerEmissionShapes(view, projection);
             RenderSilhouettePass(view, projection);
             RenderEdgePass();
-            Gizmo?.Render(Camera, view, projection, imageMin, imageSize);
+            Gizmo?.Render(activeCamera, view, projection, imageMin, imageSize);
         }
         Gl.Disable(GLEnum.CullFace);
         Gl.Disable(GLEnum.DepthTest);
         Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
-        if (!float.IsNaN(_pendingPickX))
-            ExecutePendingPick(imageMin, imageSize);
+        if (cameraViewport == null && !float.IsNaN(_pendingPickX))
+            ExecutePendingPick(imageMin, imageSize, view, projection, renderer);
+        if (retryPreviewOnGl || feed != null) return 0;
+        if (export) return VeldridImGuiRenderer.ExportImage;
+        if (cameraViewport != null && feed == null)
+            cameraViewport.ExecutePreviewPick(width, height, view, projection, renderer);
+        return direct ? (cameraViewport == null ? VeldridImGuiRenderer.SceneImage : VeldridImGuiRenderer.PreviewImage) : glImage;
+
+        void DrawEditorOverlays(VeldridFramebuffer final)
+        {
+            using var scope = FrameProfiler.Shared.Measure(ProfileStage.Overlays);
+            var overlay = new VeldridSceneRenderer.EditorOverlays(renderer, processor, final, view, projection);
+            VisitLightBillboards(overlay.Billboard);
+            VisitBoneIndicators(projection * view, overlay.FlatMesh);
+            _lightGizmoRenderer?.VisitLines(SceneObjects, view, projection, (int)width, (int)height,
+                glm.Degrees(camera.FovY), overlay.LightLines);
+            overlay.FlushLightLines();
+            VisitEmissionShapes((box, model) => overlay.Bounds(box, model, EmissionGuideColor));
+            if (SelectionManager.Instance is { SelectedObjects.Count: > 0 } sm)
+            {
+                VisitSelectionMeshes(sm, overlay.Silhouette);
+                overlay.Outline(EdgeColor, EdgeThreshold);
+            }
+            Gizmo?.Render(activeCamera, view, projection, imageMin, imageSize, overlay.Handle);
+        }
+
+        void DrawItems(List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> items,
+            bool? translucentOnly)
+        {
+            SortRenderItems(items, camera.Position, translucentOnly);
+            foreach (var key in _renderOrder)
+            {
+                var item = items[key.index];
+                bool previousBlur = item.mesh.BlurTexture;
+                bool previousIncludeFog = item.mesh.IncludeInFog;
+                item.mesh.BlurTexture = item.blurTexture;
+                item.mesh.IncludeInFog = item.includeFog;
+                SelectPointLightsForMesh(new vec3(item.model.m30, item.model.m31, item.model.m32), _cachedAllPointLights,
+                    cacheSelection: true);
+                try { renderer.Draw(item.mesh, item.model, forceUnshaded); }
+                finally
+                {
+                    item.mesh.BlurTexture = previousBlur;
+                    item.mesh.IncludeInFog = previousIncludeFog;
+                }
+                FrameProfiler.Shared.Count(ProfileCounter.MeshesSubmitted);
+            }
+        }
     }
 
     /// <summary>
@@ -3971,9 +4292,8 @@ public partial class Viewport : UiPanel
         if (Gl == null)
             return;
 
-        EnsureShadowResources();
-        if (_shadowShader == null || _shadowFbo == 0 || _shadowTex == 0)
-            return;
+        bool transparentShadows = PropertiesPanel?.TransparentShadows == true;
+        Mesh.TransparentShadowsEnabled = transparentShadows;
 
         bool hasShadowCasters = HasAnyShadowCasters(SceneObjects, SceneRenderMode.Rendered);
         if (!hasShadowCasters)
@@ -3983,31 +4303,44 @@ public partial class Viewport : UiPanel
             return;
         }
 
-        int cacheSignature = ComputeShadowCacheSignature(SceneObjects, includePointLights: false);
+        EnsureShadowResources();
+        if (_shadowShader == null || _shadowFbo == 0 || _shadowTex == 0)
+            return;
+
+        // A cached shadow map can only be reused while paused, so hashing the scene is skipped otherwise.
+        bool canReuseShadows = CanReuseShadowMaps();
+        int cacheSignature = canReuseShadows ? ComputeShadowCacheSignature(SceneObjects, includePointLights: false) : 0;
         mat4 lightViewProj = GetDirectionalShadowLightSpaceMatrix(cacheSignature, out bool reuseShadowMap);
         Mesh.ShadowsEnabled = true;
-        Mesh.ShadowMapTexture = _shadowTex;
+        Mesh.ShadowMapTexture = transparentShadows
+            ? EnsureDirectionalShadowColorTexture(preview: false, _shadowMapSize)
+            : _shadowTex;
         Mesh.ShadowLightSpaceMatrix = lightViewProj;
 
         if (reuseShadowMap)
             return;
 
-        Gl.BindFramebuffer(GLEnum.Framebuffer, _shadowFbo);
         Gl.Viewport(0, 0, _shadowMapSize, _shadowMapSize);
-        Gl.Clear(ClearBufferMask.DepthBufferBit);
         Gl.Enable(GLEnum.DepthTest);
         Gl.Disable(GLEnum.CullFace);
 
-        RenderShadowCasters(SceneObjects, lightViewProj, _shadowShader!, SceneRenderMode.Rendered);
+        RenderShadowPassWithOptionalTransparency(_shadowFbo, GLEnum.Texture2D,
+            transparentShadows ? Mesh.ShadowMapTexture : 0, transparentShadows, () =>
+            {
+                // Neighbouring casters mostly share material state; a batch lets RenderShadow skip repeated uniforms.
+                using (Mesh.BeginRenderBatch(Gl))
+                    RenderShadowCasters(SceneObjects, lightViewProj, _shadowShader!, SceneRenderMode.Rendered);
+            });
 
         Gl.Enable(GLEnum.CullFace);
         Gl.CullFace(GLEnum.Back);
         Gl.BindFramebuffer(GLEnum.Framebuffer, _fbo);
         Gl.Viewport(0, 0, _viewportWidth, _viewportHeight);
 
+        // Without a computed signature the map cannot be matched later, so the next paused frame redraws it.
         _directionalShadowCacheSignature = cacheSignature;
         _directionalShadowLightSpaceMatrix = lightViewProj;
-        _hasDirectionalShadowCache = true;
+        _hasDirectionalShadowCache = canReuseShadows;
     }
 
     private mat4 GetDirectionalShadowLightSpaceMatrix(int cacheSignature, out bool reuseShadowMap)
@@ -4032,25 +4365,24 @@ public partial class Viewport : UiPanel
         if (Gl == null)
             return shadowIndices;
 
+        bool transparentShadows = PropertiesPanel?.TransparentShadows == true;
+        Mesh.TransparentShadowsEnabled = transparentShadows;
+
+        var shadowLights = SelectPointShadowCasters(SceneObjects, cameraPos);
+        Array.Clear(Mesh.PointShadowCubeTextures);
+        if (shadowLights.Count == 0)
+        {
+            _hasPointShadowCache = false;
+            return shadowIndices;
+        }
         EnsurePointShadowResources();
         if (_pointShadowShader == null || _pointShadowFbo == 0)
             return shadowIndices;
 
-        List<(LightSceneObject Light, vec3 Position, float Range)> shadowLights = [];
-        CollectPointShadowCasters(SceneObjects, SceneRenderMode.Rendered, shadowLights);
-
-        // When there are more shadow-enabled lights than cubemap slots, give
-        // the slots to the lights closest to the camera instead of whichever
-        // came first in scene-tree order, so nearby shadows never "randomly"
-        // disappear just because a duplicate happened to land earlier in the
-        // hierarchy (same closest-wins principle as SelectPointLightsForMesh).
-        if (shadowLights.Count > MaxPointShadowLights)
-            shadowLights.Sort((a, b) => (a.Position - cameraPos).LengthSqr.CompareTo((b.Position - cameraPos).LengthSqr));
-
-        int lightCount = Math.Min(shadowLights.Count, MaxPointShadowLights);
-        Array.Clear(Mesh.PointShadowCubeTextures, 0, Mesh.PointShadowCubeTextures.Length);
-        int cacheSignature = ComputeShadowCacheSignature(SceneObjects, includePointLights: true);
-        bool refreshShadowMaps = !CanReuseShadowMaps() ||
+        int lightCount = shadowLights.Count;
+        bool canReuseShadows = CanReuseShadowMaps();
+        int cacheSignature = canReuseShadows ? ComputeShadowCacheSignature(SceneObjects, includePointLights: true) : 0;
+        bool refreshShadowMaps = !canReuseShadows ||
             !_hasPointShadowCache ||
             _pointShadowCacheSignature != cacheSignature;
 
@@ -4062,7 +4394,10 @@ public partial class Viewport : UiPanel
                 : PropertiesPanel?.PointShadowBufferSize ?? 1024;
             ResizePointShadowTexture(lightIndex, shadowSize);
             shadowIndices[light] = lightIndex;
-            Mesh.PointShadowCubeTextures[lightIndex] = _pointShadowCubeTextures[lightIndex];
+            uint pointShadowTexture = transparentShadows
+                ? EnsurePointShadowColorTexture(preview: false, lightIndex, _pointShadowTextureSizes[lightIndex])
+                : _pointShadowCubeTextures[lightIndex];
+            Mesh.PointShadowCubeTextures[lightIndex] = pointShadowTexture;
 
             if (!refreshShadowMaps)
                 continue;
@@ -4083,11 +4418,15 @@ public partial class Viewport : UiPanel
                     _pointShadowCubeTextures[lightIndex],
                     0);
                 Gl.Viewport(0, 0, (uint)shadowSize, (uint)shadowSize);
-                Gl.Clear(ClearBufferMask.DepthBufferBit);
                 Gl.Enable(GLEnum.DepthTest);
                 Gl.Disable(GLEnum.CullFace);
 
-                RenderPointShadowCasters(SceneObjects, lightViewProj, position, farPlane, _pointShadowShader!, SceneRenderMode.Rendered);
+                RenderShadowPassWithOptionalTransparency(_pointShadowFbo, GLEnum.TextureCubeMapPositiveX + face,
+                    transparentShadows ? pointShadowTexture : 0, transparentShadows, () =>
+                    {
+                        using (Mesh.BeginRenderBatch(Gl))
+                            RenderPointShadowCasters(SceneObjects, lightViewProj, position, farPlane, _pointShadowShader!, SceneRenderMode.Rendered);
+                    });
             }
         }
 
@@ -4096,7 +4435,7 @@ public partial class Viewport : UiPanel
         Gl.BindFramebuffer(GLEnum.Framebuffer, _fbo);
         Gl.Viewport(0, 0, _viewportWidth, _viewportHeight);
         _pointShadowCacheSignature = cacheSignature;
-        _hasPointShadowCache = true;
+        _hasPointShadowCache = canReuseShadows;
         return shadowIndices;
     }
 
@@ -4110,11 +4449,13 @@ public partial class Viewport : UiPanel
         using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.ShadowSignature);
         var hash = new HashCode();
         var source = IsPreviewViewport ? MainViewport ?? this : this;
+        hash.Add(source.PreviewViewport?._cameraFeedRevision ?? 0);
         hash.Add(_showHiddenObjects);
         hash.Add(TerrainAtlas.OpaqueLeaves);
         hash.Add(_shadowMapSize);
         hash.Add(source.PropertiesPanel?.PointShadowBufferSize ?? 1024);
         hash.Add(source.PropertiesPanel?.SpotShadowBufferSize ?? 1024);
+        hash.Add(source.PropertiesPanel?.TransparentShadows == true);
         if (!includePointLights)
         {
             hash.Add(source.GroundPlaneVisible);
@@ -4147,6 +4488,7 @@ public partial class Viewport : UiPanel
             hash.Add(obj.IgnoreDepth);
             hash.Add(obj.AffectedByWind);
             hash.Add(obj.TerrainAffectedByWind);
+            hash.Add(obj.WaterAffectedByWind);
             hash.Add(obj.RenderInHighQuality);
             hash.Add(obj.Position.x);
             hash.Add(obj.Position.y);
@@ -4171,7 +4513,7 @@ public partial class Viewport : UiPanel
                     obj.Visuals[i].AddShadowCacheState(ref hash);
             }
 
-            if (includePointLights && obj is LightSceneObject light)
+            if (includePointLights && obj is LightSceneObject { Type: not LightType.Fill } light)
             {
                 hash.Add(light.LightShadowEnabled);
                 hash.Add(light.Type);
@@ -4210,12 +4552,22 @@ public partial class Viewport : UiPanel
 
     private mat4 ComputeShadowLightSpaceMatrix()
     {
-        var bounds = new SceneShadowBounds();
+        vec3 lightDir = Mesh.MoonFillLightCastsShadows
+            ? Mesh.GlobalMoonFillLightDirection
+            : Mesh.SunFillLightCastsShadows
+                ? Mesh.GlobalSunFillLightDirection
+                : new vec3(1f, 1f, 1f).Normalized;
         var sceneObjects = IsPreviewViewport ? (MainViewport?.SceneObjects ?? SceneObjects) : SceneObjects;
+        return BuildDirectionalShadowMatrix(CollectDirectionalShadowBounds(sceneObjects), lightDir);
+    }
+
+    private SceneShadowBounds CollectDirectionalShadowBounds(IEnumerable<SceneObject> sceneObjects, bool includeReceivers = false)
+    {
+        var bounds = new SceneShadowBounds();
         {
             using var boundsScope = FrameProfiler.Shared.Measure(ProfileStage.ShadowBounds);
             FrameProfiler.Shared.Count(ProfileCounter.ShadowBoundsRebuilds);
-            CollectShadowBounds(sceneObjects, ref bounds, SceneRenderMode.Rendered);
+            CollectShadowBounds(sceneObjects, ref bounds, SceneRenderMode.Rendered, includeReceivers);
         }
 
         bool groundVisible = IsPreviewViewport ? (MainViewport?.GroundPlaneVisible ?? GroundPlaneVisible) : GroundPlaneVisible;
@@ -4231,17 +4583,18 @@ public partial class Viewport : UiPanel
             bounds.Include(new vec3(8f, 8f, 8f));
         }
 
+        return bounds;
+    }
+
+    private static mat4 BuildDirectionalShadowMatrix(SceneShadowBounds bounds, vec3 lightDir)
+    {
         vec3 center = (bounds.Min + bounds.Max) * 0.5f;
         vec3 extents = bounds.Max - bounds.Min;
         float radius = Math.Max(12f, Math.Max(extents.x, Math.Max(extents.y, extents.z)) * 0.8f + 8f);
-        vec3 lightDir = Mesh.MoonFillLightCastsShadows
-            ? Mesh.GlobalMoonFillLightDirection
-            : Mesh.SunFillLightCastsShadows
-                ? Mesh.GlobalSunFillLightDirection
-                : new vec3(1f, 1f, 1f).Normalized;
         vec3 lightPos = center + lightDir * (radius * 1.8f);
 
-        mat4 lightView = mat4.LookAt(lightPos, center, vec3.UnitY);
+        vec3 up = MathF.Abs(lightDir.y) > 0.99f ? vec3.UnitZ : vec3.UnitY;
+        mat4 lightView = mat4.LookAt(lightPos, center, up);
         vec3[] corners =
         [
             new(bounds.Min.x, bounds.Min.y, bounds.Min.z),
@@ -4286,10 +4639,26 @@ public partial class Viewport : UiPanel
         return lightProj * lightView;
     }
 
-    private void RenderShadowCasters(IEnumerable<SceneObject> objects, mat4 lightViewProj, Shader shadowShader, SceneRenderMode renderMode, Dictionary<string, BoneSceneObject>? boneDict = null)
+    private static float GetConservativeTransformScale(mat4 transform)
     {
-        Frustum shadowFrustum = Frustum.FromViewProj(lightViewProj);
+        vec3 x = new(transform.m00, transform.m10, transform.m20);
+        vec3 y = new(transform.m01, transform.m11, transform.m21);
+        vec3 z = new(transform.m02, transform.m12, transform.m22);
+        static float Dot(vec3 a, vec3 b) => a.x * b.x + a.y * b.y + a.z * b.z;
 
+        float xx = x.LengthSqr, yy = y.LengthSqr, zz = z.LengthSqr;
+        float xy = MathF.Abs(Dot(x, y)), xz = MathF.Abs(Dot(x, z)), yz = MathF.Abs(Dot(y, z));
+        // The absolute row-sum bound of AᵀA bounds its largest eigenvalue and preserves orthogonal scale.
+        return MathF.Sqrt(MathF.Max(xx + xy + xz, MathF.Max(yy + xy + yz, zz + xz + yz))) * 1.000001f;
+    }
+
+    private void RenderShadowCasters(IEnumerable<SceneObject> objects, mat4 lightViewProj, Shader shadowShader, SceneRenderMode renderMode, Dictionary<string, BoneSceneObject>? boneDict = null) =>
+        VisitShadowCasters(objects, Frustum.FromViewProj(lightViewProj), renderMode,
+            (mesh, model) => mesh.RenderShadow(shadowShader, lightViewProj, model), boneDict);
+
+    private void VisitShadowCasters(IEnumerable<SceneObject> objects, Frustum frustum, SceneRenderMode renderMode,
+        Action<Mesh, mat4> draw, Dictionary<string, BoneSceneObject>? boneDict = null, vec3? light = null, float range = 0f)
+    {
         foreach (var obj in objects)
         {
             if (!obj.GetEffectiveVisibility())
@@ -4306,34 +4675,34 @@ public partial class Viewport : UiPanel
             if (IsObjectVisible(obj) && obj.CastShadow && !obj.IgnoreDepth)
             {
                 foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel))
+                    // Fog volumes never block light: their medium is integrated by the ray march instead.
                     foreach (var mesh in obj.Visuals.Where(mesh => !mesh.PickOnly &&
-                                 !mesh.DepthTestDisabled && !mesh.DepthWriteDisabled))
+                                 !mesh.DepthTestDisabled && !mesh.DepthWriteDisabled && !mesh.IsFogVolume))
                     {
                         mesh.CullFrontFaces = obj.GetEffectiveInvertFaces();
 
                         // Frustum cull against the shadow light frustum.
-                        vec3 worldCenter = new vec3((model * new vec4(mesh.BoundingSphereCenter, 1f)).xyz);
-                        float scale = MathF.Max(
-                            new vec3(model.m00, model.m10, model.m20).Length,
-                            MathF.Max(
-                                new vec3(model.m01, model.m11, model.m21).Length,
-                                new vec3(model.m02, model.m12, model.m22).Length));
-                        float worldRadius = mesh.BoundingSphereRadius * scale + mesh.WindBoundsPadding;
-                        if (!shadowFrustum.TestSphere(worldCenter, worldRadius))
+                        var (localCenter, localRadius) = mesh.GetShadowBounds();
+                        vec3 worldCenter = new vec3((model * new vec4(localCenter, 1f)).xyz);
+                        float scale = GetConservativeTransformScale(model);
+                        float worldRadius = localRadius * scale + mesh.WindBoundsPadding;
+                        if ((light is { } pos && (worldCenter - pos).Length - worldRadius > range) ||
+                            !frustum.TestSphere(worldCenter, worldRadius))
                             continue;
 
                         if (mesh.IsSkinned)
                             UpdateBoneMatrices(mesh, sourceModel, localBoneDict);
 
-                        mesh.RenderShadow(shadowShader, lightViewProj, model);
+                        draw(mesh, model);
                     }
             }
 
-            RenderShadowCasters(obj.Children, lightViewProj, shadowShader, renderMode, localBoneDict);
+            VisitShadowCasters(obj.Children, frustum, renderMode, draw, localBoneDict, light, range);
         }
     }
 
-    private void CollectShadowBounds(IEnumerable<SceneObject> objects, ref SceneShadowBounds bounds, SceneRenderMode renderMode)
+    private void CollectShadowBounds(IEnumerable<SceneObject> objects, ref SceneShadowBounds bounds, SceneRenderMode renderMode,
+        bool includeReceivers = false)
     {
         foreach (var obj in objects)
         {
@@ -4342,84 +4711,110 @@ public partial class Viewport : UiPanel
             if (!ShouldRenderInQuality(obj, renderMode))
                 continue;
 
-            if (IsObjectVisible(obj) && obj.CastShadow && !obj.IgnoreDepth)
+            if (IsObjectVisible(obj) && (obj.CastShadow || includeReceivers) && !obj.IgnoreDepth)
             {
                 foreach (mat4 world in GetModifiedWorldMatrices(obj, obj.GetWorldMatrix()))
                 {
                     bool includedMeshVertex = false;
                     foreach (var mesh in obj.Visuals.Where(m => !m.PickOnly &&
-                                 !m.DepthTestDisabled && !m.DepthWriteDisabled && m.Vertices.Count != 0))
+                                 !m.DepthTestDisabled && !m.DepthWriteDisabled && !m.IsFogVolume && m.Vertices.Count != 0))
                     {
                         includedMeshVertex = true;
                         // Use the local bounding sphere to compute world-space extents,
                         // avoiding per-vertex iteration over every mesh.
-                        vec3 worldCenter = new vec3((world * new vec4(mesh.BoundingSphereCenter, 1f)).xyz);
-                        float scale = MathF.Max(
-                            new vec3(world.m00, world.m10, world.m20).Length,
-                            MathF.Max(
-                                new vec3(world.m01, world.m11, world.m21).Length,
-                                new vec3(world.m02, world.m12, world.m22).Length));
-                        float worldRadius = mesh.BoundingSphereRadius * scale + mesh.WindBoundsPadding;
+                        var (localCenter, localRadius) = mesh.GetShadowBounds();
+                        vec3 worldCenter = new vec3((world * new vec4(localCenter, 1f)).xyz);
+                        float scale = GetConservativeTransformScale(world);
+                        float worldRadius = localRadius * scale + mesh.WindBoundsPadding;
                         bounds.Include(worldCenter - new vec3(worldRadius));
                         bounds.Include(worldCenter + new vec3(worldRadius));
                     }
 
-                    if (!includedMeshVertex)
+                    if (!includedMeshVertex && !includeReceivers)
                         bounds.Include(new vec3(world.m30, world.m31, world.m32));
                 }
             }
 
-            CollectShadowBounds(obj.Children, ref bounds, renderMode);
+            CollectShadowBounds(obj.Children, ref bounds, renderMode, includeReceivers);
         }
     }
 
-    private void RenderPointShadowCasters(IEnumerable<SceneObject> objects, mat4 lightViewProj, vec3 lightPos, float farPlane, Shader pointShadowShader, SceneRenderMode renderMode, Dictionary<string, BoneSceneObject>? boneDict = null)
+    private void RenderPointShadowCasters(IEnumerable<SceneObject> objects, mat4 lightViewProj, vec3 lightPos, float farPlane, Shader pointShadowShader, SceneRenderMode renderMode, Dictionary<string, BoneSceneObject>? boneDict = null) =>
+        VisitShadowCasters(objects, Frustum.FromViewProj(lightViewProj), renderMode,
+            (mesh, model) => mesh.RenderPointShadow(pointShadowShader, lightViewProj, model, lightPos, farPlane),
+            boneDict, lightPos, farPlane);
+
+    private List<(LightSceneObject Light, vec3 Position, float Range)> SelectPointShadowCasters(IEnumerable<SceneObject> objects, vec3 cameraPos)
     {
-        foreach (var obj in objects)
+        List<(LightSceneObject Light, vec3 Position, float Range)> lights = [];
+        CollectPointShadowCasters(objects, SceneRenderMode.Rendered, lights);
+        if (lights.Count > MaxPointShadowLights)
         {
-            if (!obj.GetEffectiveVisibility())
-                continue;
-            if (!ShouldRenderInQuality(obj, renderMode))
-                continue;
+            lights.Sort((a, b) => (a.Position - cameraPos).LengthSqr.CompareTo((b.Position - cameraPos).LengthSqr));
+            lights.RemoveRange(MaxPointShadowLights, lights.Count - MaxPointShadowLights);
+        }
+        return lights;
+    }
 
-            mat4 sourceModel = obj.GetWorldMatrix();
-            var localBoneDict = boneDict;
-            if (localBoneDict == null)
-                localBoneDict = BuildBoneDictionary(obj);
+    private static void ConfigureShadowAndSubsurfaceProperties(PropertiesPanel? panel)
+    {
+        Mesh.ShadowBlurStrength = Math.Clamp(panel?.ShadowBlurStrength ?? 1f, 0f, 4f);
+        Mesh.SssBlurSamples = Math.Clamp(panel?.SubsurfaceBlurSamples ?? 8, 0, 32);
+        Mesh.SssStrength = Math.Clamp(panel?.SubsurfaceStrength ?? 1f, 0f, 4f);
+        Mesh.SssDesaturation = Math.Clamp(panel?.SubsurfaceDesaturation ?? 0f, 0f, 1f);
+        Mesh.SssColorThreshold = Math.Clamp(panel?.SubsurfaceColorThreshold ?? 0f, 0f, 1f);
+        Mesh.SssRadius = panel == null ? vec3.Ones : new vec3(
+            Math.Clamp(panel.SubsurfaceRadiusRgb[0], 0f, 8f),
+            Math.Clamp(panel.SubsurfaceRadiusRgb[1], 0f, 8f),
+            Math.Clamp(panel.SubsurfaceRadiusRgb[2], 0f, 8f));
+        Mesh.SssHighlightSize = Math.Clamp(panel?.SubsurfaceHighlightSize ?? 1f, 0f, 8f);
+        Mesh.SssHighlightStrength = Math.Clamp(panel?.SubsurfaceHighlightStrength ?? 1f, 0f, 8f);
+        Mesh.SssHighlightSharpness = Math.Clamp(panel?.SubsurfaceHighlightSharpness ?? 2f, 0.01f, 16f);
+        Mesh.SssHighlightDesaturation = Math.Clamp(panel?.SubsurfaceHighlightDesaturation ?? 0f, 0f, 1f);
+        Mesh.SssHighlightColorThreshold = Math.Clamp(panel?.SubsurfaceHighlightColorThreshold ?? 0f, 0f, 1f);
+        Mesh.SssAbsorption = Math.Clamp(panel?.SubsurfaceAbsorption ?? 0.35f, -0.95f, 0.95f);
+    }
 
-            // Respect the per-object "Cast Shadow" toggle for point/spot
-            // light shadow cubemaps too — previously this flag was only
-            // ever read by the (now identical) directional-shadow pass'
-            // stub, so it was silently ignored everywhere and every visible
-            // mesh always cast point/spot shadows regardless of the setting.
-            if (IsObjectVisible(obj) && obj.CastShadow && !obj.IgnoreDepth)
-            {
-                foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel))
-                    foreach (var mesh in obj.Visuals.Where(mesh =>
-                                 mesh is { PickOnly: false, DepthTestDisabled: false, DepthWriteDisabled: false }))
-                    {
-                        mesh.CullFrontFaces = obj.GetEffectiveInvertFaces();
-
-                        // Distance cull: skip meshes outside the light's range.
-                        vec3 worldCenter = new vec3((model * new vec4(mesh.BoundingSphereCenter, 1f)).xyz);
-                        float distToLight = (worldCenter - lightPos).Length;
-                        float scale = MathF.Max(
-                            new vec3(model.m00, model.m10, model.m20).Length,
-                            MathF.Max(
-                                new vec3(model.m01, model.m11, model.m21).Length,
-                                new vec3(model.m02, model.m12, model.m22).Length));
-                        float worldRadius = mesh.BoundingSphereRadius * scale + mesh.WindBoundsPadding;
-                        if (distToLight - worldRadius > farPlane)
-                            continue;
-
-                        if (mesh.IsSkinned)
-                            UpdateBoneMatrices(mesh, sourceModel, localBoneDict);
-
-                        mesh.RenderPointShadow(pointShadowShader, lightViewProj, model, lightPos, farPlane);
-                    }
-            }
-
-            RenderPointShadowCasters(obj.Children, lightViewProj, lightPos, farPlane, pointShadowShader, renderMode, localBoneDict);
+    private void RecordVeldridShadows(VeldridSceneRenderer renderer, vec3 cameraPos, FillLightUniforms fills,
+        Dictionary<LightSceneObject, int> indices)
+    {
+        using var scope = FrameProfiler.Shared.Measure(ProfileStage.ShadowPass);
+        if (!HasAnyShadowCasters(SceneObjects, SceneRenderMode.Rendered)) return;
+        bool reuse = CanReuseShadowMaps();
+        bool transparent = PropertiesPanel?.TransparentShadows == true;
+        bool directional = Mesh.MainFillLightCastsShadows || Mesh.SunFillLightCastsShadows || Mesh.MoonFillLightCastsShadows;
+        int? directionalSignature = reuse && (directional || fills.ShadowCount > 0) ? ComputeShadowCacheSignature(SceneObjects, false) : null;
+        void Visit(mat4 matrix, Action<Mesh, mat4> draw) =>
+            VisitShadowCasters(SceneObjects, Frustum.FromViewProj(matrix), SceneRenderMode.Rendered, draw);
+        if (directional)
+        {
+            uint size = (uint)Math.Clamp(PropertiesPanel?.SunShadowBufferSize ?? 2048, 256, 8192);
+            renderer.RecordDirectionalShadow(size, transparent, directionalSignature, ComputeShadowLightSpaceMatrix, Visit);
+        }
+        if (fills.ShadowCount > 0)
+        {
+            uint size = (uint)Math.Clamp(PropertiesPanel?.SunShadowBufferSize ?? 2048, 256, 2048);
+            var hash = new HashCode();
+            hash.Add(directionalSignature);
+            for (int i = 0; i < fills.Count; i++)
+                if (fills.DirectionAndShadowSlot(i).w > 0) hash.Add(fills.DirectionAndShadowSlot(i));
+            renderer.RecordFillShadows(size, transparent, reuse ? hash.ToHashCode() : null, fills.ShadowCount,
+                matrices => ComputeFillShadowMatrices(SceneObjects, fills, matrices), Visit);
+        }
+        var lights = SelectPointShadowCasters(SceneObjects, cameraPos);
+        int? sceneSignature = reuse && lights.Count > 0 ? ComputeShadowCacheSignature(SceneObjects, true) : null;
+        for (int i = 0; i < lights.Count; i++)
+        {
+            var (light, position, far) = lights[i];
+            uint size = (uint)Math.Clamp((light.Type == LightType.Spot ? PropertiesPanel?.SpotShadowBufferSize :
+                PropertiesPanel?.PointShadowBufferSize) ?? 1024, 256, 8192);
+            var projection = mat4.Perspective(glm.Radians(90f), 1f, 0.05f, far);
+            indices.Add(light, i);
+            renderer.RecordPointShadow(i, size, transparent,
+                sceneSignature is { } signature ? HashCode.Combine(signature, light, position, far) : null,
+                position, far, face => projection * mat4.LookAt(position, position + PointShadowFaceDirections[face], PointShadowFaceUps[face]),
+                (matrix, draw) => VisitShadowCasters(SceneObjects, Frustum.FromViewProj(matrix), SceneRenderMode.Rendered, draw,
+                    light: position, range: far));
         }
     }
 
@@ -4432,7 +4827,7 @@ public partial class Viewport : UiPanel
             if (!ShouldRenderInQuality(obj, renderMode))
                 continue;
 
-            if (IsObjectVisible(obj) && obj is LightSceneObject light && light.LightShadowEnabled)
+            if (IsObjectVisible(obj) && obj is LightSceneObject { Type: not LightType.Fill, LightShadowEnabled: true } light)
             {
                 mat4 world = obj.GetWorldMatrix();
                 result.Add((light, new vec3(world.m30, world.m31, world.m32), Math.Max(light.LightRange, 0.5f)));
@@ -4452,11 +4847,9 @@ public partial class Viewport : UiPanel
         if (Gl == null || !IsPreviewViewport)
             return;
 
-        EnsurePreviewShadowResources();
-        if (_previewShadowShader == null || _previewShadowFbo == 0 || _previewShadowTex == 0)
-            return;
-
         var sceneObjects = MainViewport?.SceneObjects ?? [];
+        bool transparentShadows = (MainViewport?.PropertiesPanel ?? PropertiesPanel)?.TransparentShadows == true;
+        Mesh.TransparentShadowsEnabled = transparentShadows;
         bool hasShadowCasters = HasAnyShadowCasters(sceneObjects, SceneRenderMode.Rendered);
         if (!hasShadowCasters)
         {
@@ -4465,14 +4858,21 @@ public partial class Viewport : UiPanel
             return;
         }
 
-        int cacheSignature = ComputeShadowCacheSignature(sceneObjects, includePointLights: false);
-        bool reuseShadowMap = CanReuseShadowMaps() && _hasPreviewDirectionalShadowCache &&
+        EnsurePreviewShadowResources();
+        if (_previewShadowShader == null || _previewShadowFbo == 0 || _previewShadowTex == 0)
+            return;
+
+        bool canReuseShadows = CanReuseShadowMaps();
+        int cacheSignature = canReuseShadows ? ComputeShadowCacheSignature(sceneObjects, includePointLights: false) : 0;
+        bool reuseShadowMap = canReuseShadows && _hasPreviewDirectionalShadowCache &&
             _previewDirectionalShadowCacheSignature == cacheSignature;
         mat4 lightViewProj = reuseShadowMap
             ? _previewDirectionalShadowLightSpaceMatrix
             : ComputeShadowLightSpaceMatrix();
         Mesh.ShadowsEnabled = true;
-        Mesh.ShadowMapTexture = _previewShadowTex;
+        Mesh.ShadowMapTexture = transparentShadows
+            ? EnsureDirectionalShadowColorTexture(preview: true, _previewAllocatedShadowMapSize)
+            : _previewShadowTex;
         Mesh.ShadowLightSpaceMatrix = lightViewProj;
 
         if (reuseShadowMap)
@@ -4481,13 +4881,16 @@ public partial class Viewport : UiPanel
             return;
         }
 
-        Gl.BindFramebuffer(GLEnum.Framebuffer, _previewShadowFbo);
         Gl.Viewport(0, 0, _previewAllocatedShadowMapSize, _previewAllocatedShadowMapSize);
-        Gl.Clear(ClearBufferMask.DepthBufferBit);
         Gl.Enable(GLEnum.DepthTest);
         Gl.Disable(GLEnum.CullFace);
 
-        RenderShadowCasters(sceneObjects, lightViewProj, _previewShadowShader!, SceneRenderMode.Rendered);
+        RenderShadowPassWithOptionalTransparency(_previewShadowFbo, GLEnum.Texture2D,
+            transparentShadows ? Mesh.ShadowMapTexture : 0, transparentShadows, () =>
+            {
+                using (Mesh.BeginRenderBatch(Gl))
+                    RenderShadowCasters(sceneObjects, lightViewProj, _previewShadowShader!, SceneRenderMode.Rendered);
+            });
 
         Gl.Enable(GLEnum.CullFace);
         Gl.CullFace(GLEnum.Back);
@@ -4495,7 +4898,7 @@ public partial class Viewport : UiPanel
         Gl.Viewport(0, 0, _previewWidth, _previewHeight);
         _previewDirectionalShadowCacheSignature = cacheSignature;
         _previewDirectionalShadowLightSpaceMatrix = lightViewProj;
-        _hasPreviewDirectionalShadowCache = true;
+        _hasPreviewDirectionalShadowCache = canReuseShadows;
     }
 
     /// <summary>
@@ -4509,27 +4912,33 @@ public partial class Viewport : UiPanel
         if (Gl == null || !IsPreviewViewport)
             return shadowIndices;
 
+        var shadowLights = SelectPointShadowCasters(MainViewport?.SceneObjects ?? [], cameraPos);
+        Array.Clear(Mesh.PointShadowCubeTextures);
+        if (shadowLights.Count == 0)
+        {
+            _hasPreviewPointShadowCache = false;
+            return shadowIndices;
+        }
         EnsurePreviewPointShadowResources();
         if (_previewPointShadowShader == null || _previewPointShadowFbo == 0)
             return shadowIndices;
 
-        List<(LightSceneObject Light, vec3 Position, float Range)> shadowLights = [];
-        CollectPointShadowCasters(MainViewport?.SceneObjects ?? [], SceneRenderMode.Rendered, shadowLights);
-
-        // Same closest-wins prioritization as the main viewport's shadow pass.
-        if (shadowLights.Count > MaxPointShadowLights)
-            shadowLights.Sort((a, b) => (a.Position - cameraPos).LengthSqr.CompareTo((b.Position - cameraPos).LengthSqr));
-
-        int lightCount = Math.Min(shadowLights.Count, MaxPointShadowLights);
-        Array.Clear(Mesh.PointShadowCubeTextures, 0, Mesh.PointShadowCubeTextures.Length);
+        int lightCount = shadowLights.Count;
 
         var properties = MainViewport?.PropertiesPanel ?? PropertiesPanel;
-        var hash = new HashCode();
-        hash.Add(ComputeShadowCacheSignature(MainViewport?.SceneObjects ?? [], includePointLights: true));
-        // A camera move can change the selected lights and their cubemap slots.
-        for (int i = 0; i < lightCount; i++) hash.Add(shadowLights[i].Light);
-        int cacheSignature = hash.ToHashCode();
-        bool refreshShadowMaps = !CanReuseShadowMaps() || !_hasPreviewPointShadowCache ||
+        bool transparentShadows = properties?.TransparentShadows == true;
+        Mesh.TransparentShadowsEnabled = transparentShadows;
+        bool canReuseShadows = CanReuseShadowMaps();
+        int cacheSignature = 0;
+        if (canReuseShadows)
+        {
+            var hash = new HashCode();
+            hash.Add(ComputeShadowCacheSignature(MainViewport?.SceneObjects ?? [], includePointLights: true));
+            // A camera move can change the selected lights and their cubemap slots.
+            for (int i = 0; i < lightCount; i++) hash.Add(shadowLights[i].Light);
+            cacheSignature = hash.ToHashCode();
+        }
+        bool refreshShadowMaps = !canReuseShadows || !_hasPreviewPointShadowCache ||
             _previewPointShadowCacheSignature != cacheSignature;
         for (int lightIndex = 0; lightIndex < lightCount; lightIndex++)
         {
@@ -4540,7 +4949,10 @@ public partial class Viewport : UiPanel
             ResizePreviewPointShadowTexture(lightIndex, shadowSize);
             shadowSize = _previewPointShadowTextureSizes[lightIndex];
             shadowIndices[light] = lightIndex;
-            Mesh.PointShadowCubeTextures[lightIndex] = _previewPointShadowCubeTextures[lightIndex];
+            uint pointShadowTexture = transparentShadows
+                ? EnsurePointShadowColorTexture(preview: true, lightIndex, shadowSize)
+                : _previewPointShadowCubeTextures[lightIndex];
+            Mesh.PointShadowCubeTextures[lightIndex] = pointShadowTexture;
 
             if (!refreshShadowMaps)
                 continue;
@@ -4561,11 +4973,15 @@ public partial class Viewport : UiPanel
                     _previewPointShadowCubeTextures[lightIndex],
                     0);
                 Gl.Viewport(0, 0, (uint)shadowSize, (uint)shadowSize);
-                Gl.Clear(ClearBufferMask.DepthBufferBit);
                 Gl.Enable(GLEnum.DepthTest);
                 Gl.Disable(GLEnum.CullFace);
 
-                RenderPointShadowCasters(MainViewport?.SceneObjects ?? [], lightViewProj, position, farPlane, _previewPointShadowShader!, SceneRenderMode.Rendered);
+                RenderShadowPassWithOptionalTransparency(_previewPointShadowFbo, GLEnum.TextureCubeMapPositiveX + face,
+                    transparentShadows ? pointShadowTexture : 0, transparentShadows, () =>
+                    {
+                        using (Mesh.BeginRenderBatch(Gl))
+                            RenderPointShadowCasters(MainViewport?.SceneObjects ?? [], lightViewProj, position, farPlane, _previewPointShadowShader!, SceneRenderMode.Rendered);
+                    });
             }
         }
 
@@ -4574,7 +4990,7 @@ public partial class Viewport : UiPanel
         Gl.BindFramebuffer(GLEnum.Framebuffer, _previewFbo);
         Gl.Viewport(0, 0, _previewWidth, _previewHeight);
         _previewPointShadowCacheSignature = cacheSignature;
-        _hasPreviewPointShadowCache = true;
+        _hasPreviewPointShadowCache = canReuseShadows;
         return shadowIndices;
     }
 
@@ -4599,53 +5015,26 @@ public partial class Viewport : UiPanel
         }
     }
 
-    // ── Colour-pick pass ──────────────────────────────────────────────────────
+    // ── Viewport picking ──────────────────────────────────────────────────────
 
-    /// <summary>
-    /// Renders every selectable scene object as a flat solid colour (its
-    /// <see cref="SceneObject.PickColor"/>) into the off-screen pick FBO,
-    /// reads back the pixel under the cursor, and resolves the clicked object.
-    ///
-    /// Called from <see cref="Render"/> when a pending pick has been queued
-    /// by <see cref="HandleCameraInput"/>.
-    ///
-    /// <paramref name="imageMin"/> and <paramref name="imageSize"/> are the
-    /// screen-space rectangle of the rendered image so we can map screen
-    /// coordinates to FBO pixel coordinates correctly.
-    /// </summary>
-    private void ExecutePendingPick(Vector2 imageMin, Vector2 imageSize)
+    // Scale before dividing: normalizing a one-pixel offset to float first can round it into the previous row.
+    private static ivec2 ViewportPixel(Vector2 offset, Vector2 size, uint width, uint height) => new(
+        Math.Clamp((int)((double)offset.X * width / size.X), 0, (int)width - 1),
+        (int)height - 1 - Math.Clamp((int)((double)offset.Y * height / size.Y), 0, (int)height - 1));
+    private void ExecutePendingPick(Vector2 imageMin, Vector2 imageSize, mat4 view, mat4 proj, VeldridSceneRenderer? renderer = null)
     {
-        using var uncached = SceneObject.SuspendRenderEvaluation();
-        using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.Picking);
-        var (pickCamera, pickCamObj) = GetActiveRenderCamera();
-        var preparedPickCamera = BuildPreparedCamera(pickCamera, pickCamObj);
-        float aspect = (_viewportHeight > 0) ? (float)_viewportWidth / _viewportHeight : 1f;
-        mat4 view = preparedPickCamera.GetViewMatrix();
-        mat4 proj = preparedPickCamera.GetProjectionMatrix(aspect);
-
-        ExecutePendingPickGeneric(
-            _pickFbo, _pickColorTex, _viewportWidth, _viewportHeight,
-            view, proj, SceneObjects, imageMin, imageSize,
-            _pendingPickX, _pendingPickY, _pendingPickCtrl);
-
-        // Consume the main-viewport pending pick regardless of outcome.
+        var point = new Vector2(_pendingPickX, _pendingPickY);
         _pendingPickX = float.NaN;
         _pendingPickY = float.NaN;
+        ExecuteViewportPick(_viewportWidth, _viewportHeight, view, proj, SceneObjects, imageMin, imageSize,
+            point, _pendingPickCtrl, renderer);
     }
 
     /// <summary>
-    /// Renders the pick pass into the supplied framebuffer, reads the pixel
-    /// under the cursor, decodes the pick ID and updates the global
-    /// <see cref="SelectionManager"/> accordingly.
-    ///
-    /// Shared by the main viewport and the preview viewport so both can select
-    /// objects with a left-click.  The caller is responsible for supplying the
-    /// correct view/projection matrices (matching whatever was used for the
-    /// visible scene render) and the full <see cref="SceneObject"/> list.
+    /// Hit testing is backend-specific; selection and placement decisions are shared.
+    /// The caller supplies the same prepared camera and image rectangle as the displayed scene.
     /// </summary>
-    private unsafe void ExecutePendingPickGeneric(
-        uint pickFbo,
-        uint pickColorTex,
+    internal void ExecuteViewportPick(
         uint w,
         uint h,
         mat4 view,
@@ -4653,68 +5042,45 @@ public partial class Viewport : UiPanel
         IEnumerable<SceneObject> sceneObjects,
         Vector2 imageMin,
         Vector2 imageSize,
-        float screenX,
-        float screenY,
+        Vector2 screenPoint,
         bool ctrlHeld,
-        Action<vec3>? placeAtSurface = null)
+        VeldridSceneRenderer? renderer = null,
+        Action<vec3>? placeAtSurface = null,
+        Action<vec3, vec3>? placeOnSurface = null)
     {
         // Selection callbacks can edit raw public fields while handling a pick.
         using var uncached = SceneObject.SuspendRenderEvaluation();
-        ResetModifierEvaluation();
-        if (_pickShader == null) return;
-        if (pickFbo == 0 || pickColorTex == 0 || w == 0 || h == 0) return;
-
-        // ── Render pick pass ─────────────────────────────────────────────────
-        Gl.BindFramebuffer(GLEnum.Framebuffer, pickFbo);
-        Gl.Viewport(0, 0, w, h);
-        Gl.Enable(GLEnum.DepthTest);
-        Gl.DepthFunc(GLEnum.Less);
-        Gl.ClearColor(0f, 0f, 0f, 0f);
-        Gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
-
-        Gl.UseProgram(_pickShader.ShaderProgram);
-        vec3 previousCameraPosition = Mesh.GlobalCameraPosition;
-        if (placeAtSurface != null)
-            Mesh.GlobalCameraPosition = (view.Inverse * new vec4(0f, 0f, 0f, 1f)).xyz;
-        RenderPickObjects(sceneObjects, view, proj, surfacesOnly: placeAtSurface != null);
-        Mesh.GlobalCameraPosition = previousCameraPosition;
-
-        // ── Read back the clicked pixel ───────────────────────────────────────
-        // Map screen-space click coords into pick texture pixel coords.
-        // imageMin / imageSize describe the sub-rect of the window where the
-        // 3D image is displayed.  We clamp to valid texture bounds.
-        float relX = (screenX - imageMin.X) / imageSize.X;
-        float relY = (screenY - imageMin.Y) / imageSize.Y;
-
-        // Guard: click outside the image rect → clear selection.
-        if (relX < 0f || relX > 1f || relY < 0f || relY > 1f)
+        using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.Picking);
+        if (w == 0 || h == 0 || imageSize.X <= 0f || imageSize.Y <= 0f) return;
+        var offset = screenPoint - imageMin;
+        if (!(offset.X >= 0f && offset.X <= imageSize.X && offset.Y >= 0f && offset.Y <= imageSize.Y))
         {
-            Gl.Disable(GLEnum.DepthTest);
-            Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
             if (!ctrlHeld) SelectionManager.Instance?.ClearSelection();
             return;
         }
 
-        int pixelX = (int)(relX * w);
-        int pixelY = (int)((1f - relY) * h); // flip Y: OpenGL origin is bottom-left
+        var pixel = ViewportPixel(offset, imageSize, w, h);
+        int pixelX = pixel.x, pixelY = pixel.y;
+        bool surfacePlacement = placeAtSurface != null || placeOnSurface != null;
+        bool neighbors = placeOnSurface != null;
+        ResetModifierEvaluation();
+        var cameraPosition = (view.Inverse * new vec4(0, 0, 0, 1)).xyz;
+        PickSamples samples = renderer?.ReadPick(w, h, pixelX, pixelY, proj * view, surfacePlacement, neighbors,
+            draw => VisitPickGeometry(sceneObjects, cameraPosition, surfacePlacement, draw))
+            ?? ReadGlPick(w, h, pixelX, pixelY, view, proj, sceneObjects, surfacePlacement, neighbors);
 
-        pixelX = Math.Clamp(pixelX, 0, (int)w - 1);
-        pixelY = Math.Clamp(pixelY, 0, (int)h - 1);
-
-        if (placeAtSurface != null)
+        if (surfacePlacement)
         {
-            float depth;
-            Gl.ReadPixels(pixelX, pixelY, 1, 1, GLEnum.DepthComponent, GLEnum.Float, &depth);
-            Gl.Disable(GLEnum.DepthTest);
-            Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
-            Gl.BindTexture(GLEnum.Texture2D, 0);
-
+            float depth = samples.Depth;
             mat4 inverse = (proj * view).Inverse;
             float x = (pixelX + 0.5f) / w * 2f - 1f;
             float y = (pixelY + 0.5f) / h * 2f - 1f;
             vec4 surfacePoint = inverse * new vec4(x, y, depth * 2f - 1f, 1f);
             bool hasSurface = depth < 1f && MathF.Abs(surfacePoint.w) > 1e-6f;
             vec3 position = hasSurface ? surfacePoint.xyz / surfacePoint.w : vec3.Zero;
+            vec3 normal = hasSurface && neighbors
+                ? EstimatePickingSurfaceNormal(pixelX, pixelY, w, h, inverse, position, samples)
+                : vec3.UnitY;
             vec4 near = inverse * new vec4(x, y, -1f, 1f);
             vec4 far = inverse * new vec4(x, y, 1f, 1f);
             vec3 origin = near.xyz / near.w;
@@ -4727,36 +5093,25 @@ public partial class Viewport : UiPanel
                     (MainViewport ?? this).GroundPlaneVisible && distance < (position - origin).Length))
                 {
                     position = origin + direction * distance;
+                    normal = vec3.UnitY;
                     hasSurface = true;
                 }
             }
-            if (hasSurface && float.IsFinite(position.x) && float.IsFinite(position.y) && float.IsFinite(position.z))
-                placeAtSurface(position);
+            bool validSurface = hasSurface && float.IsFinite(position.x) && float.IsFinite(position.y) &&
+                                float.IsFinite(position.z);
+            if (!float.IsFinite(normal.x) || !float.IsFinite(normal.y) || !float.IsFinite(normal.z))
+                normal = vec3.UnitY;
+            if (validSurface)
+            {
+                if (placeOnSurface != null)
+                    placeOnSurface(position, normal);
+                else
+                    placeAtSurface?.Invoke(position);
+            }
             return;
         }
 
-        // Read a single pixel from the pick texture.
-        byte[] pixel = new byte[4]; // RGBA
-        fixed (byte* p = pixel)
-        {
-            Gl.ReadPixels(pixelX, pixelY, 1, 1, GLEnum.Rgba, GLEnum.UnsignedByte, p);
-        }
-
-        Gl.Disable(GLEnum.DepthTest);
-        Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
-        Gl.BindTexture(GLEnum.Texture2D, 0);
-
-        byte r = pixel[0], g = pixel[1], b = pixel[2], a = pixel[3];
-
-        // Alpha near zero → empty space was clicked.
-        if (a < 5)
-        {
-            if (!ctrlHeld) SelectionManager.Instance?.ClearSelection();
-            return;
-        }
-
-        // Decode the pick ID from the RGB channels.
-        int pickId = r | (g << 8) | (b << 16);
+        int pickId = samples.Id;
         if (pickId == 0)
         {
             if (!ctrlHeld) SelectionManager.Instance?.ClearSelection();
@@ -4779,6 +5134,126 @@ public partial class Viewport : UiPanel
         }
     }
 
+    private unsafe PickSamples ReadGlPick(uint width, uint height, int x, int y, mat4 view, mat4 proj,
+        IEnumerable<SceneObject> objects, bool surfacesOnly, bool neighbors)
+    {
+        VeldridContext.SyncCameraFeedsToGl();
+        int drawFbo = Gl.GetInteger(GLEnum.DrawFramebufferBinding), readFbo = Gl.GetInteger(GLEnum.ReadFramebufferBinding);
+        int rbo = Gl.GetInteger(GLEnum.RenderbufferBinding), program = Gl.GetInteger(GLEnum.CurrentProgram);
+        int vao = Gl.GetInteger(GLEnum.VertexArrayBinding);
+        int cullMode = Gl.GetInteger(GLEnum.CullFaceMode), depthFunc = Gl.GetInteger(GLEnum.DepthFunc);
+        int winding = Gl.GetInteger(GLEnum.FrontFace);
+        bool depthWrite = Gl.GetInteger(GLEnum.DepthWritemask) != 0, depthTest = Gl.IsEnabled(GLEnum.DepthTest);
+        bool cull = Gl.IsEnabled(GLEnum.CullFace), blend = Gl.IsEnabled(GLEnum.Blend), scissor = Gl.IsEnabled(GLEnum.ScissorTest);
+        int* viewport = stackalloc int[4];
+        Gl.GetInteger(GLEnum.Viewport, viewport);
+        int activeTexture = Gl.GetInteger(GLEnum.ActiveTexture);
+        Gl.ActiveTexture(GLEnum.Texture1);
+        int texture1 = Gl.GetInteger(GLEnum.TextureBinding2D);
+        Gl.ActiveTexture(GLEnum.Texture0);
+        var pack = new GlTextureBridge.TransferState(Gl, read: true);
+        try
+        {
+            InitPickFramebuffer(width, height);
+            if (_pickShader == null)
+            {
+                var shader = new Shader(Gl);
+                shader.CompileShader("pick.vert", "pick.frag");
+                _pickShader = shader;
+            }
+            Gl.BindFramebuffer(GLEnum.Framebuffer, _pickFbo);
+            Gl.Viewport(0, 0, width, height);
+            Gl.Enable(GLEnum.DepthTest);
+            Gl.DepthFunc(GLEnum.Less);
+            Gl.DepthMask(true);
+            Gl.Disable(GLEnum.Blend);
+            Gl.Disable(GLEnum.ScissorTest);
+            Gl.Disable(GLEnum.CullFace);
+            Gl.FrontFace(GLEnum.Ccw);
+            float* clear = stackalloc float[4] { 0, 0, 0, 0 };
+            Gl.ClearBuffer(GLEnum.Color, 0, clear);
+            float one = 1f;
+            Gl.ClearBuffer(GLEnum.Depth, 0, &one);
+            Gl.UseProgram(_pickShader.ShaderProgram);
+            RenderPickObjects(objects, view, proj, surfacesOnly: surfacesOnly);
+            if (!surfacesOnly)
+            {
+                byte* rgba = stackalloc byte[4];
+                Gl.ReadPixels(x, y, 1, 1, GLEnum.Rgba, GLEnum.UnsignedByte, rgba);
+                return new PickSamples(rgba[3] < 5 ? 0 : rgba[0] | (rgba[1] << 8) | (rgba[2] << 16), 1f);
+            }
+            int radius = neighbors ? 1 : 0;
+            int left = Math.Max(0, x - radius), bottom = Math.Max(0, y - radius);
+            int cols = Math.Min((int)width - 1, x + radius) - left + 1;
+            int rows = Math.Min((int)height - 1, y + radius) - bottom + 1;
+            float* depths = stackalloc float[9];
+            Gl.ReadPixels(left, bottom, (uint)cols, (uint)rows, GLEnum.DepthComponent, GLEnum.Float, depths);
+            float At(int dx, int dy)
+            {
+                int col = x - left + dx, row = y - bottom + dy;
+                return (uint)col < cols && (uint)row < rows ? depths[row * cols + col] : 1f;
+            }
+            return new PickSamples(0, At(0, 0), At(-1, 0), At(1, 0), At(0, -1), At(0, 1));
+        }
+        finally
+        {
+            Gl.BindFramebuffer(GLEnum.DrawFramebuffer, (uint)drawFbo);
+            Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)readFbo);
+            Gl.BindRenderbuffer(GLEnum.Renderbuffer, (uint)rbo);
+            Gl.Viewport(viewport[0], viewport[1], (uint)viewport[2], (uint)viewport[3]);
+            Gl.DepthMask(depthWrite);
+            Gl.DepthFunc((GLEnum)depthFunc);
+            if (!depthTest) Gl.Disable(GLEnum.DepthTest);
+            if (cull) Gl.Enable(GLEnum.CullFace); else Gl.Disable(GLEnum.CullFace);
+            Gl.CullFace((GLEnum)cullMode);
+            Gl.FrontFace((GLEnum)winding);
+            if (blend) Gl.Enable(GLEnum.Blend);
+            if (scissor) Gl.Enable(GLEnum.ScissorTest);
+            Gl.UseProgram((uint)program);
+            Gl.BindVertexArray((uint)vao);
+            Gl.ActiveTexture(GLEnum.Texture0);
+            pack.Dispose();
+            Gl.ActiveTexture(GLEnum.Texture1);
+            Gl.BindTexture(GLEnum.Texture2D, (uint)texture1);
+            Gl.ActiveTexture((GLEnum)activeTexture);
+        }
+    }
+
+    private static vec3 EstimatePickingSurfaceNormal(int pixelX, int pixelY, uint width, uint height,
+        mat4 inverse, vec3 center, PickSamples samples)
+    {
+        bool TryRead(int x, int y, float depth, out vec3 position)
+        {
+            position = vec3.Zero;
+            if (x < 0 || y < 0 || x >= width || y >= height) return false;
+            if (!float.IsFinite(depth) || depth >= 1f) return false;
+            float ndcX = (x + 0.5f) / width * 2f - 1f;
+            float ndcY = (y + 0.5f) / height * 2f - 1f;
+            vec4 world = inverse * new vec4(ndcX, ndcY, depth * 2f - 1f, 1f);
+            if (MathF.Abs(world.w) <= 1e-6f) return false;
+            position = world.xyz / world.w;
+            return float.IsFinite(position.x) && float.IsFinite(position.y) && float.IsFinite(position.z);
+        }
+
+        bool hasLeft = TryRead(pixelX - 1, pixelY, samples.Left, out vec3 left);
+        bool hasRight = TryRead(pixelX + 1, pixelY, samples.Right, out vec3 right);
+        bool hasDown = TryRead(pixelX, pixelY - 1, samples.Down, out vec3 down);
+        bool hasUp = TryRead(pixelX, pixelY + 1, samples.Up, out vec3 up);
+        if ((!hasLeft && !hasRight) || (!hasDown && !hasUp)) return vec3.UnitY;
+
+        vec3 horizontal = hasLeft && hasRight ? right - left : hasRight ? right - center : center - left;
+        vec3 vertical = hasDown && hasUp ? up - down : hasUp ? up - center : center - down;
+        vec3 normal = vec3.Cross(horizontal, vertical);
+        if (normal.LengthSqr < 1e-10f) return vec3.UnitY;
+
+        float absX = MathF.Abs(normal.x), absY = MathF.Abs(normal.y), absZ = MathF.Abs(normal.z);
+        return absX >= absY && absX >= absZ
+            ? new vec3(MathF.Sign(normal.x), 0, 0)
+            : absY >= absZ
+                ? new vec3(0, MathF.Sign(normal.y), 0)
+                : new vec3(0, 0, MathF.Sign(normal.z));
+    }
+
     /// <summary>
     /// Recursively renders every selectable scene object using the flat pick shader.
     /// Objects with no meshes (or <c>IsSelectable == false</c>) are skipped.
@@ -4793,80 +5268,64 @@ public partial class Viewport : UiPanel
         bool surfacesOnly = false)
     {
         if (_pickShader == null) return;
-
-        foreach (var obj in objects)
+        mat4 viewProj = proj * view;
+        int mvpLoc = _pickShader.GetUniformLocation("uMVP"), colorLoc = _pickShader.GetUniformLocation("uPickColor");
+        VisitPickGeometry(objects, (view.Inverse * new vec4(0, 0, 0, 1)).xyz, surfacesOnly, (mesh, model, owner, _) =>
         {
-            if (surfacesOnly && ReferenceEquals(obj, (MainViewport ?? this)._placementExcludedRoot)) continue;
-            if (!obj.GetEffectiveVisibility()) continue;
-
-            var localBoneDict = boneDict;
-            if (localBoneDict == null)
-                localBoneDict = BuildBoneDictionary(obj);
-
-            bool hasBoneIndicator = obj is BoneSceneObject b && b.IndicatorMesh != null && ShouldShowBoneIndicator(b);
-            var geometryOwner = obj.GetCombinedGeometryOwner();
-            if (IsObjectVisible(obj) && (surfacesOnly || geometryOwner.IsSelectable) && (obj.Visuals.Count > 0 || hasBoneIndicator))
+            UploadFlatMVP(mvpLoc, viewProj * model);
+            if (colorLoc >= 0) Gl.Uniform3(colorLoc, owner.PickColor.x, owner.PickColor.y, owner.PickColor.z);
+            if (surfacesOnly)
             {
-                mat4 sourceModel = GetRenderableWorldMatrix(obj, Mesh.GlobalCameraPosition);
-                foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel, Mesh.GlobalCameraPosition))
+                if (mesh.DoubleSided) Gl.Disable(GLEnum.CullFace);
+                else
                 {
-                    mat4 mvp = proj * view * model;
+                    Gl.Enable(GLEnum.CullFace);
+                    Gl.CullFace(mesh.CullFrontFaces ? GLEnum.Front : GLEnum.Back);
+                }
+            }
+            mesh.ApplySkinningUniforms(_pickShader);
+            mesh.RenderPickPass(_pickShader, model);
+        }, boneDict);
+    }
 
-                    // Upload MVP.
-                    int mvpLoc = Gl.GetUniformLocation(_pickShader.ShaderProgram, "uMVP");
-                    if (mvpLoc >= 0)
-                    {
-                        float[] f =
-                        {
-                        mvp.m00, mvp.m01, mvp.m02, mvp.m03,
-                        mvp.m10, mvp.m11, mvp.m12, mvp.m13,
-                        mvp.m20, mvp.m21, mvp.m22, mvp.m23,
-                        mvp.m30, mvp.m31, mvp.m32, mvp.m33,
-                    };
-                        fixed (float* p = f)
-                            Gl.UniformMatrix4(mvpLoc, 1, false, p);
-                    }
+    private void VisitPickGeometry(IEnumerable<SceneObject> objects, vec3 cameraPosition, bool surfacesOnly,
+        DrawPickMesh draw, Dictionary<string, BoneSceneObject>? boneDict = null)
+    {
+        foreach (var root in objects)
+        {
+            var bones = boneDict;
+            Visit(root, root, ref bones);
+        }
 
-                    // Upload pick colour.
-                    int colorLoc = Gl.GetUniformLocation(_pickShader.ShaderProgram, "uPickColor");
-                    if (colorLoc >= 0)
-                        Gl.Uniform3(colorLoc, geometryOwner.PickColor.x, geometryOwner.PickColor.y, geometryOwner.PickColor.z);
-
-                    // Draw geometry meshes.
+        void Visit(SceneObject obj, SceneObject root, ref Dictionary<string, BoneSceneObject>? bones)
+        {
+            if (surfacesOnly && ReferenceEquals(obj, (MainViewport ?? this)._placementExcludedRoot)) return;
+            if (!obj.GetEffectiveVisibility()) return;
+            Mesh? indicator = !surfacesOnly && obj is BoneSceneObject bone && ShouldShowBoneIndicator(bone)
+                ? bone.IndicatorMesh : null;
+            var geometryOwner = obj.GetCombinedGeometryOwner();
+            if (IsObjectVisible(obj) && (surfacesOnly || geometryOwner.IsSelectable) && (obj.Visuals.Count > 0 || indicator != null))
+            {
+                mat4 sourceModel = GetRenderableWorldMatrix(obj, cameraPosition);
+                foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel, cameraPosition))
+                {
                     foreach (var mesh in obj.Visuals)
                     {
                         if (surfacesOnly && mesh.PickOnly) continue;
-                        if (mesh.IsSkinned && localBoneDict != null)
-                            UpdateBoneMatrices(mesh, sourceModel, localBoneDict);
-                        mesh.ApplySkinningUniforms(_pickShader);
-                        if (surfacesOnly)
+                        if (mesh.IsSkinned)
                         {
-                            if (mesh.DoubleSided) Gl.Disable(GLEnum.CullFace);
-                            else
-                            {
-                                Gl.Enable(GLEnum.CullFace);
-                                Gl.CullFace(mesh.CullFrontFaces ? GLEnum.Front : GLEnum.Back);
-                            }
+                            bones ??= BuildBoneDictionary(root);
+                            UpdateBoneMatrices(mesh, sourceModel, bones);
                         }
-                        mesh.RenderPickPass(_pickShader, model);
-                        if (surfacesOnly)
-                        {
-                            Gl.Enable(GLEnum.CullFace);
-                            Gl.CullFace(GLEnum.Back);
-                        }
+                        draw(mesh, model, geometryOwner, obj.BlurTexture);
                     }
 
                     // Draw the bone indicator octahedron as an additional pick target.
-                    if (!surfacesOnly && obj is BoneSceneObject bone && bone.IndicatorMesh != null && ShouldShowBoneIndicator(bone))
-                    {
-                        bone.IndicatorMesh.ApplySkinningUniforms(_pickShader);
-                        bone.IndicatorMesh.RenderPickPass(_pickShader);
-                    }
+                    if (indicator != null) draw(indicator, model, geometryOwner, obj.BlurTexture);
                 }
             }
 
-            // Recurse into children.
-            RenderPickObjects(obj.Children, view, proj, localBoneDict, surfacesOnly);
+            foreach (var child in obj.Children) Visit(child, root, ref bones);
         }
     }
 
@@ -4914,6 +5373,17 @@ public partial class Viewport : UiPanel
 
         int mvpLoc = Gl.GetUniformLocation(prog, "uMVP");
 
+        VisitSelectionMeshes(sm, (mesh, model, _) =>
+        {
+            UploadFlatMVP(mvpLoc, proj * view * model);
+            mesh.ApplySkinningUniforms(_silhouetteShader);
+            mesh.RenderPickPass(_silhouetteShader, model);
+        });
+        Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
+    }
+
+    private void VisitSelectionMeshes(SelectionManager sm, Action<Mesh, mat4, bool> draw)
+    {
         // Outline the full selected hierarchy: each selected object plus all descendants.
         var outlineObjects = new List<SceneObject>();
         var outlineVisited = new HashSet<SceneObject>();
@@ -4928,46 +5398,23 @@ public partial class Viewport : UiPanel
             if (obj.Visuals.Count == 0) continue;
 
             mat4 sourceModel = GetRenderableWorldMatrix(obj, Mesh.GlobalCameraPosition);
-            foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel, Mesh.GlobalCameraPosition))
+            foreach (var mesh in obj.Visuals)
             {
-                mat4 mvp = proj * view * model;
-
-                if (mvpLoc >= 0)
-                {
-                    float[] f =
-                    {
-                    mvp.m00, mvp.m01, mvp.m02, mvp.m03,
-                    mvp.m10, mvp.m11, mvp.m12, mvp.m13,
-                    mvp.m20, mvp.m21, mvp.m22, mvp.m23,
-                    mvp.m30, mvp.m31, mvp.m32, mvp.m33,
-                };
-                    fixed (float* p = f)
-                        Gl.UniformMatrix4(mvpLoc, 1, false, p);
-                }
-
-                // Build a bone dictionary for the top-level hierarchy that contains
-                // the selected object, caching by root to avoid recomputation.
+                if (!mesh.IsSkinned) continue;
                 var root = obj;
-                while (root.Parent != null)
-                    root = root.Parent;
-
+                while (root.Parent != null) root = root.Parent;
                 if (!boneDictCache.TryGetValue(root, out var boneDict))
                 {
                     boneDict = BuildBoneDictionary(root);
                     boneDictCache[root] = boneDict;
                 }
 
-                foreach (var mesh in obj.Visuals)
-                {
-                    if (mesh.IsSkinned && boneDict != null)
-                        UpdateBoneMatrices(mesh, sourceModel, boneDict);
-                    mesh.ApplySkinningUniforms(_silhouetteShader);
-                    mesh.RenderPickPass(_silhouetteShader, model);
-                }
+                UpdateBoneMatrices(mesh, sourceModel, boneDict);
             }
+            foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel, Mesh.GlobalCameraPosition))
+                foreach (var mesh in obj.Visuals)
+                    draw(mesh, model, obj.BlurTexture);
         }
-
-        Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
     }
 
     private static void CollectObjectAndDescendants(SceneObject root, List<SceneObject> output, HashSet<SceneObject> visited)
@@ -5053,7 +5500,7 @@ public partial class Viewport : UiPanel
     }
 
     /// <summary>
-    /// Recursively walks <paramref name="objects"/> and appends every visible
+    /// Recursively walks <paramref name="objects"/> and appends every visible point or spot
     /// <see cref="LightSceneObject"/> to <paramref name="result"/> — the full,
     /// unfiltered list of every light in the scene this frame. This is no
     /// longer written directly into <see cref="Mesh.PointLights"/>: that field
@@ -5071,7 +5518,7 @@ public partial class Viewport : UiPanel
         SceneRenderMode renderMode,
         Dictionary<LightSceneObject, int> shadowIndices,
         bool screenSpaceIndirectFallback,
-        List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex, vec3 direction, float indirectEnergy, float spotCosOuterAngle, float spotCosInnerAngle, float specular)> result)
+        List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex, vec3 direction, float indirectEnergy, float spotCosOuterAngle, float spotCosInnerAngle, float specular, bool realisticFalloff)> result)
     {
         foreach (var obj in objects)
         {
@@ -5084,7 +5531,7 @@ public partial class Viewport : UiPanel
                 continue;
             }
 
-            if (obj is LightSceneObject light)
+            if (obj is LightSceneObject { Type: not LightType.Fill } light)
             {
                 mat4 world = obj.GetWorldMatrix();
                 var pos    = new vec3(world.m30, world.m31, world.m32);
@@ -5119,7 +5566,7 @@ public partial class Viewport : UiPanel
                 result.Add((
                     pos, col, light.LightRange, light.LightEnergy, shadowIndex,
                     dir, light.LightIndirectEnergy,
-                    spotOuterCos, spotInnerCos, light.LightSpecular));
+                    spotOuterCos, spotInnerCos, light.LightSpecular, light.LightRealisticFalloff));
             }
 
             // Screen-space GI samples emissive surfaces directly; proxy lights would count them twice.
@@ -5127,6 +5574,34 @@ public partial class Viewport : UiPanel
                 AddEmissivePointLightsForObject(obj, result);
 
             CollectPointLights(obj.Children, renderMode, shadowIndices, screenSpaceIndirectFallback, result);
+        }
+    }
+
+    private FillLightUniforms CollectFillLights(IEnumerable<SceneObject> objects, SceneRenderMode renderMode,
+        bool allowShadows = false)
+    {
+        FillLightUniforms result = default;
+        Collect(objects, ref result);
+        return result;
+
+        void Collect(IEnumerable<SceneObject> nodes, ref FillLightUniforms lights)
+        {
+            foreach (var obj in nodes)
+            {
+                if (lights.IsFull) break;
+                if (!obj.GetEffectiveVisibility() || !ShouldRenderInQuality(obj, renderMode)) continue;
+
+                if (obj is LightSceneObject { Type: LightType.Fill } light && IsObjectVisible(light))
+                {
+                    vec3 radiance = light.GetFillRadiance();
+                    if (radiance != vec3.Zero)
+                        lights.Add(-LightSceneObject.GetFillAim(light.GetWorldMatrix()), radiance,
+                            allowShadows && light.FillLightShadowEnabled);
+                }
+
+                if (obj.Children.Count > 0)
+                    Collect(obj.Children, ref lights);
+            }
         }
     }
 
@@ -5140,7 +5615,7 @@ public partial class Viewport : UiPanel
     /// </summary>
     private void AddEmissivePointLightsForObject(
         SceneObject obj,
-        List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex, vec3 direction, float indirectEnergy, float spotCosOuterAngle, float spotCosInnerAngle, float specular)> result)
+        List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex, vec3 direction, float indirectEnergy, float spotCosOuterAngle, float spotCosInnerAngle, float specular, bool realisticFalloff)> result)
     {
         if (obj.Visuals.Count == 0)
             return;
@@ -5211,7 +5686,8 @@ public partial class Viewport : UiPanel
                         indirectEnergy,
                         0f,
                         0f,
-                        0f));
+                        0f,
+                        false));
                 }
             }
             FrameProfiler.Shared.Count(ProfileCounter.EmissiveProxyLights);
@@ -5227,12 +5703,13 @@ public partial class Viewport : UiPanel
 
     // ── Reusable per-frame lists (reduces allocations) ────────────────────────
 
-    private readonly List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex, vec3 direction, float indirectEnergy, float spotCosOuterAngle, float spotCosInnerAngle, float specular)> _cachedAllPointLights = new();
+    private readonly List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex, vec3 direction, float indirectEnergy, float spotCosOuterAngle, float spotCosInnerAngle, float specular, bool realisticFalloff)> _cachedAllPointLights = new();
     private readonly List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> _cachedRenderItems = new();
     private readonly List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> _cachedRenderItemsNoAo = new();
     private readonly List<(mat4 model, Mesh mesh)> _cachedOverlays = new();
     private readonly List<(bool ignoresDepth, bool translucent, float depth, float distance, int index)> _renderOrder = new();
     private readonly HashSet<uint> _preparedMipmaps = new();
+    private readonly List<mat4> _instanceModels = new();
     private readonly Dictionary<vec3, int> _pointLightSelections = new();
     private readonly List<int> _pointLightSelectionIndices = new();
 
@@ -5267,7 +5744,7 @@ public partial class Viewport : UiPanel
     /// </summary>
     private unsafe void SelectPointLightsForMesh(
         vec3 meshWorldPos,
-        List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex, vec3 direction, float indirectEnergy, float spotCosOuterAngle, float spotCosInnerAngle, float specular)> allLights,
+        List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex, vec3 direction, float indirectEnergy, float spotCosOuterAngle, float spotCosInnerAngle, float specular, bool realisticFalloff)> allLights,
         bool cacheSelection = false)
     {
         using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.LightSelection);
@@ -5416,8 +5893,6 @@ public partial class Viewport : UiPanel
 
         int depthLocation = Gl.GetUniformLocation(program, "uDepth");
         if (depthLocation >= 0) Gl.Uniform1(depthLocation, 0);
-        int texelLocation = Gl.GetUniformLocation(program, "uTexelSize");
-        if (texelLocation >= 0) Gl.Uniform2(texelLocation, 1f / width, 1f / height);
         Float("uNear", Math.Max(0.001f, nearPlane));
         Float("uFar", Math.Max(nearPlane + 0.001f, farPlane));
         Float("uRadius", Math.Clamp(aoSettings.AmbientOcclusionRadius, 0f, 128f));
@@ -5484,41 +5959,38 @@ public partial class Viewport : UiPanel
         uint sceneFbo,
         uint sourceColorTex,
         uint depthTexture,
-        uint indirectFbo,
-        uint indirectTex,
-        uint indirectPingFbo,
-        uint indirectPingTex,
+        uint compositeFbo,
         uint width,
         uint height,
         uint albedoTexture,
         uint radianceTexture,
         mat4 projection,
         PropertiesPanel? settings,
-        RenderedPassMode passMode)
+        RenderedPassMode passMode,
+        bool preview = false)
     {
         using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.IndirectLighting);
         if (Gl == null || settings == null || passMode != RenderedPassMode.Combined)
             return;
         if (_indirectLightingShader == null || _indirectDenoiseShader == null || sourceColorTex == 0 || depthTexture == 0 ||
             albedoTexture == 0 || radianceTexture == 0 ||
-            indirectFbo == 0 || indirectTex == 0 || indirectPingFbo == 0 || indirectPingTex == 0 ||
-            width == 0 || height == 0)
+            compositeFbo == 0 || width == 0 || height == 0)
             return;
 
-        if (!settings.IndirectLightingEnabled)
+        if (ScreenSpaceGiSettings.From(settings) is not { } gi)
             return;
-        if (string.Equals(settings.GlobalIlluminationMode, "world", StringComparison.OrdinalIgnoreCase))
-            return;
-
-        float precision = Math.Clamp(settings.IndirectLightingPrecision, 0f, 1f);
-        float strength = Math.Clamp(settings.IndirectLightingStrength, 0f, 4f);
-        float rayStep = Math.Clamp(settings.IndirectLightingRayStep, 1f, 64f);
-        float blurRadius = Math.Clamp(settings.IndirectLightingBlurRadius, 0f, 8f);
-        float denoiserStrength = Math.Clamp(settings.IndirectLightingDenoiserStrength, 0f, 200f);
-        int sampleCount = Math.Clamp((int)MathF.Round(4f + (precision * 12f)), 4, 16);
-
-        if (strength <= 0f)
-            return;
+        var (precision, strength, rayStep, blurRadius, denoiserStrength, bounces, divisor) = gi;
+        uint indirectWidth = (width + divisor - 1) / divisor;
+        uint indirectHeight = (height + divisor - 1) / divisor;
+        ref var targets = ref (preview ? ref _previewIndirectTargets : ref _indirectTargets);
+        if (targets.Width != indirectWidth || targets.Height != indirectHeight)
+        {
+            Gl.ActiveTexture(GLEnum.Texture0);
+            InitGlowResources(ref targets.Fbo, ref targets.Texture, indirectWidth, indirectHeight, "Indirect lighting", hdr: true);
+            InitGlowResources(ref targets.PingFbo, ref targets.PingTexture, indirectWidth, indirectHeight, "Indirect lighting ping", hdr: true);
+            targets.Width = indirectWidth;
+            targets.Height = indirectHeight;
+        }
 
         Gl.Disable(GLEnum.DepthTest);
         Gl.Disable(GLEnum.CullFace);
@@ -5537,6 +6009,11 @@ public partial class Viewport : UiPanel
             int location = Gl.GetUniformLocation(program, name);
             if (location >= 0) Gl.Uniform1(location, value);
         }
+        void TexelSize(uint program, string name, uint w, uint h)
+        {
+            int location = Gl.GetUniformLocation(program, name);
+            if (location >= 0) Gl.Uniform2(location, 1f / w, 1f / h);
+        }
         void Matrix(uint program, string name, mat4 matrix)
         {
             int location = Gl.GetUniformLocation(program, name);
@@ -5552,13 +6029,7 @@ public partial class Viewport : UiPanel
         }
 
         // Trace scene-linear outgoing diffuse/emissive light, never the fogged display image.
-        Gl.BindFramebuffer(GLEnum.Framebuffer, indirectFbo);
-        Gl.DrawBuffer(GLEnum.ColorAttachment0);
-        Gl.ReadBuffer(GLEnum.ColorAttachment0);
-        Gl.Viewport(0, 0, width, height);
-        Gl.ClearColor(0f, 0f, 0f, 1f);
-        Gl.Clear(ClearBufferMask.ColorBufferBit);
-
+        Gl.Viewport(0, 0, indirectWidth, indirectHeight);
         uint indirectProgram = _indirectLightingShader.ShaderProgram;
         Gl.UseProgram(indirectProgram);
         Sampler(indirectProgram, "uScene", 0, radianceTexture);
@@ -5566,24 +6037,35 @@ public partial class Viewport : UiPanel
         Sampler(indirectProgram, "uAlbedo", 2, albedoTexture);
         Matrix(indirectProgram, "uProjection", projection);
         Matrix(indirectProgram, "uInverseProjection", inverseProjection);
-        int texelLoc = Gl.GetUniformLocation(indirectProgram, "uTexelSize");
         int sampleLoc = Gl.GetUniformLocation(indirectProgram, "uSampleCount");
-
-        if (texelLoc >= 0) Gl.Uniform2(texelLoc, 1f / width, 1f / height);
+        int previousLoc = Gl.GetUniformLocation(indirectProgram, "uHasPreviousBounce");
+        TexelSize(indirectProgram, "uTexelSize", width, height);
+        TexelSize(indirectProgram, "uOutputTexelSize", indirectWidth, indirectHeight);
         Float(indirectProgram, "uPrecision", precision);
         Float(indirectProgram, "uRayStep", rayStep);
-        if (sampleLoc >= 0) Gl.Uniform1(sampleLoc, sampleCount);
+        if (sampleLoc >= 0) Gl.Uniform1(sampleLoc, gi.Samples);
 
         Gl.BindVertexArray(_edgeVao);
-        Gl.DrawArrays(GLEnum.Triangles, 0, 3);
+        var current = (Fbo: targets.PingFbo, Texture: targets.PingTexture);
+        var next = (Fbo: targets.Fbo, Texture: targets.Texture);
+        for (int bounce = 0; bounce < bounces; bounce++)
+        {
+            Gl.BindFramebuffer(GLEnum.Framebuffer, next.Fbo);
+            Sampler(indirectProgram, "uPreviousBounce", 3, current.Texture);
+            if (previousLoc >= 0) Gl.Uniform1(previousLoc, bounce == 0 ? 0 : 1);
+            Gl.DrawArrays(GLEnum.Triangles, 0, 3);
+            (current, next) = (next, current);
+        }
 
         uint filterProgram = _indirectDenoiseShader.ShaderProgram;
         Gl.UseProgram(filterProgram);
         Sampler(filterProgram, "uDepth", 1, depthTexture);
         Sampler(filterProgram, "uAlbedo", 2, albedoTexture);
+        Sampler(filterProgram, "uScene", 3, sourceColorTex);
         Matrix(filterProgram, "uInverseProjection", inverseProjection);
-        int filterTexelLoc = Gl.GetUniformLocation(filterProgram, "uTexelSize");
-        if (filterTexelLoc >= 0) Gl.Uniform2(filterTexelLoc, 1f / width, 1f / height);
+        TexelSize(filterProgram, "uTexelSize", width, height);
+        TexelSize(filterProgram, "uOutputTexelSize", indirectWidth, indirectHeight);
+        TexelSize(filterProgram, "uIndirectTexelSize", indirectWidth, indirectHeight);
         int modeLoc = Gl.GetUniformLocation(filterProgram, "uMode");
         if (modeLoc >= 0) Gl.Uniform1(modeLoc, 0);
         void Filter(uint input, uint target, float radius, float directionX, float directionY, float amount)
@@ -5599,26 +6081,23 @@ public partial class Viewport : UiPanel
         // Every blur stage rejects incompatible surfaces, not just the final denoiser.
         if (blurRadius > 0.001f)
         {
-            Filter(indirectTex, indirectPingFbo, blurRadius, 1f, 0f, 200f);
-            Filter(indirectPingTex, indirectFbo, blurRadius, 0f, 1f, 200f);
+            Filter(current.Texture, next.Fbo, blurRadius, 1f, 0f, 200f);
+            Filter(next.Texture, current.Fbo, blurRadius, 0f, 1f, 200f);
         }
 
-        uint compositeTexture = indirectTex;
-
-        // Pass 3: optional bilateral denoise using depth-aware weighting.
-        if (settings.IndirectLightingDenoiser && denoiserStrength > 0.001f)
+        if (denoiserStrength > 0.001f)
         {
-            Filter(indirectTex, indirectPingFbo, 1f, 0f, 0f, denoiserStrength);
-            compositeTexture = indirectPingTex;
+            Filter(current.Texture, next.Fbo, 1f, 0f, 0f, denoiserStrength);
+            (current, next) = (next, current);
         }
 
-        // Composite into the other ping target, so scene/albedo sampling never feeds back.
-        uint compositeFbo = compositeTexture == indirectTex ? indirectPingFbo : indirectFbo;
+        // Use the full-size post-processing scratch target before glow populates it.
         Gl.BindFramebuffer(GLEnum.Framebuffer, compositeFbo);
+        Gl.Viewport(0, 0, width, height);
+        TexelSize(filterProgram, "uOutputTexelSize", width, height);
         if (modeLoc >= 0) Gl.Uniform1(modeLoc, 1);
         Float(filterProgram, "uStrength", strength);
-        Sampler(filterProgram, "uIndirectTex", 0, compositeTexture);
-        Sampler(filterProgram, "uScene", 3, sourceColorTex);
+        Sampler(filterProgram, "uIndirectTex", 0, current.Texture);
         Gl.DrawArrays(GLEnum.Triangles, 0, 3);
         Gl.BindFramebuffer(GLEnum.ReadFramebuffer, compositeFbo);
         Gl.ReadBuffer(GLEnum.ColorAttachment0);
@@ -5645,6 +6124,31 @@ public partial class Viewport : UiPanel
     }
 
     /// <summary>
+    /// GI material data and the normal/reflectivity attachment follow the winning depth fragment, not display alpha
+    /// blending; reflectivity is stored as alpha above one, which blending would also apply to the stored normal.
+    /// </summary>
+    private void DisableAuxiliaryBlending()
+    {
+        Gl.Disable(GLEnum.Blend, 1);
+        Gl.Disable(GLEnum.Blend, 2);
+        Gl.Disable(GLEnum.Blend, 3);
+    }
+
+    private void SortRenderItems(
+        List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> items,
+        vec3 cameraPosition, bool? translucentOnly)
+    {
+        _renderOrder.Clear();
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            if (!translucentOnly.HasValue || item.mesh.RequiresTranslucentPass == translucentOnly.Value)
+                _renderOrder.Add(item.mesh.GetRenderSortKey(item.model, cameraPosition, item.sortDepth, i));
+        }
+        _renderOrder.Sort();
+    }
+
+    /// <summary>
     /// Matches Modelbench's render_world pipeline: parts are drawn once in
     /// ascending render-depth order with both blending and depth writes enabled.
     /// Thus a partially transparent earlier part leaves its colour on screen and
@@ -5656,24 +6160,16 @@ public partial class Viewport : UiPanel
         mat4 view, mat4 proj,
         List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> renderItems,
         List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex, vec3 direction, float indirectEnergy,
-            float spotCosOuterAngle, float spotCosInnerAngle, float specular)> allLights,
+            float spotCosOuterAngle, float spotCosInnerAngle, float specular, bool realisticFalloff)> allLights,
         bool forceUnshaded,
-        bool? translucentOnly = null)
+        bool? translucentOnly = null, bool reflectionNormals = false)
     {
         // Shared across main, preview and feeds; includes stable render-depth sorting.
         using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.SceneDraw);
         using (FrameProfiler.Shared.Measure(ProfileStage.SceneSort))
         {
-            _renderOrder.Clear();
             vec3 cameraPosition = (view.Inverse * new vec4(0f, 0f, 0f, 1f)).xyz;
-            for (int i = 0; i < renderItems.Count; i++)
-            {
-                var item = renderItems[i];
-                if (translucentOnly.HasValue && item.mesh.RequiresTranslucentPass != translucentOnly.Value)
-                    continue;
-                _renderOrder.Add(item.mesh.GetRenderSortKey(item.model, cameraPosition, item.sortDepth, i));
-            }
-            _renderOrder.Sort();
+            SortRenderItems(renderItems, cameraPosition, translucentOnly);
         }
         _preparedMipmaps.Clear();
         // Selection depends only on this pass's light list and the exact mesh origin.
@@ -5682,36 +6178,299 @@ public partial class Viewport : UiPanel
         using var uniformBatch = Mesh.BeginRenderBatch(Gl);
         Gl.Enable(GLEnum.Blend);
         Gl.BlendFunc(GLEnum.SrcAlpha, GLEnum.OneMinusSrcAlpha);
-        // Material/source data follows the winning depth fragment, not display alpha blending.
-        Gl.Disable(GLEnum.Blend, 1);
-        Gl.Disable(GLEnum.Blend, 2);
+        DisableAuxiliaryBlending();
         Gl.DepthMask(true);
-        foreach (var (_, _, _, _, index) in _renderOrder)
+        // Skip redundant GL state calls between consecutive meshes; Mesh.Render only changes the
+        // depth mask for meshes that disable depth writes or tests, which invalidate the cache.
+        bool? cachedDepthMask = true;
+        bool? cachedColorMaskEnabled = null;
+        bool? cachedReflectionNormalMask = null;
+        MaterialBlendMode? cachedBlendMode = null;
+        // Every mesh sees the same lights unless the scene has more than MaxLightsPerMesh of them.
+        bool sharedLights = allLights.Count <= MaxLightsPerMesh;
+        var reflectionSettings = MainViewport?.PropertiesPanel ?? PropertiesPanel;
+        if (sharedLights && Mesh.InstancingEnabled && Mesh.InstancingReorder && !forceUnshaded)
+            GatherInstanceRuns(renderItems);
+        for (int orderIndex = 0; orderIndex < _renderOrder.Count; orderIndex++)
         {
-            var (model, mesh, _, includeFog, blurTexture, textureMipmaps) = renderItems[index];
-            // Each transmissive surface refracts everything drawn before it, including earlier glass.
-            if (mesh.UsesShaderGraphTransmission && !forceUnshaded)
+            var (model, mesh, _, includeFog, blurTexture, textureMipmaps) = renderItems[_renderOrder[orderIndex].index];
+            // Optical surfaces sample the scene already drawn, never the active framebuffer attachment.
+            if (mesh.UsesScreenSpaceOptics && !mesh.IsFogVolume && !forceUnshaded)
+            {
                 CaptureShaderGraphBackdrop();
-            Gl.DepthMask(!mesh.RequiresTranslucentPass && !mesh.DepthWriteDisabled);
-            Gl.ColorMask(1, !mesh.RequiresTranslucentPass, !mesh.RequiresTranslucentPass,
-                !mesh.RequiresTranslucentPass, !mesh.RequiresTranslucentPass);
-            Gl.ColorMask(2, !mesh.RequiresTranslucentPass, !mesh.RequiresTranslucentPass,
-                !mesh.RequiresTranslucentPass, !mesh.RequiresTranslucentPass);
-            Mesh.ApplyBlendMode(Gl, mesh.BlendMode);
+                if (mesh.UsesScreenSpaceReflections && Mesh.ShaderGraphSceneColorTexture != 0)
+                    CaptureReflectionInputs(view, proj, reflectionSettings, reflectionNormals,
+                        mesh.UsesDefaultWaterMaterial && Mesh.WaterSurface.MimicRtx);
+            }
+            // A fog volume is ray marched against the scene drawn so far: it needs that colour (for coloured
+            // extinction), the scene depth and the range of the volume along every camera ray.
+            bool fogVolume = false;
+            if (mesh.IsFogVolume && !forceUnshaded)
+            {
+                CaptureShaderGraphBackdrop();
+                fogVolume = CaptureFogVolumeInputs(mesh, model, view, proj);
+                // The range pass enables blending on every draw buffer.
+                DisableAuxiliaryBlending();
+                cachedBlendMode = null;
+            }
+            bool translucent = mesh.RequiresTranslucentPass;
+            bool depthMask = !translucent && !mesh.DepthWriteDisabled;
+            if (cachedDepthMask != depthMask)
+            {
+                Gl.DepthMask(depthMask);
+                cachedDepthMask = depthMask;
+            }
+            bool writeReflectionNormal = depthMask && !mesh.DepthTestDisabled && !fogVolume;
+            if (reflectionNormals && cachedReflectionNormalMask != writeReflectionNormal)
+            {
+                Gl.ColorMask(3, writeReflectionNormal, writeReflectionNormal, writeReflectionNormal, writeReflectionNormal);
+                cachedReflectionNormalMask = writeReflectionNormal;
+            }
+            if (cachedColorMaskEnabled != !translucent)
+            {
+                Gl.ColorMask(1, !translucent, !translucent, !translucent, !translucent);
+                Gl.ColorMask(2, !translucent, !translucent, !translucent, !translucent);
+                cachedColorMaskEnabled = !translucent;
+            }
+            if (cachedBlendMode != mesh.BlendMode)
+            {
+                Mesh.ApplyBlendMode(Gl, mesh.BlendMode);
+                cachedBlendMode = mesh.BlendMode;
+            }
+            if (fogVolume)
+            {
+                // The shader returns premultiplied in-scattered light and the opacity of the medium, so
+                // the result is light + transmittance * what is behind, whatever the material blend mode.
+                Gl.BlendEquation(GLEnum.FuncAdd);
+                Gl.BlendFuncSeparate(GLEnum.One, GLEnum.OneMinusSrcAlpha, GLEnum.One, GLEnum.OneMinusSrcAlpha);
+                cachedBlendMode = null;
+            }
             SelectPointLightsForMesh(new vec3(model.m30, model.m31, model.m32), allLights, cacheSelection: true);
-            RenderMeshWithModeOverride(mesh, model, view, proj, forceUnshaded, includeFog, blurTexture, textureMipmaps, _preparedMipmaps);
+            // Consecutive identical meshes (same geometry and shading state) draw as one instanced call.
+            // Instances render in submission order, so blending and depth results are unchanged.
+            int runEnd = orderIndex + 1;
+            // The vertex-count test is the cheap early-out; most neighbours differ.
+            if (sharedLights && Mesh.InstancingEnabled && !forceUnshaded && runEnd < _renderOrder.Count &&
+                renderItems[_renderOrder[runEnd].index].mesh.Vertices.Count == mesh.Vertices.Count &&
+                mesh.IsInstanceable)
+            {
+                _instanceModels.Clear();
+                _instanceModels.Add(model);
+                while (runEnd < _renderOrder.Count)
+                {
+                    var next = renderItems[_renderOrder[runEnd].index];
+                    if (next.includeFog != includeFog || next.blurTexture != blurTexture ||
+                        next.textureMipmaps != textureMipmaps || !mesh.CanInstanceWith(next.mesh))
+                        break;
+                    _instanceModels.Add(next.model);
+                    runEnd++;
+                }
+            }
+            if (runEnd - orderIndex > 1)
+            {
+                Mesh.SetPendingInstances(_instanceModels);
+                try
+                {
+                    RenderMeshWithModeOverride(mesh, model, view, proj, forceUnshaded, includeFog, blurTexture, textureMipmaps, _preparedMipmaps);
+                }
+                finally { Mesh.SetPendingInstances(null); }
+                FrameProfiler.Shared.Count(ProfileCounter.InstancedDrawCalls);
+                FrameProfiler.Shared.Count(ProfileCounter.InstancedMeshes, runEnd - orderIndex);
+                FrameProfiler.Shared.Count(ProfileCounter.MeshesSubmitted, runEnd - orderIndex - 1);
+                orderIndex = runEnd - 1;
+            }
+            else
+                RenderMeshWithModeOverride(mesh, model, view, proj, forceUnshaded, includeFog, blurTexture, textureMipmaps, _preparedMipmaps);
+            if (mesh.DepthWriteDisabled || mesh.DepthTestDisabled || fogVolume)
+                cachedDepthMask = null;
+            if (fogVolume)
+            {
+                Mesh.FogVolumeRangeTexture = 0;
+                Mesh.FogVolumeSceneDepthTexture = 0;
+            }
         }
         Gl.DepthMask(true);
+        Mesh.FogVolumeRangeTexture = 0;
+        Mesh.FogVolumeSceneDepthTexture = 0;
         Mesh.ShaderGraphSceneColorTexture = 0;
+        Mesh.ReflectionDepthTexture = Mesh.ReflectionNormalTexture = 0;
         Gl.ColorMask(1, true, true, true, true);
         Gl.ColorMask(2, true, true, true, true);
+        if (reflectionNormals) Gl.ColorMask(3, true, true, true, true);
         Gl.BlendEquation(GLEnum.FuncAdd);
         Gl.BlendFunc(GLEnum.SrcAlpha, GLEnum.OneMinusSrcAlpha);
         Gl.Disable(GLEnum.Blend);
     }
 
+    private readonly Dictionary<object, List<int>> _instanceGroups = new();
+    private readonly List<List<int>> _instanceGroupPool = new();
+    private readonly List<(bool ignoresDepth, bool translucent, float depth, float distance, int index)> _gatheredOrder = new();
+    private bool[] _gathered = [];
+
+    /// <summary>
+    /// Moves each later mesh that can share an instanced draw with an earlier one to directly behind it.
+    /// </summary>
+    private void GatherInstanceRuns(
+        List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> renderItems)
+    {
+        int count = _renderOrder.Count;
+        if (_gathered.Length < count) _gathered = new bool[Math.Max(count, _gathered.Length * 2)];
+        Array.Clear(_gathered, 0, count);
+        foreach (var list in _instanceGroups.Values) { list.Clear(); _instanceGroupPool.Add(list); }
+        _instanceGroups.Clear();
+        bool anyGroup = false;
+        for (int position = 0; position < count; position++)
+        {
+            var key = _renderOrder[position];
+            if (key.ignoresDepth || key.translucent) continue;
+            object? geometry = renderItems[key.index].mesh.InstanceGeometryKey;
+            if (geometry == null) continue;
+            if (!_instanceGroups.TryGetValue(geometry, out var positions))
+            {
+                if (_instanceGroupPool.Count > 0)
+                {
+                    positions = _instanceGroupPool[^1];
+                    _instanceGroupPool.RemoveAt(_instanceGroupPool.Count - 1);
+                }
+                else positions = new List<int>();
+                _instanceGroups[geometry] = positions;
+            }
+            positions.Add(position);
+            anyGroup |= positions.Count > 1;
+        }
+        if (!anyGroup) return;
+
+        _gatheredOrder.Clear();
+        for (int position = 0; position < count; position++)
+        {
+            if (_gathered[position]) continue;
+            var key = _renderOrder[position];
+            _gatheredOrder.Add(key);
+            if (key.ignoresDepth || key.translucent) continue;
+            var head = renderItems[key.index];
+            object? geometry = head.mesh.InstanceGeometryKey;
+            if (geometry == null || !_instanceGroups.TryGetValue(geometry, out var positions) || positions.Count < 2)
+                continue;
+            foreach (int other in positions)
+            {
+                if (other <= position || _gathered[other]) continue;
+                var item = renderItems[_renderOrder[other].index];
+                if (item.includeFog != head.includeFog || item.blurTexture != head.blurTexture ||
+                    item.textureMipmaps != head.textureMipmaps || !head.mesh.CanInstanceWith(item.mesh))
+                    continue;
+                _gathered[other] = true;
+                _gatheredOrder.Add(_renderOrder[other]);
+            }
+        }
+        _renderOrder.Clear();
+        _renderOrder.AddRange(_gatheredOrder);
+    }
+
     private uint _graphBackdropFbo, _graphBackdropTex;
     private int _graphBackdropWidth, _graphBackdropHeight;
+    private uint _reflectionFbo, _reflectionDepthTex, _reflectionNormalTex;
+    private int _reflectionWidth, _reflectionHeight;
+    private bool _reflectionUnsupported;
+    private int _reflectionTextureUnits;
+
+    private unsafe void CaptureReflectionInputs(mat4 view, mat4 proj, PropertiesPanel? settings, bool reflectionNormals,
+        bool needsPixelDepth)
+    {
+        var (traceSettings, divisor) = ResolveReflectionTrace(settings, reflectionNormals);
+        int bounces = (int)traceSettings.w;
+        Mesh.ReflectionTraceSettings = traceSettings with { w = 0 };
+        Mesh.ReflectionDepthTexture = Mesh.ReflectionNormalTexture = 0;
+        if (_reflectionUnsupported) return;
+        if (_reflectionTextureUnits == 0) Gl.GetInteger(GLEnum.MaxTextureImageUnits, out _reflectionTextureUnits);
+        if (_reflectionTextureUnits <= Mesh.FogVolumeSceneDepthUnit)
+        {
+            _reflectionUnsupported = true;
+            Console.Error.WriteLine("Reflection tracing needs 18 texture units; using backdrop reflections.");
+            return;
+        }
+
+        if (needsPixelDepth) divisor = 1;
+        int width = Math.Max(1, (_graphBackdropWidth + divisor - 1) / divisor);
+        int height = Math.Max(1, (_graphBackdropHeight + divisor - 1) / divisor);
+        Gl.GetInteger(GLEnum.DrawFramebufferBinding, out int drawFbo);
+        Gl.GetInteger(GLEnum.ReadFramebufferBinding, out int readFbo);
+        if (_reflectionWidth != width || _reflectionHeight != height)
+        {
+            if (_reflectionFbo == 0)
+            {
+                _reflectionFbo = Gl.GenFramebuffer();
+                _reflectionDepthTex = Gl.GenTexture();
+                _reflectionNormalTex = Gl.GenTexture();
+            }
+            Gl.GetInteger(GLEnum.TextureBinding2D, out int previousTexture);
+            AllocateSnapshotTexture(_reflectionDepthTex, width, height, InternalFormat.DepthComponent24,
+                PixelFormat.DepthComponent, GLEnum.UnsignedInt);
+            AllocateSnapshotTexture(_reflectionNormalTex, width, height, InternalFormat.Rgba16f,
+                PixelFormat.Rgba, GLEnum.HalfFloat);
+            Gl.BindTexture(GLEnum.Texture2D, (uint)previousTexture);
+            Gl.BindFramebuffer(GLEnum.DrawFramebuffer, _reflectionFbo);
+            Gl.FramebufferTexture2D(GLEnum.DrawFramebuffer, GLEnum.DepthAttachment, GLEnum.Texture2D, _reflectionDepthTex, 0);
+            Gl.FramebufferTexture2D(GLEnum.DrawFramebuffer, GLEnum.ColorAttachment0, GLEnum.Texture2D, _reflectionNormalTex, 0);
+            if (Gl.CheckFramebufferStatus(GLEnum.DrawFramebuffer) != GLEnum.FramebufferComplete)
+            {
+                Gl.BindFramebuffer(GLEnum.DrawFramebuffer, (uint)drawFbo);
+                _reflectionUnsupported = true;
+                Console.Error.WriteLine("Reflection trace framebuffer is incomplete; using backdrop reflections.");
+                return;
+            }
+            (_reflectionWidth, _reflectionHeight) = (width, height);
+        }
+
+        bool scissor = Gl.IsEnabled(EnableCap.ScissorTest);
+        if (scissor) Gl.Disable(EnableCap.ScissorTest);
+        Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)drawFbo);
+        Gl.GetInteger(GLEnum.ReadBuffer, out int readBuffer);
+        Gl.BindFramebuffer(GLEnum.DrawFramebuffer, _reflectionFbo);
+        var mask = ClearBufferMask.DepthBufferBit;
+        if (bounces > 1)
+        {
+            Gl.ReadBuffer(GLEnum.ColorAttachment3);
+            mask |= ClearBufferMask.ColorBufferBit;
+        }
+        int x = (int)Mesh.OpticsViewportOrigin.x, y = (int)Mesh.OpticsViewportOrigin.y;
+        Gl.BlitFramebuffer(x, y, x + _graphBackdropWidth, y + _graphBackdropHeight,
+            0, 0, width, height, mask, GLEnum.Nearest);
+        Gl.ReadBuffer((GLEnum)readBuffer);
+        Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)readFbo);
+        Gl.BindFramebuffer(GLEnum.DrawFramebuffer, (uint)drawFbo);
+        if (scissor) Gl.Enable(EnableCap.ScissorTest);
+
+        Mesh.ReflectionDepthTexture = _reflectionDepthTex;
+        Mesh.ReflectionNormalTexture = bounces > 1 ? _reflectionNormalTex : 0;
+        Mesh.ReflectionInverseViewProj = (proj * view).Inverse;
+        Mesh.ReflectionTraceSettings = traceSettings;
+    }
+
+    /// <summary>
+    /// Screen-space reflection quality shared by both raster backends: (steps, edge fade, thickness in blocks, bounces) and
+    /// the depth/normal snapshot's resolution divisor. Extra bounces need the scene's normal and reflectivity attachment.
+    /// </summary>
+    internal static (vec4 Trace, int Divisor) ResolveReflectionTrace(PropertiesPanel? settings, bool reflectionNormals)
+    {
+        int divisor = PropertiesPanel.NormalizeRenderResolutionDivisor(settings?.ReflectionResolutionDivisor ?? 1);
+        float precision = Math.Clamp(settings?.ReflectionPrecision ?? 0.5f, 0f, 1f);
+        int steps = (int)MathF.Round((16f + 80f * precision) / divisor);
+        int bounces = reflectionNormals ? Math.Clamp(settings?.ReflectionBounces ?? 1, 1, PropertiesPanel.MaxReflectionBounces) : 1;
+        return (new vec4(steps, Math.Clamp(settings?.ReflectionEdgeFade ?? 0f, 0f, 1f),
+            Math.Clamp(settings?.ReflectionThickness ?? 0.2f, 0.01f, 4f), bounces), divisor);
+    }
+
+    private unsafe void AllocateSnapshotTexture(uint texture, int width, int height, InternalFormat format,
+        PixelFormat pixelFormat, GLEnum pixelType)
+    {
+        Gl.BindTexture(GLEnum.Texture2D, texture);
+        Gl.TexImage2D(GLEnum.Texture2D, 0, format, (uint)width, (uint)height, 0, pixelFormat, pixelType, null);
+        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
+        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
+        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)GLEnum.ClampToEdge);
+        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapT, (int)GLEnum.ClampToEdge);
+        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMaxLevel, 0);
+    }
 
     /// <summary>
     /// Copies colour attachment 0 of the bound scene framebuffer for screen-space refraction by
@@ -5719,6 +6478,7 @@ public partial class Viewport : UiPanel
     /// </summary>
     private unsafe void CaptureShaderGraphBackdrop()
     {
+        Mesh.InvalidateBatchTextureCache();
         Mesh.ShaderGraphSceneColorTexture = 0;
         Gl.GetInteger(GLEnum.DrawFramebufferBinding, out int drawFbo);
         if (drawFbo == 0) return;
@@ -5759,6 +6519,113 @@ public partial class Viewport : UiPanel
         Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)readFbo);
         if (scissor) Gl.Enable(EnableCap.ScissorTest);
         Mesh.ShaderGraphSceneColorTexture = _graphBackdropTex;
+        Mesh.OpticsViewportOrigin = new vec2(viewport[0], viewport[1]);
+    }
+
+    private uint _fogRangeFbo, _fogRangeTex, _fogDepthFbo, _fogDepthTex;
+    private int _fogWidth, _fogHeight;
+    private bool _fogUnsupported;
+
+    /// <summary>
+    /// Prepares the inputs the shader needs to ray march <paramref name="mesh"/>, a fog volume, against the
+    /// scene drawn so far: a copy of the scene depth and, per pixel, the nearest outward-facing and farthest
+    /// inward-facing surface of the volume (see <see cref="Mesh.FogVolumeRangeTexture"/>). Leaves the
+    /// framebuffer bindings, viewport and scissor state as they were. Returns false when the volume has to
+    /// draw as a plain translucent shell instead.
+    /// </summary>
+    private unsafe bool CaptureFogVolumeInputs(Mesh mesh, mat4 model, mat4 view, mat4 proj)
+    {
+        Mesh.FogVolumeRangeTexture = 0;
+        Mesh.FogVolumeSceneDepthTexture = 0;
+        if (_fogUnsupported) return false;
+        Gl.GetInteger(GLEnum.DrawFramebufferBinding, out int drawFbo);
+        if (drawFbo == 0) return false;
+        Gl.GetInteger(GLEnum.MaxTextureImageUnits, out int textureUnits);
+        if (textureUnits <= Mesh.FogVolumeSceneDepthUnit)
+        {
+            _fogUnsupported = true;
+            Console.Error.WriteLine("Fog volumes need 18 texture units; drawing them as translucent shells.");
+            return false;
+        }
+        Span<int> viewport = stackalloc int[4];
+        Gl.GetInteger(GLEnum.Viewport, viewport);
+        int width = viewport[2], height = viewport[3];
+        if (width <= 0 || height <= 0) return false;
+        Mesh.InvalidateBatchTextureCache();
+
+        Gl.GetInteger(GLEnum.ReadFramebufferBinding, out int readFbo);
+        Gl.GetInteger(GLEnum.ReadBuffer, out int readBuffer);
+        if (_fogRangeTex == 0 || _fogWidth != width || _fogHeight != height)
+        {
+            Gl.GetInteger(GLEnum.TextureBinding2D, out int previousTexture);
+            if (_fogRangeTex == 0)
+            {
+                _fogRangeTex = Gl.GenTexture();
+                _fogDepthTex = Gl.GenTexture();
+                _fogRangeFbo = Gl.GenFramebuffer();
+                _fogDepthFbo = Gl.GenFramebuffer();
+            }
+            AllocateSnapshotTexture(_fogRangeTex, width, height, InternalFormat.Rgba32f, PixelFormat.Rgba, GLEnum.Float);
+            AllocateSnapshotTexture(_fogDepthTex, width, height, InternalFormat.DepthComponent24, PixelFormat.DepthComponent, GLEnum.UnsignedInt);
+            Gl.BindTexture(GLEnum.Texture2D, (uint)previousTexture);
+            Gl.BindFramebuffer(GLEnum.Framebuffer, _fogRangeFbo);
+            Gl.FramebufferTexture2D(GLEnum.Framebuffer, GLEnum.ColorAttachment0, GLEnum.Texture2D, _fogRangeTex, 0);
+            Gl.DrawBuffer(GLEnum.ColorAttachment0);
+            Gl.ReadBuffer(GLEnum.ColorAttachment0);
+            bool complete = Gl.CheckFramebufferStatus(GLEnum.Framebuffer) == GLEnum.FramebufferComplete;
+            Gl.BindFramebuffer(GLEnum.Framebuffer, _fogDepthFbo);
+            Gl.FramebufferTexture2D(GLEnum.Framebuffer, GLEnum.DepthAttachment, GLEnum.Texture2D, _fogDepthTex, 0);
+            Gl.DrawBuffer(GLEnum.None);
+            Gl.ReadBuffer(GLEnum.None);
+            complete &= Gl.CheckFramebufferStatus(GLEnum.Framebuffer) == GLEnum.FramebufferComplete;
+            Gl.BindFramebuffer(GLEnum.DrawFramebuffer, (uint)drawFbo);
+            Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)readFbo);
+            Gl.ReadBuffer((GLEnum)readBuffer);
+            (_fogWidth, _fogHeight) = (width, height);
+            if (!complete)
+            {
+                _fogUnsupported = true;
+                Console.Error.WriteLine("Fog volume framebuffers are incomplete; drawing volumes as translucent shells.");
+                return false;
+            }
+        }
+
+        bool scissor = Gl.IsEnabled(EnableCap.ScissorTest);
+        if (scissor) Gl.Disable(EnableCap.ScissorTest);
+
+        // Scene depth: volumes write none, so this holds the opaque surfaces that end a camera ray inside one.
+        Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)drawFbo);
+        Gl.BindFramebuffer(GLEnum.DrawFramebuffer, _fogDepthFbo);
+        Gl.BlitFramebuffer(viewport[0], viewport[1], viewport[0] + width, viewport[1] + height,
+            0, 0, width, height, ClearBufferMask.DepthBufferBit, GLEnum.Nearest);
+
+        // Range pass: the maximum over inward-facing and the minimum over outward-facing surface distances.
+        Gl.BindFramebuffer(GLEnum.DrawFramebuffer, _fogRangeFbo);
+        Gl.Viewport(0, 0, (uint)width, (uint)height);
+        Gl.ColorMask(0, true, true, true, true);
+        Span<float> empty = stackalloc float[] { 0f, 0f, 0f, 1e30f };
+        Gl.ClearBuffer(GLEnum.Color, 0, empty);
+        Gl.Enable(GLEnum.Blend);
+        Gl.BlendEquationSeparate(GLEnum.Max, GLEnum.Min);
+        Gl.BlendFuncSeparate(GLEnum.One, GLEnum.One, GLEnum.One, GLEnum.One);
+        Mesh.FogVolumeRangePass = true;
+        try { mesh.Render(model, view, proj, null, useSceneLighting: false); }
+        finally { Mesh.FogVolumeRangePass = false; }
+        Gl.BlendEquationSeparate(GLEnum.FuncAdd, GLEnum.FuncAdd);
+        Gl.BlendFuncSeparate(GLEnum.SrcAlpha, GLEnum.OneMinusSrcAlpha, GLEnum.One, GLEnum.OneMinusSrcAlpha);
+
+        Gl.BindFramebuffer(GLEnum.DrawFramebuffer, (uint)drawFbo);
+        Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)readFbo);
+        Gl.ReadBuffer((GLEnum)readBuffer);
+        Gl.Viewport(viewport[0], viewport[1], (uint)width, (uint)height);
+        if (scissor) Gl.Enable(EnableCap.ScissorTest);
+        Mesh.InvalidateBatchTextureCache();
+
+        Mesh.FogVolumeRangeTexture = _fogRangeTex;
+        Mesh.FogVolumeSceneDepthTexture = _fogDepthTex;
+        Mesh.FogVolumeOrigin = new vec2(viewport[0], viewport[1]);
+        Mesh.FogVolumeInverseViewProj = (proj * view).Inverse;
+        return true;
     }
 
     private static void RenderMeshWithModeOverride(
@@ -5828,12 +6695,18 @@ public partial class Viewport : UiPanel
             mat4 sourceModel = GetRenderableWorldMatrix(obj, camPos);
             foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel, camPos))
             {
-                vec3 worldPos = new vec3(model.m30, model.m31, model.m32);
-                float dist = (worldPos - camPos).LengthSqr;
+                float scale = MathF.Max(
+                    new vec3(model.m00, model.m10, model.m20).Length,
+                    MathF.Max(
+                        new vec3(model.m01, model.m11, model.m21).Length,
+                        new vec3(model.m02, model.m12, model.m22).Length));
 
                 // Only this node's own Visuals — not its descendants.
-                foreach (var mesh in obj.Visuals.Where(mesh => !mesh.PickOnly))
+                var visuals = obj.Visuals;
+                for (int visualIndex = 0; visualIndex < visuals.Count; visualIndex++)
                 {
+                    var mesh = visuals[visualIndex];
+                    if (mesh.PickOnly) continue;
                     mesh.DepthWriteDisabled = obj.IgnoreDepth;
                     mesh.CullFrontFaces = obj.GetEffectiveInvertFaces();
 
@@ -5842,11 +6715,6 @@ public partial class Viewport : UiPanel
                     if (!mesh.DepthTestDisabled)
                     {
                         vec3 worldCenter = new vec3((model * new vec4(mesh.BoundingSphereCenter, 1f)).xyz);
-                        float scale = MathF.Max(
-                            new vec3(model.m00, model.m10, model.m20).Length,
-                            MathF.Max(
-                                new vec3(model.m01, model.m11, model.m21).Length,
-                                new vec3(model.m02, model.m12, model.m22).Length));
                         float worldRadius = mesh.BoundingSphereRadius * scale + mesh.WindBoundsPadding;
                         if (!frustum.TestSphere(worldCenter, worldRadius))
                             continue;
@@ -5978,6 +6846,18 @@ public partial class Viewport : UiPanel
         }
     }
 
+    private IReadOnlyList<ClothTriangle>? _particleColliderSnapshot;
+    private bool _updatingParticleSpawners;
+
+    internal IReadOnlyList<ClothTriangle> GetParticleColliders()
+    {
+        if (_particleColliderSnapshot != null) return _particleColliderSnapshot;
+        var objects = EnumerateClothObjects(SceneObjects).Where(obj => !obj.IsRuntimeTransient).ToArray();
+        var snapshot = CollectClothColliders(objects, [], []);
+        if (_updatingParticleSpawners) _particleColliderSnapshot = snapshot;
+        return snapshot;
+    }
+
     private void UpdateParticleSpawners(IReadOnlyList<SceneObject> objects, float deltaTime, bool timelinePlaying)
     {
         if (SpawnMenu == null)
@@ -5986,6 +6866,7 @@ public partial class Viewport : UiPanel
         SelectionManager? selection = SelectionManager.Instance;
         float timelineSeconds = GetTimelineEffectTimeSeconds();
         _particleSpawnersToUpdate.Clear();
+        _updatingParticleSpawners = true;
         try
         {
             // Discover first: simulation can insert/remove roots and child nodes.
@@ -5997,7 +6878,10 @@ public partial class Viewport : UiPanel
                                        selection != null &&
                                        selection.IsSelected(spawner);
 
-                if (timelinePlaying || !previewSelected && spawner.Preset != null)
+                if (spawner.TerrainDebris != null)
+                    spawner.SimulateTerrainDebris(Timeline.Instance?.CurrentFrame ?? 0,
+                        MathF.Max(1f, Timeline.Instance?.Framerate ?? 30f), this, SpawnMenu);
+                else if (timelinePlaying || !previewSelected && spawner.Preset != null)
                     spawner.SimulateToTime(timelineSeconds, this, SpawnMenu);
                 else if (previewSelected)
                     spawner.Step(deltaTime, this, SpawnMenu);
@@ -6005,6 +6889,8 @@ public partial class Viewport : UiPanel
         }
         finally
         {
+            _updatingParticleSpawners = false;
+            _particleColliderSnapshot = null;
             _particleSpawnersToUpdate.Clear();
         }
     }
@@ -6185,20 +7071,11 @@ public partial class Viewport : UiPanel
         // shadow light-space matrix independently from the main viewport.
         _sceneUBO ??= new SceneUniformBuffer(Gl);
 
-        // ── Pick + silhouette FBOs ──────────────────────────────────────────
-        // The preview viewport needs its own GPU picking resources so it can
-        // resolve a left-click on the preview image to a scene object.
-        EnsurePreviewPickFbo(width, height);
         EnsurePreviewSilhouetteFbo(width, height);
 
         // Shaders are shared conceptually with the main viewport; compile them
         // here too so the preview can run its own passes without depending on
         // the main viewport having initialised first.
-        if (_pickShader == null)
-        {
-            _pickShader = new Shader(Gl);
-            _pickShader.CompileShader("pick.vert", "pick.frag");
-        }
         if (_silhouetteShader == null)
         {
             _silhouetteShader = new Shader(Gl);
@@ -6250,6 +7127,11 @@ public partial class Viewport : UiPanel
             _depthOfFieldShader = new Shader(Gl);
             _depthOfFieldShader.CompileShader("edge.vert", "depth_of_field.frag");
         }
+        if (_motionBlurShader == null)
+        {
+            _motionBlurShader = new Shader(Gl);
+            _motionBlurShader.CompileShader("edge.vert", "motion_blur.frag");
+        }
         if (_colorManagementShader == null)
         {
             _colorManagementShader = new Shader(Gl);
@@ -6261,8 +7143,6 @@ public partial class Viewport : UiPanel
             _colorCorrectionShader.CompileShader("edge.vert", "color_correction.frag");
         }
 
-        InitGlowResources(ref _previewIndirectFbo, ref _previewIndirectTex, width, height, "Preview indirect", hdr: true);
-        InitGlowResources(ref _previewIndirectPingFbo, ref _previewIndirectPingTex, width, height, "Preview indirect ping", hdr: true);
         InitGlowResources(ref _previewGlowFbo, ref _previewGlowTex, width, height, "Preview glow");
         InitGlowResources(ref _previewGlowPingFbo, ref _previewGlowPingTex, width, height, "Preview glow ping");
 
@@ -6272,36 +7152,6 @@ public partial class Viewport : UiPanel
         // same gizmo instance and share hover/drag state.
         if (MainViewport?.Gizmo != null)
             Gizmo = MainViewport.Gizmo;
-    }
-
-    private unsafe void EnsurePreviewPickFbo(uint width, uint height)
-    {
-        if (Gl == null || _previewPickFbo != 0) return;
-
-        Gl.GenFramebuffers(1, out _previewPickFbo);
-        Gl.BindFramebuffer(GLEnum.Framebuffer, _previewPickFbo);
-
-        Gl.GenTextures(1, out _previewPickColorTex);
-        Gl.BindTexture(GLEnum.Texture2D, _previewPickColorTex);
-        Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, width, height, 0,
-                      PixelFormat.Rgba, GLEnum.UnsignedByte, (void*)0);
-        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Nearest);
-        Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)TextureMagFilter.Nearest);
-        Gl.FramebufferTexture2D(GLEnum.Framebuffer, GLEnum.ColorAttachment0,
-                                GLEnum.Texture2D, _previewPickColorTex, 0);
-
-        Gl.GenRenderbuffers(1, out _previewPickRbo);
-        Gl.BindRenderbuffer(GLEnum.Renderbuffer, _previewPickRbo);
-        Gl.RenderbufferStorage(GLEnum.Renderbuffer, GLEnum.DepthComponent24, width, height);
-        Gl.FramebufferRenderbuffer(GLEnum.Framebuffer, GLEnum.DepthAttachment,
-                                   GLEnum.Renderbuffer, _previewPickRbo);
-
-        var status = Gl.CheckFramebufferStatus(GLEnum.Framebuffer);
-        if (status != GLEnum.FramebufferComplete)
-            Console.Error.WriteLine($"Preview pick framebuffer incomplete: {status}");
-
-        Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
-        Gl.BindTexture(GLEnum.Texture2D, 0);
     }
 
     private unsafe void EnsurePreviewSilhouetteFbo(uint width, uint height)
@@ -6332,7 +7182,9 @@ public partial class Viewport : UiPanel
 
     public unsafe void ResizeFboPublic(uint w, uint h)
     {
-        if (!IsPreviewViewport || Gl == null || (w == _previewWidth && h == _previewHeight)) return;
+        if (!IsPreviewViewport || Gl == null) return;
+        if (_previewFbo == 0) { InitPreviewViewport(w, h); return; }
+        if (w == _previewWidth && h == _previewHeight) return;
         _previewWidth = w;
         _previewHeight = h;
 
@@ -6343,21 +7195,7 @@ public partial class Viewport : UiPanel
         Gl.BindTexture(GLEnum.Texture2D, 0);
         Gl.BindRenderbuffer(GLEnum.Renderbuffer, 0);
 
-        // Lazily create the pick / silhouette FBOs the first time we have a
-        // valid size, then resize the attachments.
-        EnsurePreviewPickFbo(w, h);
         EnsurePreviewSilhouetteFbo(w, h);
-
-        if (_previewPickColorTex != 0)
-        {
-            Gl.BindTexture(GLEnum.Texture2D, _previewPickColorTex);
-            Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, w, h, 0,
-                          PixelFormat.Rgba, GLEnum.UnsignedByte, (void*)0);
-            Gl.BindRenderbuffer(GLEnum.Renderbuffer, _previewPickRbo);
-            Gl.RenderbufferStorage(GLEnum.Renderbuffer, GLEnum.DepthComponent24, w, h);
-            Gl.BindTexture(GLEnum.Texture2D, 0);
-            Gl.BindRenderbuffer(GLEnum.Renderbuffer, 0);
-        }
 
         if (_previewSilhouetteTex != 0)
         {
@@ -6370,8 +7208,6 @@ public partial class Viewport : UiPanel
         ResizeGlowResources(_previewGiAlbedoTex, w, h, hdr: true);
         ResizeGlowResources(_previewGiRadianceTex, w, h, hdr: true);
         ResizeGlowResources(_previewOutlineNormalTex, w, h, hdr: true);
-        ResizeGlowResources(_previewIndirectTex, w, h, hdr: true);
-        ResizeGlowResources(_previewIndirectPingTex, w, h, hdr: true);
         ResizeGlowResources(_previewGlowTex, w, h, hdr: _previewColorManagementHdr);
         ResizeGlowResources(_previewGlowPingTex, w, h, hdr: _previewColorManagementHdr);
     }
@@ -6543,7 +7379,6 @@ public partial class Viewport : UiPanel
         _focusEffect = effect;
         _focusTarget = target;
         _focusPoint = null;
-        _focusSource = null;
         DepthOfFieldFocusMessage = target == DepthOfFieldFocusTarget.PickPoint
             ? Localization.T("text.panel.viewport.click_in_a_viewport_showing_this_camera_escape_to_cancel")
             : Localization.T("text.panel.viewport.waiting_for_this_camera_to_render_foreground_background_selects_the_nearest");
@@ -6556,13 +7391,12 @@ public partial class Viewport : UiPanel
     {
         _focusCamera = null;
         _focusEffect = null;
-        _focusSource = null;
         _focusPoint = null;
         DepthOfFieldFocusMessage = "";
     }
 
     private bool HandleObjectPlacementInput(Camera camera, CameraSceneObject? sceneObject, bool hovered,
-        Vector2 imageMin, Vector2 imageSize, bool preview)
+        Vector2 imageMin, Vector2 imageSize, bool preview, VeldridSceneRenderer? renderer = null)
     {
         var owner = MainViewport ?? this;
         // Consume the release in every viewport too, so it cannot become a selection click.
@@ -6576,7 +7410,7 @@ public partial class Viewport : UiPanel
             return true;
         }
         if (owner._placementReleaseFrame == ImGui.GetFrameCount()) return true;
-        if (owner._placeObject == null) return false;
+        if (owner._placeObject == null && owner._placeObjectOnSurface == null) return false;
         if (ImGui.IsKeyPressed(ImGuiKey.Escape))
         {
             owner.CancelObjectPlacement();
@@ -6593,20 +7427,15 @@ public partial class Viewport : UiPanel
         {
             owner._consumePlacementClick = true;
             Camera prepared = BuildPreparedCamera(camera, sceneObject);
-            uint width = preview ? _previewWidth : _viewportWidth;
-            uint height = preview ? _previewHeight : _viewportHeight;
+            uint width = preview ? (_displayPreviewWidth != 0 ? _displayPreviewWidth : _previewWidth) : _viewportWidth;
+            uint height = preview ? (_displayPreviewHeight != 0 ? _displayPreviewHeight : _previewHeight) : _viewportHeight;
             if (width == 0 || height == 0) return true;
-            ExecutePendingPickGeneric(
-                preview ? _previewPickFbo : _pickFbo,
-                preview ? _previewPickColorTex : _pickColorTex, width, height,
+            ExecuteViewportPick(width, height,
                 prepared.GetViewMatrix(), prepared.GetProjectionMatrix((float)width / height),
-                owner.SceneObjects, imageMin, imageSize, ImGui.GetMousePos().X, ImGui.GetMousePos().Y, false,
-                position =>
-                {
-                    var place = owner._placeObject;
-                    owner.CancelObjectPlacement();
-                    place?.Invoke(position);
-                });
+                owner.SceneObjects, imageMin, imageSize, ImGui.GetMousePos(), false, renderer,
+                owner._placeObject is { } place ? position => { owner.CancelObjectPlacement(); place(position); } : null,
+                owner._placeObjectOnSurface is { } placeOnSurface ? (position, normal) =>
+                    { owner.CancelObjectPlacement(); placeOnSurface(position, normal); } : null);
         }
         return true;
     }
@@ -6629,63 +7458,137 @@ public partial class Viewport : UiPanel
             return false;
         ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
         if (ImGui.IsMouseClicked(ImGuiMouseButton.Left))
-        {
-            owner._focusPoint = point / imageSize;
-            owner._focusSource = this;
-        }
+            owner._focusPoint = (this, point, imageSize);
         return true;
     }
 
-    private unsafe void ResolveDepthOfFieldFocus(uint framebuffer, uint width, uint height, float near, float far,
-        CameraSceneObject? camera)
+    private void ResolveDepthOfFieldFocus(uint framebuffer, uint width, uint height, float near, float far,
+        CameraSceneObject? camera, VeldridSceneRenderer? renderer = null)
     {
         using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.DepthOfField);
         var owner = MainViewport ?? this;
         var effect = owner._focusEffect;
-        if (Gl == null || effect == null || camera == null || !ReferenceEquals(owner._focusCamera, camera))
+        if (effect == null || camera == null || !ReferenceEquals(owner._focusCamera, camera) || (renderer == null && Gl == null))
             return;
         if (!camera.Effects.Contains(effect))
         {
             owner.CancelDepthOfFieldFocus();
             return;
         }
-        if (owner._focusTarget == DepthOfFieldFocusTarget.PickPoint &&
-            (!owner._focusPoint.HasValue || !ReferenceEquals(owner._focusSource, this)))
-            return;
-
-        Gl.BindFramebuffer(GLEnum.ReadFramebuffer, framebuffer);
-        float depth;
+        ivec2 point = default;
         if (owner._focusTarget == DepthOfFieldFocusTarget.PickPoint)
         {
-            Vector2 point = owner._focusPoint!.Value;
-            int x = Math.Clamp((int)(point.X * width), 0, (int)width - 1);
-            int y = Math.Clamp((int)((1f - point.Y) * height), 0, (int)height - 1);
-            Gl.ReadPixels(x, y, 1, 1, GLEnum.DepthComponent, GLEnum.Float, &depth);
+            if (owner._focusPoint is not { } click || !ReferenceEquals(click.Source, this)) return;
+            point = ViewportPixel(click.Offset, click.Size, width, height);
         }
-        else
+        float depth = renderer != null ? renderer.ReadFocusDepth(owner._focusTarget, point) :
+            ReadGlFocusDepth(framebuffer, width, height, owner._focusTarget, point);
+        if (owner._focusTarget != DepthOfFieldFocusTarget.PickPoint && (depth < 0f || depth >= 1f))
         {
-            // One readback per button press, never a per-frame autofocus stall.
-            float[] depths = new float[checked((int)(width * height))];
-            fixed (float* pixels = depths)
-                Gl.ReadPixels(0, 0, width, height, GLEnum.DepthComponent, GLEnum.Float, pixels);
-            bool foreground = owner._focusTarget == DepthOfFieldFocusTarget.Foreground;
-            depth = foreground ? 1f : -1f;
-            foreach (float sample in depths)
-                if (sample >= 0f && sample < 1f)
-                    depth = foreground ? MathF.Min(depth, sample) : MathF.Max(depth, sample);
-            if (depth < 0f || depth >= 1f)
-            {
-                owner.CancelDepthOfFieldFocus();
-                owner.DepthOfFieldFocusMessage = Localization.T("text.panel.viewport.no_visible_surface_found_view_this_camera_s_scene_and_try_again");
-                return;
-            }
+            owner.CancelDepthOfFieldFocus();
+            owner.DepthOfFieldFocusMessage = Localization.T("text.panel.viewport.no_visible_surface_found_view_this_camera_s_scene_and_try_again");
+            return;
         }
-
         effect.DepthOfField.Depth = DepthOfFieldSettings.LinearizeDepth(depth, near, far);
         int index = camera.Effects.IndexOf(effect);
         Timeline.Instance?.RecordAutoKeyframe(camera, $"camera.effect.{index}.depth_of_field.depth");
         ProjectManager.Instance.SetDirty(true);
         owner.CancelDepthOfFieldFocus();
+    }
+
+    private unsafe float ReadGlFocusDepth(uint framebuffer, uint width, uint height, DepthOfFieldFocusTarget target, ivec2 point)
+    {
+        int previous = Gl.GetInteger(GLEnum.ReadFramebufferBinding);
+        using var pack = new GlTextureBridge.TransferState(Gl, read: true);
+        Gl.BindFramebuffer(GLEnum.ReadFramebuffer, framebuffer);
+        try
+        {
+            if (target == DepthOfFieldFocusTarget.PickPoint)
+            {
+                float depth;
+                Gl.ReadPixels(point.x, point.y, 1, 1, GLEnum.DepthComponent, GLEnum.Float, &depth);
+                return depth;
+            }
+            float[] depths = new float[checked((int)(width * height))];
+            fixed (float* pixels = depths)
+                Gl.ReadPixels(0, 0, width, height, GLEnum.DepthComponent, GLEnum.Float, pixels);
+            bool foreground = target == DepthOfFieldFocusTarget.Foreground;
+            float result = foreground ? 1f : -1f;
+            foreach (float sample in depths)
+                if (sample >= 0f && sample < 1f)
+                    result = foreground ? MathF.Min(result, sample) : MathF.Max(result, sample);
+            return result;
+        }
+        finally { Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)previous); }
+    }
+
+    private unsafe void ApplyMotionBlurPass(uint sceneFbo, uint sceneTexture, uint depthTexture,
+        uint scratchFbo, uint scratchTexture, uint width, uint height, Camera renderCamera,
+        CameraSceneObject? camera)
+    {
+        if (Gl == null || _motionBlurShader == null || camera == null || width == 0 || height == 0)
+            return;
+
+        Camera? previousCamera = null;
+        foreach (var effect in camera.Effects)
+        {
+            float shutterAngle = effect.MotionBlur.ShutterAngle;
+            if (!effect.Enabled || effect.Type != CameraEffectType.MotionBlur ||
+                !float.IsFinite(shutterAngle) || shutterAngle <= 0f)
+                continue;
+            previousCamera ??= SampleMotionBlurCamera(camera);
+            if (previousCamera == null)
+                return;
+            mat4 currentView = renderCamera.GetViewMatrix();
+            mat4 previousView = previousCamera.GetViewMatrix();
+            if (currentView.Equals(previousView) && MathF.Abs(renderCamera.FovY - previousCamera.FovY) < 0.000001f)
+                continue;
+
+            Gl.BindFramebuffer(GLEnum.ReadFramebuffer, sceneFbo);
+            Gl.BindFramebuffer(GLEnum.DrawFramebuffer, scratchFbo);
+            Gl.BlitFramebuffer(0, 0, (int)width, (int)height, 0, 0, (int)width, (int)height,
+                ClearBufferMask.ColorBufferBit, GLEnum.Nearest);
+            Gl.BindFramebuffer(GLEnum.Framebuffer, sceneFbo);
+            Gl.DrawBuffer(GLEnum.ColorAttachment0);
+            Gl.FramebufferTexture2D(GLEnum.Framebuffer, GLEnum.DepthAttachment, GLEnum.Texture2D, 0, 0);
+
+            bool depthTest = Gl.IsEnabled(GLEnum.DepthTest);
+            bool cullFace = Gl.IsEnabled(GLEnum.CullFace);
+            bool blend = Gl.IsEnabled(GLEnum.Blend);
+            Gl.Disable(GLEnum.DepthTest);
+            Gl.Disable(GLEnum.CullFace);
+            Gl.Disable(GLEnum.Blend);
+            Gl.Viewport(0, 0, width, height);
+            Gl.UseProgram(_motionBlurShader.ShaderProgram);
+            Gl.BindVertexArray(_edgeVao);
+            Gl.ActiveTexture(GLEnum.Texture0);
+            Gl.BindTexture(GLEnum.Texture2D, scratchTexture);
+            Gl.Uniform1(_motionBlurShader.GetUniformLocation("uScene"), 0);
+            Gl.ActiveTexture(GLEnum.Texture1);
+            Gl.BindTexture(GLEnum.Texture2D, depthTexture);
+            Gl.Uniform1(_motionBlurShader.GetUniformLocation("uDepth"), 1);
+            Gl.Uniform2(_motionBlurShader.GetUniformLocation("uResolution"), (float)width, (float)height);
+            Gl.Uniform2(_motionBlurShader.GetUniformLocation("uClip"), renderCamera.Near, renderCamera.Far);
+            Gl.Uniform4(_motionBlurShader.GetUniformLocation("uCameraLens"),
+                MathF.Tan(renderCamera.FovY * 0.5f), MathF.Tan(previousCamera.FovY * 0.5f),
+                (float)width / height, Math.Clamp(shutterAngle / 360f, 0f, 1f));
+            mat4 currentInverseView = currentView.Inverse;
+            Gl.UniformMatrix4(_motionBlurShader.GetUniformLocation("uCurrentInverseView"), 1, false,
+                (float*)&currentInverseView);
+            Gl.UniformMatrix4(_motionBlurShader.GetUniformLocation("uPreviousView"), 1, false,
+                (float*)&previousView);
+            Gl.DrawArrays(GLEnum.Triangles, 0, 3);
+
+            Gl.BindVertexArray(0);
+            Gl.ActiveTexture(GLEnum.Texture1);
+            Gl.BindTexture(GLEnum.Texture2D, 0);
+            Gl.ActiveTexture(GLEnum.Texture0);
+            Gl.BindTexture(GLEnum.Texture2D, 0);
+            Gl.FramebufferTexture2D(GLEnum.Framebuffer, GLEnum.DepthAttachment, GLEnum.Texture2D, depthTexture, 0);
+            if (depthTest) Gl.Enable(GLEnum.DepthTest); else Gl.Disable(GLEnum.DepthTest);
+            if (cullFace) Gl.Enable(GLEnum.CullFace); else Gl.Disable(GLEnum.CullFace);
+            if (blend) Gl.Enable(GLEnum.Blend); else Gl.Disable(GLEnum.Blend);
+        }
     }
 
     private void ApplyDepthOfFieldPass(uint sceneFbo, uint sceneTexture, uint depthTexture,
@@ -7329,17 +8232,46 @@ public partial class Viewport : UiPanel
         _prevImageMin = imageMin;
         _prevImageSize = imageSize;
 
+        DrawCameraPreviewContents(spawned, detached: false);
+        ImGui.End();
+    }
+
+    internal bool DetachedPreviewFocused { get; private set; }
+
+    internal unsafe void RenderNativeDetachedPreview()
+    {
+        DetachedPreviewFocused = false;
+        if (!Undocked || VeldridContext.Presenter == null) return;
+        using var scope = FrameProfiler.Shared.Measure(ProfileStage.PreviewWindow);
+        var windowClass = new ImGuiWindowClass { ViewportFlagsOverrideSet = ImGuiViewportFlags.NoAutoMerge };
+        ImGui.SetNextWindowClass(&windowClass);
+        ImGui.SetNextWindowSize(new Vector2(640, 420), ImGuiCond.FirstUseEver);
+        bool open = true;
+        bool expanded = ImGui.Begin(Localization.Label("text.common.camera_view", "Camera View###DetachedCameraPreview"),
+            ref open, ImGuiWindowFlags.NoDocking | ImGuiWindowFlags.NoScrollbar);
+        DetachedPreviewFocused = ImGui.IsWindowFocused(ImGuiFocusedFlags.RootAndChildWindows);
+        if (expanded && open) DrawCameraPreviewContents(GetSpawnedCamerasPublic(), detached: true);
+        ImGui.End();
+        if (!open) DockToInlineVisible();
+    }
+
+    internal unsafe void DrawCameraPreviewContents(List<CameraSceneObject> spawned, bool detached)
+    {
         var (activeCam, sceneObj) = DrawCameraDropdown(spawned);
 
         ImGui.SameLine();
         DrawRuleOfThirdsToggle();
 
         ImGui.SameLine();
-        if (ViewportIcons.Button("vpPopOut", ViewportIcons.PopOut, Localization.T("text.panel.viewport.pop")))
+        if (detached ? ViewportIcons.Button("vpDock", ViewportIcons.Dock, Localization.T("text.window.camera.dock")) :
+            ViewportIcons.Button("vpPopOut", ViewportIcons.PopOut, Localization.T("text.panel.viewport.pop")))
         {
-            Undocked = true;
-            PopRequested?.Invoke();
-            ImGui.End();
+            if (detached) DockToInlineVisible();
+            else
+            {
+                Undocked = true;
+                if (VeldridContext.Presenter == null) PopRequested?.Invoke();
+            }
             return;
         }
 
@@ -7367,7 +8299,8 @@ public partial class Viewport : UiPanel
         }
 
         ImGui.SameLine();
-        DrawRenderModeSelector("PreviewInlineHeader", 176f);
+        DrawRenderModeSelector(detached ? "PreviewWindowHeader" : "PreviewInlineHeader", detached ? 176f * UiTheme.Scale : 176f);
+        if (detached) ImGui.Separator();
 
         var avail = ImGui.GetContentRegionAvail();
         if (avail.X >= 4 && avail.Y >= 4)
@@ -7375,8 +8308,7 @@ public partial class Viewport : UiPanel
             Vector2 drawSize = GetPreviewDrawSize(avail);
             uint w = (uint)Math.Max(1, (int)MathF.Round(drawSize.X));
             uint h = (uint)Math.Max(1, (int)MathF.Round(drawSize.Y));
-            ResizeFboPublic(w, h);
-            RenderScenePublic(activeCam, sceneObj, w, h);
+            ulong image = RenderCameraPreview(activeCam, sceneObj, w, h);
 
             Vector2 startPos = ImGui.GetCursorPos();
             if (avail.X > drawSize.X)
@@ -7392,10 +8324,12 @@ public partial class Viewport : UiPanel
 
             RenderTransparencyBackground(previewImageMin, previewImageSize);
             ImGui.Image(
-                new ImTextureRef(texId: (ulong)_previewColorTex),
+                new ImTextureRef(texId: image),
                 drawSize,
                 new Vector2(0, 1),
                 new Vector2(1, 0));
+
+            MainViewport?.DrawNuxTStatusOverlay(this, previewImageMin);
 
             RenderRuleOfThirdsOverlay(previewImageMin, previewImageSize);
 
@@ -7409,7 +8343,6 @@ public partial class Viewport : UiPanel
                 RenderFpsOverlay(previewImageMin, previewImageSize, Corner.BottomRight);
         }
 
-        ImGui.End();
     }
 
     public (Camera, CameraSceneObject?) DrawCameraDropdown(List<CameraSceneObject> spawned)
@@ -7483,20 +8416,21 @@ public partial class Viewport : UiPanel
 
     /// <summary>
     /// Updates every camera view currently referenced by a scene object's
-    /// <see cref="SceneObject.CameraTextureObjectId"/> and assigns its stable GL
-    /// texture to that object's meshes.
+    /// <see cref="SceneObject.CameraTextureObjectId"/>. Each camera has a stable material
+    /// texture separate from the render target, including when a camera sees its own screen.
     /// </summary>
     public unsafe void UpdateCameraTextureFeeds()
     {
+        _editorFeedsPending = false;
         // Includes collection, feed rendering and texture copies, but not the visible preview.
         using var profileScope = FrameProfiler.Shared.Measure(ProfileStage.CameraFeeds);
-        if (!IsPreviewViewport || Gl == null || MainViewport == null || _previewFbo == 0)
+        if (!IsPreviewViewport || Gl == null || MainViewport == null)
             return;
 
         var objects = new List<SceneObject>();
         foreach (var root in MainViewport.SceneObjects)
             CollectCameraTextureObjects(root, objects);
-        if (objects.Count == 0) return;
+        if (objects.Count == 0 && _cameraFeedTextures.Count == 0) return;
 
         var cameras = new Dictionary<string, CameraSceneObject>(StringComparer.Ordinal);
         foreach (var camera in GetSpawnedCamerasPublic())
@@ -7508,6 +8442,7 @@ public partial class Viewport : UiPanel
         // Allocate and assign all destinations first. This means feeds sample
         // the previous completed frame rather than the shared preview target,
         // avoiding recursive read/write feedback when cameras see screens.
+        var active = new HashSet<string>(StringComparer.Ordinal);
         foreach (var obj in objects)
         {
             if (!cameras.ContainsKey(obj.CameraTextureObjectId))
@@ -7515,11 +8450,15 @@ public partial class Viewport : UiPanel
                 obj.CameraTextureId = 0;
                 continue;
             }
-            uint texture = GetOrCreateCameraFeedTexture(obj.CameraTextureObjectId);
-            obj.CameraTextureId = texture;
-            foreach (var mesh in obj.Visuals)
-                mesh.TextureId = texture;
+            active.Add(obj.CameraTextureObjectId);
+            obj.CameraTextureId = GetOrCreateCameraFeedTexture(obj.CameraTextureObjectId);
         }
+        foreach (string unused in _cameraFeedTextures.Keys.Where(id => !active.Contains(id)).ToArray())
+        {
+            VeldridTextureAssets.Delete(Gl, _cameraFeedTextures[unused]);
+            _cameraFeedTextures.Remove(unused);
+        }
+        if (active.Count == 0) return;
 
         bool overlays = OverlaysEnabled;
         bool renderFeedsHighQuality =
@@ -7530,12 +8469,6 @@ public partial class Viewport : UiPanel
         _profilingCameraFeeds = true;
         try
         {
-            // RenderScenePublic sets the GL viewport, but it does not allocate
-            // its attachments. Ensure the shared preview FBO really is the
-            // feed resolution before rendering/copying; otherwise a small UI
-            // preview leaves the remainder of the 512x512 copy stale.
-            ResizeFboPublic(CameraFeedSize, CameraFeedSize);
-
             foreach (var cameraId in objects.Select(o => o.CameraTextureObjectId).Distinct(StringComparer.Ordinal))
             {
                 if (!cameras.TryGetValue(cameraId, out var camera)) continue;
@@ -7543,6 +8476,10 @@ public partial class Viewport : UiPanel
 
                 camera.SyncCameraToTransform();
                 FrameProfiler.Shared.Count(ProfileCounter.CameraFeedRenderInvocations);
+                _cameraFeedRevision++;
+                if (TryRenderNativeCamera(camera.ViewCamera, camera, CameraFeedSize, CameraFeedSize, destination, renderFeedsHighQuality, out _))
+                    continue;
+                ResizeFboPublic(CameraFeedSize, CameraFeedSize);
                 RenderScenePublic(camera.ViewCamera, camera, CameraFeedSize, CameraFeedSize,
                     highQuality: renderFeedsHighQuality, applyCameraEffects: true);
 
@@ -7557,6 +8494,7 @@ public partial class Viewport : UiPanel
                 Gl.BlitFramebuffer(0, 0, (int)CameraFeedSize, (int)CameraFeedSize,
                     0, 0, (int)CameraFeedSize, (int)CameraFeedSize,
                     ClearBufferMask.ColorBufferBit, GLEnum.Linear);
+                if (VeldridContext.Assets is { } assets) assets.GetFeed(destination).Latest = VeldridTextureAssets.CameraFeed.Writer.OpenGL;
             }
         }
         finally
@@ -7570,6 +8508,7 @@ public partial class Viewport : UiPanel
     private static void CollectCameraTextureObjects(SceneObject obj, List<SceneObject> result)
     {
         if (!string.IsNullOrEmpty(obj.CameraTextureObjectId)) result.Add(obj);
+        else obj.CameraTextureId = 0;
         foreach (var child in obj.Children)
             CollectCameraTextureObjects(child, result);
     }
@@ -7580,22 +8519,69 @@ public partial class Viewport : UiPanel
 
         Gl!.GenTextures(1, out uint texture);
         Gl.BindTexture(GLEnum.Texture2D, texture);
-        Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, CameraFeedSize, CameraFeedSize,
-            0, GLEnum.Rgba, GLEnum.UnsignedByte, null);
+        // A self-referencing screen has transparent black history on its first frame.
+        byte[] initial = new byte[CameraFeedSize * CameraFeedSize * 4];
+        using (var transfer = new GlTextureBridge.TransferState(Gl, read: false, texture))
+        fixed (byte* pixels = initial)
+            Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, CameraFeedSize, CameraFeedSize,
+                0, GLEnum.Rgba, GLEnum.UnsignedByte, pixels);
         Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Linear);
         Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Linear);
         Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)GLEnum.ClampToEdge);
         Gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapT, (int)GLEnum.ClampToEdge);
         Gl.BindTexture(GLEnum.Texture2D, 0);
+        VeldridContext.Assets?.RegisterFeed(texture, CameraFeedSize, initial);
         _cameraFeedTextures[cameraId] = texture;
         return texture;
     }
 
-    public void RenderScenePublic(Camera cam, CameraSceneObject? sceneObj, uint w, uint h,
-        bool highQuality = false, bool applyCameraEffects = false, bool applyWatermark = false)
+    internal ulong RenderCameraPreview(Camera camera, CameraSceneObject? cameraObject, uint width, uint height)
     {
-        if (Gl == null || MainViewport == null) return;
-        using var uncachedPreparation = SceneObject.SuspendRenderEvaluation();
+        // The detached preview can still be visible while the main viewport is collapsed.
+        if (_editorFeedsPending) UpdateCameraTextureFeeds();
+        Gizmo = MainViewport!.Gizmo;
+        _displayPreviewWidth = width;
+        _displayPreviewHeight = height;
+        UsesOpenGlScene = !TryRenderNativeCamera(camera, cameraObject, width, height, 0, false, out var image);
+        if (!UsesOpenGlScene) return image;
+        ResizeFboPublic(width, height);
+        RenderScenePublic(camera, cameraObject, width, height);
+        return _previewColorTex;
+    }
+
+    private bool TryRenderNativeCamera(Camera camera, CameraSceneObject? cameraObject, uint width, uint height,
+        uint feedId, bool highQuality, out ulong image, bool export = false, bool progressiveExport = false)
+    {
+        image = 0;
+        if (VeldridContext.SceneRenderer is not { } renderer || MainViewport is not { } main)
+            return false;
+        // Interactive views draw with OpenGL while material variants compile; an export waits for them.
+        if (!main.NativeMaterialsReady(renderer, wait: export)) return false;
+        bool wasHidden = main._showHiddenObjects;
+        main._showHiddenObjects = _showHiddenObjects;
+        using var preparation = SceneObject.SuspendRenderEvaluation();
+        try
+        {
+            PrepareCameraScene();
+            var presenter = VeldridContext.Presenter;
+            if (presenter == null && feedId == 0 && !export) ResizeFboPublic(width, height);
+            image = main.RenderVeldridScene(renderer, VeldridContext.PostProcessor!, camera, cameraObject, width, height,
+                Vector2.Zero, new Vector2(width, height), presenter, this,
+                feedId != 0 ? VeldridContext.Assets!.GetFeed(feedId) : null, highQuality, export, progressiveExport);
+            return feedId != 0 || image != 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[Veldrid] Camera {(export ? "export" : feedId == 0 ? "preview" : "feed")} failed: {ex}. Reverting to OpenGL.");
+            main.InvalidateNativeThumbnail();
+            VeldridContext.DisableSceneRenderer();
+            return false;
+        }
+        finally { main._showHiddenObjects = wasHidden; }
+    }
+
+    private void PrepareCameraScene()
+    {
         Mesh.DeltaTime = ImGui.GetIO().DeltaTime;
         bool timelinePlaying = Timeline.Instance?.IsPlaying ?? false;
         Mesh.AnimatedTextureTimelineTimeSeconds = (Timeline.Instance?.CurrentFrame ?? 0) /
@@ -7605,11 +8591,21 @@ public partial class Viewport : UiPanel
             using var particleScope = FrameProfiler.Shared.Measure(ProfileStage.ParticleUpdate);
             UpdateParticleSpawners(SceneObjects, (float)Mesh.DeltaTime, timelinePlaying);
         }
-        InverseKinematicsSolver.Evaluate(MainViewport.SceneObjects, Timeline.Instance?.CurrentFrame ?? 0, Timeline.Instance?.Framerate ?? 30f);
+        InverseKinematicsSolver.Evaluate(MainViewport!.SceneObjects, Timeline.Instance?.CurrentFrame ?? 0, Timeline.Instance?.Framerate ?? 30f);
         UpdateWiggle();
         UpdateCloth();
         UpdateProceduralEffects(MainViewport.SceneObjects, GetTimelineEffectTimeSeconds());
+    }
 
+    public void RenderScenePublic(Camera cam, CameraSceneObject? sceneObj, uint w, uint h,
+        bool highQuality = false, bool applyCameraEffects = false, bool applyWatermark = false,
+        bool progressiveNuxTExport = false)
+    {
+        if (Gl == null || MainViewport == null) return;
+        VeldridContext.SyncCameraFeedsToGl();
+        using var uncachedPreparation = SceneObject.SuspendRenderEvaluation();
+        PrepareCameraScene();
+        bool timelinePlaying = Timeline.Instance?.IsPlaying ?? false;
         // Render substages/counters aggregate across all views; feed time stays out of PreviewScene.
         using var sceneScope = FrameProfiler.Shared.Measure(
             _profilingCameraFeeds ? ProfileStage.CameraFeeds : ProfileStage.PreviewScene);
@@ -7624,17 +8620,18 @@ public partial class Viewport : UiPanel
                              effectiveMode == ViewportRenderMode.Wireframe;
         bool wireframeMode = effectiveMode == ViewportRenderMode.Wireframe;
         RenderedPassMode effectivePassMode = highQuality ? RenderedPassMode.Combined : _renderedPassMode;
+        SceneRenderMode rasterRenderMode = renderMode;
         EnsureColorManagementTargets(true, w, h, ResolveColorManagementSettings(MainViewport.PropertiesPanel, sceneObj).Enabled &&
             (renderMode == SceneRenderMode.Rendered || applyCameraEffects) && effectivePassMode == RenderedPassMode.Combined);
-        bool previewWorldGi = renderMode == SceneRenderMode.Rendered &&
+        bool previewWorldGi = rasterRenderMode == SceneRenderMode.Rendered &&
                       MainViewport.PropertiesPanel?.IndirectLightingEnabled == true &&
                       string.Equals(MainViewport.PropertiesPanel.GlobalIlluminationMode, "world", StringComparison.OrdinalIgnoreCase);
-        bool previewScreenSpaceGi = renderMode == SceneRenderMode.Rendered &&
+        bool previewScreenSpaceGi = rasterRenderMode == SceneRenderMode.Rendered &&
                         MainViewport.PropertiesPanel?.IndirectLightingEnabled == true &&
                         !string.Equals(MainViewport.PropertiesPanel.GlobalIlluminationMode, "world", StringComparison.OrdinalIgnoreCase);
         Mesh.IndirectWorldEnabled = previewWorldGi;
         Mesh.IndirectWorldStrength = Math.Clamp(MainViewport.PropertiesPanel?.IndirectLightingStrength ?? 1f, 0f, 4f);
-        Mesh.SssEnabled = renderMode == SceneRenderMode.Rendered && MainViewport.PropertiesPanel?.SubsurfaceEnabled == true;
+        Mesh.SssEnabled = rasterRenderMode == SceneRenderMode.Rendered && MainViewport.PropertiesPanel?.SubsurfaceEnabled == true;
 
         Camera renderCamera;
         mat4 view, proj;
@@ -7683,39 +8680,31 @@ public partial class Viewport : UiPanel
         Mesh.ShadowLightSpaceMatrix = mat4.Identity;
         Mesh.ShadowDebugMode = 0;
         bool globalShadows = MainViewport.PropertiesPanel?.ShadowsEnabled ?? true;
+        FillLightUniforms fillLights = CollectFillLights(MainViewport.SceneObjects, rasterRenderMode,
+            globalShadows && rasterRenderMode == SceneRenderMode.Rendered);
         Mesh.DirectionalShadowEnabled = globalShadows && (Mesh.MainFillLightCastsShadows ||
                         Mesh.SunFillLightCastsShadows ||
                         Mesh.MoonFillLightCastsShadows);
         Array.Clear(Mesh.PointShadowCubeTextures, 0, Mesh.PointShadowCubeTextures.Length);
 
         Dictionary<LightSceneObject, int> pointShadowIndices = new();
-        var allPointLights = new List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex, vec3 direction, float indirectEnergy, float spotCosOuterAngle, float spotCosInnerAngle, float specular)>();
+        var allPointLights = new List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex, vec3 direction, float indirectEnergy, float spotCosOuterAngle, float spotCosInnerAngle, float specular, bool realisticFalloff)>();
         vec3 camPos = renderCamera.Position;
 
-        if (renderMode == SceneRenderMode.Rendered)
+        if (rasterRenderMode == SceneRenderMode.Rendered)
         {
-            Mesh.ShadowBlurStrength = Math.Clamp(MainViewport.PropertiesPanel?.ShadowBlurStrength ?? 1f, 0f, 4f);
-            Mesh.SssBlurSamples = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceBlurSamples ?? 8, 0, 32);
-            Mesh.SssStrength = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceStrength ?? 1f, 0f, 4f);
-            Mesh.SssDesaturation = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceDesaturation ?? 0f, 0f, 1f);
-            Mesh.SssColorThreshold = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceColorThreshold ?? 0f, 0f, 1f);
-            float[] sssRadius = MainViewport.PropertiesPanel?.SubsurfaceRadiusRgb ?? [1f, 1f, 1f];
-            Mesh.SssRadius = new vec3(
-                Math.Clamp(sssRadius[0], 0f, 8f),
-                Math.Clamp(sssRadius[1], 0f, 8f),
-                Math.Clamp(sssRadius[2], 0f, 8f));
-            Mesh.SssHighlightSize = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceHighlightSize ?? 1f, 0f, 8f);
-            Mesh.SssHighlightStrength = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceHighlightStrength ?? 1f, 0f, 8f);
-            Mesh.SssHighlightSharpness = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceHighlightSharpness ?? 2f, 0.01f, 16f);
-            Mesh.SssHighlightDesaturation = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceHighlightDesaturation ?? 0f, 0f, 1f);
-            Mesh.SssHighlightColorThreshold = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceHighlightColorThreshold ?? 0f, 0f, 1f);
-            Mesh.SssAbsorption = Math.Clamp(MainViewport.PropertiesPanel?.SubsurfaceAbsorption ?? 0.35f, -0.95f, 0.95f);
+            Mesh.TransparentShadowsEnabled = globalShadows && MainViewport.PropertiesPanel?.TransparentShadows == true;
+            if (!Mesh.TransparentShadowsEnabled)
+                ReleaseTransparentShadowTargets(preview: true);
+            ConfigureShadowAndSubsurfaceProperties(MainViewport.PropertiesPanel);
             Mesh.ShadowDebugMode = effectivePassMode == RenderedPassMode.Shadow ? 1 : (effectivePassMode == RenderedPassMode.SolidColors ? 2 : 0);
             if (Mesh.DirectionalShadowEnabled)
                 RenderShadowMapPublic();
             if (globalShadows)
                 pointShadowIndices = RenderPointShadowMapsPublic(camPos);
         }
+
+        using var fillShadowMap = BindCustomFillShadowMap(MainViewport.SceneObjects, ref fillLights);
 
         // ── Upload scene UBO ─────────────────────────────────────────────────
         if (_sceneUBO != null)
@@ -7750,18 +8739,21 @@ public partial class Viewport : UiPanel
                 Mesh.ShadowDebugMode,
                 mainShadows,
                 sunShadows,
-                moonShadows);
+                moonShadows,
+                fillLights);
         }
 
-        CollectPointLights(MainViewport.SceneObjects, renderMode, pointShadowIndices, previewScreenSpaceGi, allPointLights);
+        if (rasterRenderMode == SceneRenderMode.Rendered)
+            CollectPointLights(MainViewport.SceneObjects, rasterRenderMode, pointShadowIndices, previewScreenSpaceGi, allPointLights);
 
         if (wireframeMode)
             Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Line);
 
         bool outlineNormals = (renderMode == SceneRenderMode.Rendered || applyCameraEffects) &&
             effectivePassMode == RenderedPassMode.Combined && NeedsOutlineNormals(sceneObj);
+        bool reflectionNormals = !forceUnshaded && NeedsReflectionNormals(MainViewport.PropertiesPanel, MainViewport.SceneObjects);
         SetGiDrawBuffers(previewScreenSpaceGi && effectivePassMode == RenderedPassMode.Combined,
-            clear: true, outlineNormals: outlineNormals);
+            clear: true, outlineNormals: outlineNormals || reflectionNormals);
         if (MainViewport.GroundPlane != null && MainViewport.GroundPlaneVisible)
         {
             using var drawScope = FrameProfiler.Shared.Measure(ProfileStage.SceneDraw);
@@ -7769,55 +8761,61 @@ public partial class Viewport : UiPanel
             RenderMeshWithModeOverride(MainViewport.GroundPlane, MainViewport.GroundPlaneModel, view, proj, forceUnshaded);
         }
 
-        var renderItems = new List<(mat4, Mesh, float, bool, bool, bool)>();
-        var renderItemsNoAo = new List<(mat4, Mesh, float, bool, bool, bool)>();
+        // Presize from the previous frame so large scenes do not regrow these lists by doubling every frame.
+        // The combined list also receives the no-AO items later, so it is sized for both.
+        var renderItems = new List<(mat4, Mesh, float, bool, bool, bool)>(_lastPreviewItemCount + _lastPreviewNoAoCount);
+        var renderItemsNoAo = new List<(mat4, Mesh, float, bool, bool, bool)>(_lastPreviewNoAoCount);
         var overlays = new List<(mat4, Mesh)>();
         Frustum previewFrustum = Frustum.FromViewProj(proj * view);
         {
             using var collectionScope = FrameProfiler.Shared.Measure(ProfileStage.SceneCollection);
-            CollectRenderPairs(MainViewport.SceneObjects, camPos, renderMode, previewFrustum, renderItems, renderItemsNoAo, overlays);
+            CollectRenderPairs(MainViewport.SceneObjects, camPos, rasterRenderMode, previewFrustum, renderItems, renderItemsNoAo, overlays);
         }
+        _lastPreviewItemCount = renderItems.Count;
+        _lastPreviewNoAoCount = renderItemsNoAo.Count;
 
-        bool splitAoObjects = renderMode == SceneRenderMode.Rendered &&
+        bool splitAoObjects = rasterRenderMode == SceneRenderMode.Rendered &&
                               _ambientOcclusionShader != null &&
                               MainViewport.PropertiesPanel?.AmbientOcclusionEnabled == true;
 
         if (splitAoObjects)
         {
-            RenderDepthOrdered(view, proj, renderItems, allPointLights, forceUnshaded, translucentOnly: false);
+            RenderDepthOrdered(view, proj, renderItems, allPointLights, forceUnshaded, translucentOnly: false,
+                reflectionNormals: reflectionNormals);
         }
         else
         {
             renderItems.AddRange(renderItemsNoAo);
-            RenderDepthOrdered(view, proj, renderItems, allPointLights, forceUnshaded);
+            RenderDepthOrdered(view, proj, renderItems, allPointLights, forceUnshaded, reflectionNormals: reflectionNormals);
         }
         if (wireframeMode)
             Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Fill);
 
         SetGiDrawBuffers(false);
-        if (renderMode == SceneRenderMode.Rendered)
+        if (rasterRenderMode == SceneRenderMode.Rendered)
             RenderAmbientOcclusion(_previewFbo, _previewDepthTex, w, h, renderCamera.Near, renderCamera.Far, MainViewport.PropertiesPanel, effectivePassMode);
 
         if (splitAoObjects && effectivePassMode != RenderedPassMode.AmbientOcclusion)
         {
             SetGiDrawBuffers(previewScreenSpaceGi && effectivePassMode == RenderedPassMode.Combined,
-                outlineNormals: outlineNormals);
-            RenderDepthOrdered(view, proj, renderItemsNoAo, allPointLights, forceUnshaded, translucentOnly: false);
+                outlineNormals: outlineNormals || reflectionNormals);
+            RenderDepthOrdered(view, proj, renderItemsNoAo, allPointLights, forceUnshaded, translucentOnly: false,
+                reflectionNormals: reflectionNormals);
             SetGiDrawBuffers(false);
             renderItems.AddRange(renderItemsNoAo);
             if (wireframeMode)
                 Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Line);
-            RenderDepthOrdered(view, proj, renderItems, allPointLights, forceUnshaded, translucentOnly: true);
+            RenderDepthOrdered(view, proj, renderItems, allPointLights, forceUnshaded, translucentOnly: true,
+                reflectionNormals: reflectionNormals);
             if (wireframeMode)
                 Gl.PolygonMode(GLEnum.FrontAndBack, PolygonMode.Fill);
         }
 
         ResolveSceneAlpha(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h);
 
-        if (renderMode == SceneRenderMode.Rendered)
-            ApplyIndirectLightingPassGeneric(_previewFbo, _previewColorTex, _previewDepthTex,
-                _previewIndirectFbo, _previewIndirectTex, _previewIndirectPingFbo, _previewIndirectPingTex,
-                w, h, _previewGiAlbedoTex, _previewGiRadianceTex, proj, MainViewport.PropertiesPanel, effectivePassMode);
+        if (rasterRenderMode == SceneRenderMode.Rendered)
+            ApplyIndirectLightingPassGeneric(_previewFbo, _previewColorTex, _previewDepthTex, _previewGlowPingFbo,
+                w, h, _previewGiAlbedoTex, _previewGiRadianceTex, proj, MainViewport.PropertiesPanel, effectivePassMode, preview: true);
 
         PrepareLensDirt((renderMode == SceneRenderMode.Rendered || applyCameraEffects) &&
             effectivePassMode == RenderedPassMode.Combined ? sceneObj : null, w, h);
@@ -7828,11 +8826,14 @@ public partial class Viewport : UiPanel
 
         // Live camera textures must include their camera's post effects even
         // when the preview viewport itself is in a shaded/unrendered mode.
-        if (!applyCameraEffects && !highQuality)
+        bool interactivePreview = !applyCameraEffects && !highQuality && !applyWatermark;
+        if (interactivePreview)
             ResolveDepthOfFieldFocus(_previewFbo, w, h, renderCamera.Near, renderCamera.Far, sceneObj);
         if ((renderMode == SceneRenderMode.Rendered || applyCameraEffects) &&
             effectivePassMode == RenderedPassMode.Combined)
         {
+            ApplyMotionBlurPass(_previewFbo, _previewColorTex, _previewDepthTex, _previewGlowFbo, _previewGlowTex,
+                w, h, renderCamera, sceneObj);
             ApplyOutlinePass(_previewFbo, _previewDepthTex, _previewOutlineNormalTex, _previewGlowFbo, _previewGlowTex,
                 w, h, renderCamera.Near, renderCamera.Far, sceneObj);
             ApplyDepthOfFieldPass(_previewFbo, _previewColorTex, _previewDepthTex, _previewGlowFbo, _previewGlowTex,
@@ -7847,6 +8848,7 @@ public partial class Viewport : UiPanel
             ApplyChromaticAberrationPass(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h, sceneObj);
             ApplyDistortPass(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h, sceneObj);
             ApplyHeatDistortPass(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h, sceneObj);
+            ApplyVhsPass(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h, sceneObj);
             ApplyAntiAliasingPass(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h, MainViewport.PropertiesPanel);
             ApplyFilmGrainPass(_previewFbo, _previewColorTex, _previewGlowFbo, _previewGlowTex, w, h, sceneObj);
             ApplyPixelatePass(_previewFbo, _previewGlowFbo, _previewGlowTex, w, h, sceneObj);
@@ -7886,18 +8888,7 @@ public partial class Viewport : UiPanel
         }
 
         // ── Pending pick (left-click) → GPU colour-ID pass ───────────────────
-        if (!float.IsNaN(_pendingPreviewPickX))
-        {
-            using var pickingScope = FrameProfiler.Shared.Measure(ProfileStage.Picking);
-            ExecutePendingPickGeneric(
-                _previewPickFbo, _previewPickColorTex, w, h,
-                view, proj, MainViewport.SceneObjects,
-                Vector2.Zero, new Vector2(w, h), // pick FBO is unscaled; coords already in FBO space
-                _pendingPreviewPickX, _pendingPreviewPickY, _pendingPreviewPickCtrl);
-
-            _pendingPreviewPickX = float.NaN;
-            _pendingPreviewPickY = float.NaN;
-        }
+        if (interactivePreview) ExecutePreviewPick(w, h, view, proj, null);
 
         Gl.Disable(GLEnum.CullFace);
         Gl.Disable(GLEnum.DepthTest);
@@ -7910,22 +8901,28 @@ public partial class Viewport : UiPanel
         Array.Clear(Mesh.PointShadowCubeTextures, 0, Mesh.PointShadowCubeTextures.Length);
     }
 
+    private void ExecutePreviewPick(uint width, uint height, mat4 view, mat4 projection, VeldridSceneRenderer? renderer)
+    {
+        if (_pendingPreviewPick is not { } point) return;
+        _pendingPreviewPick = null;
+        ExecuteViewportPick(width, height, view, projection, MainViewport!.SceneObjects, Vector2.Zero, point.Size, point.Offset, point.Ctrl, renderer);
+    }
+
     public unsafe void HandleFreeFlyPublic(Camera cam, CameraSceneObject? sceneObj, bool hovered, Vector2 imageMin, Vector2 imageSize)
     {
         var io = ImGui.GetIO();
         bool keyboardBlocked = io.WantTextInput || io.AppFocusLost || Keybinds.IsCapturing;
         if (keyboardBlocked || !ImGui.IsMouseDown(ImGuiMouseButton.Right))
             _previewInput.StopFreeFly();
-        if (HandleObjectPlacementInput(cam, sceneObj, hovered, imageMin, imageSize, true) ||
+        if (HandleObjectPlacementInput(cam, sceneObj, hovered, imageMin, imageSize, true, UsesOpenGlScene ? null : VeldridContext.SceneRenderer) ||
             HandleDepthOfFieldFocusInput(sceneObj, hovered, imageMin, imageSize))
         {
             _previewInput.ClearPendingPick();
-            _pendingPreviewPickX = float.NaN;
-            _pendingPreviewPickY = float.NaN;
+            _pendingPreviewPick = null;
             return;
         }
         // Allow input to continue while free-fly is active even if the ImGui
-        // window hover state changes (the OS cursor is locked by GLFW so the real
+        // window hover state changes (the OS cursor is locked by SDL so the real
         // cursor never moved — only the internal ImGui position drifts).
         // Also continue while an orbit/pan/gizmo drag is active so the mouse-
         // wrap at the viewport edge can fire and the action keeps going even
@@ -7963,13 +8960,12 @@ public partial class Viewport : UiPanel
         // centralized input handler. The gizmo is shared with the main viewport
         // (see InitPreviewViewport) so hover/drag works here as well.
         var previousCameraPose = (cam.Target, cam.Yaw, cam.Pitch, cam.Roll, cam.Distance);
-        var inputWindow = (WindowHandle*)ImGui.GetWindowViewport().PlatformHandle;
+        IntPtr inputWindow = SdlPlatform.GetWindowFromPlatformHandle((IntPtr)ImGui.GetWindowViewport().PlatformHandle);
         _previewInput.ProcessInput(
             cam,
             MainViewport?.Gizmo,
             imageMin,
             imageSize,
-            GlfwApiPreview,
             inputWindow,
             mousePos,
             mouseDown_Left,
@@ -7995,22 +8991,10 @@ public partial class Viewport : UiPanel
         if (previousCameraPose != (cam.Target, cam.Yaw, cam.Pitch, cam.Roll, cam.Distance))
             sceneObj?.SyncTransformFromCamera();
 
-        // If the input handler queued a left-click pick, convert it from
-        // screen-space into the preview FBO's pixel space and store it so the
-        // next RenderScenePublic call can run the GPU colour-ID pick pass.
-        // Y is intentionally NOT flipped here — ExecutePendingPickGeneric
-        // handles the OpenGL bottom-left → ImGui top-left conversion itself.
         if (_previewInput.HasPendingPick)
         {
             var (pickX, pickY) = _previewInput.PendingPickPosition;
-            float relX = (pickX - imageMin.X) / imageSize.X;
-            float relY = (pickY - imageMin.Y) / imageSize.Y;
-            int pixelX = (int)(relX * _previewWidth);
-            int pixelY = (int)(relY * _previewHeight);
-
-            _pendingPreviewPickX     = pixelX;
-            _pendingPreviewPickY     = pixelY;
-            _pendingPreviewPickCtrl  = _previewInput.PendingPickCtrl;
+            _pendingPreviewPick = (new Vector2(pickX, pickY) - imageMin, imageSize, _previewInput.PendingPickCtrl);
             _previewInput.ClearPendingPick();
         }
     }
@@ -8033,48 +9017,136 @@ public partial class Viewport : UiPanel
             }
     }
 
+    internal bool LastExportNative { get; private set; }
+
     public bool CaptureCurrentViewRgb(uint w, uint h, bool highQuality, out byte[] rgbPixels, bool showHiddenObjects = false)
         => CaptureCurrentView(w, h, highQuality, out rgbPixels, showHiddenObjects);
 
-    public unsafe bool CaptureCurrentView(uint w, uint h, bool highQuality, out byte[] rgbPixels,
+    public bool CaptureCurrentView(uint w, uint h, bool highQuality, out byte[] rgbPixels,
         bool showHiddenObjects = false, bool rgba = false)
+        => CaptureCurrentView(w, h, highQuality, out rgbPixels, out _, out _, out _, showHiddenObjects, rgba);
+
+    public unsafe bool CaptureCurrentView(uint w, uint h, bool highQuality, out byte[] rgbPixels,
+        out bool renderComplete, out int completedSamples, out int totalSamples,
+        bool showHiddenObjects = false, bool rgba = false, bool progressiveNuxTExport = false)
     {
         rgbPixels = Array.Empty<byte>();
-        if (Gl == null || MainViewport == null || _previewFbo == 0 || w == 0 || h == 0)
+        LastExportNative = false;
+        renderComplete = true;
+        completedSamples = 0;
+        totalSamples = 0;
+        if (Gl == null || MainViewport == null || w == 0 || h == 0)
             return false;
+        if ((ulong)w * h > (ulong)Array.MaxLength / (rgba ? 4u : 3u))
+            throw new ArgumentOutOfRangeException(nameof(w), $"The {w}x{h} export exceeds the maximum managed frame size.");
 
         var spawned = GetSpawnedCamerasPublic();
         var (activeCam, sceneObj) = GetRenderOutputCamera(spawned);
 
         bool previousOverlays = OverlaysEnabled;
         bool previousShowHiddenObjects = _showHiddenObjects;
+        bool previousMainHidden = MainViewport._showHiddenObjects;
         OverlaysEnabled = false;
         _showHiddenObjects = showHiddenObjects;
+        MainViewport._showHiddenObjects = showHiddenObjects;
         try
         {
             UpdateCameraTextureFeeds();
-            ResizeFboPublic(w, h);
-            RenderScenePublic(activeCam, sceneObj, w, h, highQuality, applyWatermark: true);
+            bool native = TryRenderNativeCamera(activeCam, sceneObj, w, h, 0, highQuality, out _, export: true, progressiveExport: progressiveNuxTExport);
+            if (!native)
+            {
+                ResizeFboPublic(w, h);
+                RenderScenePublic(activeCam, sceneObj, w, h, highQuality, applyWatermark: true,
+                    progressiveNuxTExport: progressiveNuxTExport);
+            }
 
-            int channels = rgba ? 4 : 3;
-            rgbPixels = new byte[checked((int)(w * h * channels))];
+            bool usesNuxT = native && MainViewport.UseNuxTRenderer &&
+                            (highQuality || _viewportRenderMode == ViewportRenderMode.Rendered) &&
+                            (highQuality || _renderedPassMode == RenderedPassMode.Combined);
+            if (progressiveNuxTExport && usesNuxT &&
+                !MainViewport.TryGetNuxTExportProgress(this, out completedSamples, out totalSamples, out renderComplete))
+            {
+                throw new InvalidOperationException("NuxT export progress is unavailable.");
+            }
 
-            Gl.BindFramebuffer(GLEnum.Framebuffer, _previewFbo);
-            Gl.PixelStore(GLEnum.PackAlignment, 1);
-            fixed (byte* p = rgbPixels)
-                Gl.ReadPixels(0, 0, w, h, rgba ? GLEnum.Rgba : GLEnum.Rgb, GLEnum.UnsignedByte, p);
-            Gl.PixelStore(GLEnum.PackAlignment, 4);
-            Gl.BindFramebuffer(GLEnum.Framebuffer, 0);
+            if (native)
+            {
+                rgbPixels = VeldridContext.SceneRenderer!.ReadExport(rgba);
+                LastExportNative = true;
+                return true;
+            }
+            if (!ReadFramebufferPixels(_previewFbo, w, h, rgba, out rgbPixels))
+                return false;
 
-            FlipRgbRows(rgbPixels, (int)w, (int)h, channels);
+            FlipRgbRows(rgbPixels, (int)w, (int)h, rgba ? 4 : 3);
             return true;
         }
         finally
         {
             _showHiddenObjects = previousShowHiddenObjects;
+            MainViewport._showHiddenObjects = previousMainHidden;
             OverlaysEnabled = previousOverlays;
             if (previousShowHiddenObjects != showHiddenObjects)
                 UpdateCameraTextureFeeds();
+        }
+    }
+
+    private unsafe bool ReadFramebufferPixels(uint framebuffer, uint width, uint height, bool rgba,
+        out byte[] pixels)
+    {
+        pixels = Array.Empty<byte>();
+        if (Gl == null || framebuffer == 0 || width == 0 || height == 0)
+            return false;
+
+        int previousReadFramebuffer = Gl.GetInteger(GLEnum.ReadFramebufferBinding);
+        int previousPackAlignment = Gl.GetInteger(GLEnum.PackAlignment);
+        int previousPackRowLength = Gl.GetInteger(GLEnum.PackRowLength);
+        int previousPackSkipPixels = Gl.GetInteger(GLEnum.PackSkipPixels);
+        int previousPackSkipRows = Gl.GetInteger(GLEnum.PackSkipRows);
+        int previousPackBuffer = Gl.GetInteger(GLEnum.PixelPackBufferBinding);
+        int previousFramebufferReadBuffer = (int)GLEnum.ColorAttachment0;
+        bool readFramebufferBound = false;
+        try
+        {
+            Gl.BindFramebuffer(GLEnum.ReadFramebuffer, framebuffer);
+            readFramebufferBound = true;
+            previousFramebufferReadBuffer = Gl.GetInteger(GLEnum.ReadBuffer);
+            if (Gl.CheckFramebufferStatus(GLEnum.ReadFramebuffer) != GLEnum.FramebufferComplete)
+                return false;
+
+            long byteCount;
+            try
+            {
+                byteCount = checked((long)width * height * (rgba ? 4 : 3));
+            }
+            catch (OverflowException)
+            {
+                return false;
+            }
+            if (byteCount > int.MaxValue)
+                return false;
+
+            Gl.ReadBuffer(GLEnum.ColorAttachment0);
+            Gl.BindBuffer(GLEnum.PixelPackBuffer, 0);
+            Gl.PixelStore(GLEnum.PackAlignment, 1);
+            Gl.PixelStore(GLEnum.PackRowLength, 0);
+            Gl.PixelStore(GLEnum.PackSkipPixels, 0);
+            Gl.PixelStore(GLEnum.PackSkipRows, 0);
+            pixels = new byte[(int)byteCount];
+            fixed (byte* p = pixels)
+                Gl.ReadPixels(0, 0, width, height, rgba ? GLEnum.Rgba : GLEnum.Rgb, GLEnum.UnsignedByte, p);
+            return true;
+        }
+        finally
+        {
+            if (readFramebufferBound)
+                Gl.ReadBuffer((GLEnum)previousFramebufferReadBuffer);
+            Gl.PixelStore(GLEnum.PackAlignment, previousPackAlignment);
+            Gl.PixelStore(GLEnum.PackRowLength, previousPackRowLength);
+            Gl.PixelStore(GLEnum.PackSkipPixels, previousPackSkipPixels);
+            Gl.PixelStore(GLEnum.PackSkipRows, previousPackSkipRows);
+            Gl.BindBuffer(GLEnum.PixelPackBuffer, (uint)previousPackBuffer);
+            Gl.BindFramebuffer(GLEnum.ReadFramebuffer, (uint)previousReadFramebuffer);
         }
     }
 
@@ -8164,13 +9236,17 @@ public partial class Viewport : UiPanel
     }
 
     private unsafe void HandleCameraInput(Vector2 imageMin, Vector2 imageSize, Camera camera, CameraSceneObject? sceneObj,
-        bool transformToolbarHovered)
+        bool transformToolbarHovered, VeldridSceneRenderer? renderer)
     {
         var io = ImGui.GetIO();
         bool keyboardBlocked = io.WantTextInput || io.AppFocusLost || Keybinds.IsCapturing;
+        if (HandleBuildModeInput(camera, sceneObj, imageMin, imageSize, keyboardBlocked))
+            return;
         if (keyboardBlocked || !ImGui.IsMouseDown(ImGuiMouseButton.Right))
             _input.StopFreeFly();
         if (HandleClothVertexInput(BuildPreparedCamera(camera, sceneObj), imageMin, imageSize, transformToolbarHovered))
+            return;
+        if (HandleTerrainDebrisInput(BuildPreparedCamera(camera, sceneObj), imageMin, imageSize, transformToolbarHovered))
             return;
 
         bool sceneInputCaptured = _input.HasLeftPressCapture || _input.IsDragging || _input.IsGizmoDragging ||
@@ -8193,7 +9269,7 @@ public partial class Viewport : UiPanel
             return;
         }
 
-        if (HandleObjectPlacementInput(camera, sceneObj, ImGui.IsWindowHovered(), imageMin, imageSize, false) ||
+        if (HandleObjectPlacementInput(camera, sceneObj, ImGui.IsWindowHovered(), imageMin, imageSize, false, renderer) ||
             HandleDepthOfFieldFocusInput(sceneObj, ImGui.IsWindowHovered(), imageMin, imageSize))
         {
             _input.ClearPendingPick();
@@ -8203,7 +9279,7 @@ public partial class Viewport : UiPanel
         }
         // Allow input to continue while free-fly is active even if the ImGui
         // mouse position has drifted outside the panel (the OS cursor is locked
-        // by GLFW so the real cursor never moved — only the internal position).
+        // so the real cursor never moved — only the internal position).
         // Also continue while an orbit/pan/gizmo drag is active so the mouse-
         // wrap at the viewport edge can fire and the action keeps going even
         // when the cursor has been dragged past the ImGui window boundary.
@@ -8242,13 +9318,12 @@ public partial class Viewport : UiPanel
 
         // Process input through the centralized input handler
         var previousCameraPose = (camera.Target, camera.Yaw, camera.Pitch, camera.Roll, camera.Distance);
-        var inputWindow = (WindowHandle*)ImGui.GetWindowViewport().PlatformHandle;
+        IntPtr inputWindow = SdlPlatform.GetWindowFromPlatformHandle((IntPtr)ImGui.GetWindowViewport().PlatformHandle);
         _input.ProcessInput(
             camera,
             Gizmo,
             imageMin,
             imageSize,
-            GlfwApi,
             inputWindow,
             mousePos,
             mouseDown_Left,
@@ -8265,7 +9340,7 @@ public partial class Viewport : UiPanel
             io.DeltaTime,
             windowHovered,
             io.KeyCtrl,
-            OverlaysEnabled,
+            OverlaysEnabled && !_buildMode,
             snapFine: io.KeyShift
         );
 

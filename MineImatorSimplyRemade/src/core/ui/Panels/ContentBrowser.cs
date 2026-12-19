@@ -389,9 +389,7 @@ public class ContentBrowser : UiPanel
         var (width, height, thumbnailPixels) = DecodeThumbnailPixels(fullPath);
         uint texture = Gl.GenTexture();
         Gl.BindTexture(GLEnum.Texture2D, texture);
-        fixed (byte* pixels = thumbnailPixels)
-            Gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba, (uint)width, (uint)height, 0,
-                PixelFormat.Rgba, PixelType.UnsignedByte, pixels);
+        graphics.VeldridTextureAssets.Upload(Gl, texture, thumbnailPixels, (uint)width, (uint)height, linear: true);
         Gl.TexParameter(GLEnum.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Linear);
         Gl.TexParameter(GLEnum.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Linear);
         Gl.TexParameter(GLEnum.Texture2D, TextureParameterName.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
@@ -453,7 +451,7 @@ public class ContentBrowser : UiPanel
             foreach (var entry in _thumbnailCache.Values)
             {
                 if (entry.TextureId != 0)
-                    Gl.DeleteTexture(entry.TextureId);
+                    graphics.VeldridTextureAssets.Delete(Gl, entry.TextureId);
             }
         }
 

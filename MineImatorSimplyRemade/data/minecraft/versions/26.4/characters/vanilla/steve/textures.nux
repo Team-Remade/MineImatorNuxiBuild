@@ -1,0 +1,13 @@
+{
+  "default": "..\\..\\..\\textures\\entity\\player\\wide\\steve.png",
+  "variants": [
+    {
+      "name": "Default",
+      "file": "..\\..\\..\\textures\\entity\\player\\wide\\steve.png"
+    },
+    {
+      "name": "Custom",
+      "custom": true
+    }
+  ]
+}

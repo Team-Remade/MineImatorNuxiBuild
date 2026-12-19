@@ -1,11 +1,13 @@
-using System.IO.Compression;
+﻿using System.IO.Compression;
 using System.Reflection;
 using Cyotek.Data.Nbt;
 using GlmSharp;
 using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.mdl;
+using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 using Silk.NET.OpenGL;
@@ -14,21 +16,14 @@ internal static partial class Program
 {
     private static unsafe void LightSpecularGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Light specular regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Light specular regression", 64, 64);
+        Check(glContext != null, "OpenGL context");
         var previousUbo = Mesh.SceneUBO;
         var previousCamera = Mesh.GlobalCameraPosition;
         var previousLights = Mesh.PointLights.ToArray();
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var lighting = new SceneUniformBuffer(gl);
             Mesh.SceneUBO = lighting;
             Mesh.GlobalCameraPosition = new vec3(0f, 0f, 2f);
@@ -62,7 +57,7 @@ internal static partial class Program
                 gl.Viewport(0, 0, 64, 64);
                 gl.Disable(GLEnum.DepthTest);
                 gl.Disable(GLEnum.Blend);
-                var viewport = new Viewport();
+                var viewport = new Viewport { Gl = gl, PropertiesPanel = new PropertiesPanel { SunShadowBufferSize = 512 } };
                 var light = new LightSceneObject
                 {
                     Position = new vec3(0f, 0f, 0.5f), Rotation = new vec3(0f, MathF.PI, 0f),
@@ -126,6 +121,120 @@ internal static partial class Program
                     Near(Sample(0f).color, Sample(1f).color, "Unlit materials ignore light specular");
                     mesh.Unlit = false;
                 }
+
+                var spawn = new SpawnMenu { Viewport = viewport };
+                var fill = spawn.SpawnLightObject("Fill Light", "Fill Light") ??
+                    throw new InvalidOperationException("Could not spawn a fill light.");
+                fill.Rotation = new vec3(0f, MathF.PI, 0f);
+                fill.LightColor = new vec4(1f, 0f, 0f, 1f);
+                set.Invoke(timeline, [fill, "light.energy", 0.6f]);
+                Check(!fill.FillLightShadowEnabled, "New fill lights do not cast shadows by default");
+                fill.FillLightShadowEnabled = true;
+                var restored = ProjectSceneSerializer.SpawnObjectFromEntry(
+                    ProjectSceneSerializer.SerializeObjectForLibrary(fill), viewport, spawn) as LightSceneObject;
+                Check(restored is { Type: LightType.Fill, FillLightShadowEnabled: true } && restored.LightColor == fill.LightColor &&
+                      restored.Rotation == fill.Rotation && restored.LightEnergy == fill.LightEnergy,
+                    "Fill light type, rotation, color and edited energy survive object serialization");
+
+                var collectFill = typeof(Viewport).GetMethod("CollectFillLights", flags)!;
+                var bindFill = typeof(Viewport).GetMethod("BindCustomFillShadowMap", flags)!;
+                Mesh.PointLights.Clear();
+                collect.Invoke(viewport, [new List<SceneObject> { fill }, renderMode,
+                    new Dictionary<LightSceneObject, int>(), true, Mesh.PointLights]);
+                Equal(0, Mesh.PointLights.Count, "Fill lights do not occupy point light slots");
+
+                vec3 SampleFill(List<SceneObject> lights, bool allowShadows = false)
+                {
+                    var fills = (FillLightUniforms)collectFill.Invoke(viewport, [lights, renderMode, allowShadows])!;
+                    object[] args = [lights, fills];
+                    using var binding = (IDisposable)bindFill.Invoke(viewport, args)!;
+                    fills = (FillLightUniforms)args[1];
+                    lighting.Upload(mat4.Identity, vec3.Zero, vec3.UnitZ, vec3.Zero,
+                        vec3.UnitZ, vec3.Zero, vec3.UnitZ, vec3.Zero, 0, false, false, false, fills);
+                    mesh.Render(mat4.Identity, mat4.Identity, mat4.Identity);
+                    float* pixel = stackalloc float[4];
+                    gl.ReadBuffer(GLEnum.ColorAttachment0);
+                    gl.ReadPixels(32, 32, 1, 1, PixelFormat.Rgba, PixelType.Float, pixel);
+                    return new vec3(pixel[0], pixel[1], pixel[2]);
+                }
+
+                mesh.Metallic = 0f;
+                var fillLights = new List<SceneObject> { fill };
+                foreach (bool pbr in new[] { false, true })
+                {
+                    mesh.PbrEnabled = pbr;
+                    fill.Rotation = new vec3(0f, MathF.PI, 0f);
+                    fill.Position = vec3.Zero;
+                    vec3 lit = SampleFill(fillLights);
+                    Check(lit.x > 0.05f && lit.y < 0.001f && lit.z < 0.001f,
+                        $"A red fill lights a facing surface in {(pbr ? "PBR" : "standard")} shading");
+                    fill.Position = new vec3(1000f);
+                    Near(lit.x, SampleFill(fillLights).x, "Fill lighting is independent of distance");
+                    fill.ObjectVisible = false;
+                    Near(0f, SampleFill(fillLights).x, "Hidden fills do not illuminate surfaces");
+                    fill.ObjectVisible = true;
+                    fill.Rotation = vec3.Zero;
+                    Near(0f, SampleFill(fillLights).x, "Rotating a fill away removes its illumination");
+                }
+
+                fill.Rotation = new vec3(0f, MathF.PI, 0f);
+                var blue = new LightSceneObject
+                {
+                    Type = LightType.Fill, Rotation = fill.Rotation, LightColor = new vec4(0f, 0f, 1f, 1f),
+                };
+                fillLights.Add(blue);
+                vec3 combined = SampleFill(fillLights);
+                Check(combined.x > 0.05f && combined.z > 0.05f, "Independent red and blue fills contribute together");
+                for (int i = 0; i < FillLightUniforms.Capacity - 1; i++)
+                    fillLights.Insert(1, new LightSceneObject { Type = LightType.Fill, Rotation = fill.Rotation, LightEnergy = 0.05f });
+                vec3 capped = SampleFill(fillLights);
+                fillLights.Remove(blue);
+                Near(capped, SampleFill(fillLights), "A fill beyond the active light limit contributes nothing");
+                ((LightSceneObject)fillLights[1]).LightEnergy = 0f;
+                fillLights.Add(blue);
+                Check(SampleFill(fillLights).z > capped.z + 0.05f, "A zero-energy fill leaves room for the next active light");
+
+                using var blocker = new CubeMesh(gl);
+                var caster = new SceneObject
+                {
+                    Position = new vec3(0f, 0f, 1.5f), PivotOffset = vec3.Zero, Scale = new vec3(0.65f), CastShadow = true,
+                };
+                caster.AddMesh(blocker);
+                blue.FillLightShadowEnabled = true;
+                var green = new LightSceneObject
+                {
+                    Type = LightType.Fill, Rotation = fill.Rotation, LightColor = new vec4(0f, 1f, 0f, 1f),
+                    LightEnergy = 0.6f, FillLightShadowEnabled = true,
+                };
+                List<SceneObject> shadowScene = [caster, fill, blue, green];
+                fill.Position = new vec3(1000f);
+                mesh.PbrEnabled = false;
+                bool previousTransparency = Mesh.TransparentShadowsEnabled;
+                try
+                {
+                    foreach (bool transparent in new[] { false, true })
+                    {
+                        Mesh.TransparentShadowsEnabled = transparent;
+                        vec3 unshadowed = SampleFill(shadowScene);
+                        Check(unshadowed.x > 0.1f && unshadowed.y > 0.1f && unshadowed.z > 0.1f,
+                            "Disabling scene shadows leaves all three fill contributions");
+                        vec3 shadowed = SampleFill(shadowScene, allowShadows: true);
+                        Check(shadowed.x < 0.002f && shadowed.z < 0.002f,
+                            $"Both custom shadow slots independently occlude their fills (transparent={transparent}, RGB={shadowed})");
+                        Near(unshadowed.y, shadowed.y, "A third shadow-enabled fill still contributes without shadows");
+
+                        blue.Rotation = new vec3(0f, MathF.PI * 0.75f, 0f);
+                        vec3 rotated = SampleFill(shadowScene, allowShadows: true);
+                        Check(rotated.x < 0.002f && rotated.z > 0.1f,
+                            $"Rotating one fill moves only its own shadow (transparent={transparent}, RGB={rotated})");
+                        blue.Rotation = fill.Rotation;
+                    }
+                }
+                finally
+                {
+                    Mesh.TransparentShadowsEnabled = previousTransparency;
+                    viewport.DisposeFramebufferResources();
+                }
                 Equal(GLEnum.NoError, gl.GetError(), "Light specular GL errors");
             }
             finally
@@ -141,25 +250,17 @@ internal static partial class Program
             Mesh.GlobalCameraPosition = previousCamera;
             Mesh.PointLights.Clear();
             Mesh.PointLights.AddRange(previousLights);
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 
     private static unsafe void EmissiveGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Emissive terrain test", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Emissive terrain test", 64, 64);
+        Check(glContext != null, "OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             const BindingFlags registryFlags = BindingFlags.Static | BindingFlags.NonPublic;
             var blocks = (List<string>)typeof(BlockRegistry).GetField("_blocks", registryFlags)!.GetValue(null)!;
             var variants = (Dictionary<string, List<BlockVariantEntry>>)typeof(BlockRegistry)
@@ -197,7 +298,7 @@ internal static partial class Program
             var collect = typeof(Viewport).GetMethod("AddEmissivePointLightsForObject",
                 BindingFlags.Instance | BindingFlags.NonPublic)!;
             var lights = new List<(vec3 pos, vec3 color, float range, float energy, int shadowIndex,
-                vec3 direction, float indirectEnergy, float spotCosOuterAngle, float spotCosInnerAngle, float specular)>();
+                vec3 direction, float indirectEnergy, float spotCosOuterAngle, float spotCosInnerAngle, float specular, bool realisticFalloff)>();
 
             void Collect(SceneObject obj)
             {
@@ -322,8 +423,7 @@ internal static partial class Program
         }
         finally
         {
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 

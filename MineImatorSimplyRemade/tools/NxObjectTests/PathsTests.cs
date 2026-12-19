@@ -5,6 +5,7 @@ using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
@@ -252,9 +253,9 @@ internal static partial class Program
             Equal(value, get.Invoke(timeline, [obj, channel]), "Read/write path channel");
         }
         var keys = new List<TimelineKeyframe> { new() { Frame = 0, Value = 0f }, new() { Frame = 10, Value = 10f } };
-        Near(5f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, "path_follow.offset", 5, false])), "Offset interpolation");
+        Near(5f, Convert.ToSingle(interpolate.Invoke(timeline, [keys, "path_follow.offset", 5])), "Offset interpolation");
         var targets = new List<TimelineKeyframe> { new() { Frame = 0, Value = path.ObjectId }, new() { Frame = 10, Value = "other" } };
-        Equal(path.ObjectId, interpolate.Invoke(timeline, [targets, "path_follow.target", 5, false]), "Target is stepped");
+        Equal(path.ObjectId, interpolate.Invoke(timeline, [targets, "path_follow.target", 5]), "Target is stepped");
         var roots = new List<SceneObject> { follower, path };
         set.Invoke(timeline, [follower, "path_follow.offset", 3f]); InverseKinematicsSolver.Evaluate(roots);
         mat4 original = follower.GetWorldMatrixNoPivot();
@@ -265,18 +266,11 @@ internal static partial class Program
 
     private static unsafe void PathGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(64, 64, "Path smoke test", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("Path smoke test", 64, 64);
+        Check(glContext != null, "OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var ubo = new SceneUniformBuffer(gl);
             Mesh.SceneUBO = ubo;
             ubo.Upload(mat4.Identity, new vec3(0.1f), vec3.UnitY, vec3.Zero, vec3.UnitY, vec3.Zero,
@@ -351,6 +345,6 @@ internal static partial class Program
                 Mesh.SceneUBO = null;
             }
         }
-        finally { glfw.DestroyWindow(window); glfw.Terminate(); }
+        finally { glContext!.Dispose(); }
     }
 }

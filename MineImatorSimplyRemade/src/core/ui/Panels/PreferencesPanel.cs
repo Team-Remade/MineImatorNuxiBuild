@@ -19,6 +19,8 @@ public class PreferencesPanel : UiPanel
     public int NumberOfBackupsToKeep { get; set; } = 3;
     public int BackupIntervalMinutes { get; set; } = 5;
     public bool CopyWorkCameraIntoNewCameras { get; set; } = true;
+    /// <summary>Renders the Rendered viewport mode with the NuxT path tracer; chosen in the Render settings.</summary>
+    public bool UseNuxTRenderer { get; set; }
 
     // ── Interface Preferences ──────────────────────────────────────────────────
 
@@ -572,6 +574,7 @@ public class PreferencesPanel : UiPanel
             NumberOfBackupsToKeep = Math.Max(1, NumberOfBackupsToKeep),
             BackupIntervalMinutes = Math.Max(1, BackupIntervalMinutes),
             CopyWorkCameraIntoNewCameras = CopyWorkCameraIntoNewCameras,
+            UseNuxTRenderer = UseNuxTRenderer,
             Theme = Theme,
             UiScale = UiScale,
             Accent = Accent,
@@ -583,16 +586,22 @@ public class PreferencesPanel : UiPanel
             HideMineImatorBoneDisplayShapes = HideMineImatorBoneDisplayShapes,
             HideRegularAssetBoneDisplayShapes = HideRegularAssetBoneDisplayShapes,
             Snapping = Snapping,
+            BuildHotbars = BuildHotbars,
             KeybindOverrides = Keybinds.Overrides
         };
 
         SavePreferencesState(state);
     }
 
+    internal string[][] BuildHotbars { get; set; } = [];
+
     /// <summary>
     /// Applies the language before startup UI exists, without applying ImGui preferences.
     /// </summary>
     public static void LoadLanguagePreference() => Localization.SetLanguage(LoadPreferencesState()?.Language);
+
+    /// <summary>Whether the path tracer was the saved renderer, read before the main window exists.</summary>
+    public static bool LoadRendererPreference() => LoadPreferencesState()?.UseNuxTRenderer ?? false;
 
     /// <summary>
     /// Loads preferences from disk. If no saved preferences exist, returns false
@@ -613,6 +622,7 @@ public class PreferencesPanel : UiPanel
         NumberOfBackupsToKeep = Math.Max(1, state.NumberOfBackupsToKeep);
         BackupIntervalMinutes = Math.Max(1, state.BackupIntervalMinutes);
         CopyWorkCameraIntoNewCameras = state.CopyWorkCameraIntoNewCameras;
+        UseNuxTRenderer = state.UseNuxTRenderer;
         Theme = state.Theme;
         ApplyUiScale(state.UiScale);
         Accent = state.Accent;
@@ -625,6 +635,7 @@ public class PreferencesPanel : UiPanel
         HideMineImatorBoneDisplayShapes = state.HideMineImatorBoneDisplayShapes;
         HideRegularAssetBoneDisplayShapes = state.HideRegularAssetBoneDisplayShapes;
         Snapping = state.Snapping ?? new SnapSettings();
+        BuildHotbars = state.BuildHotbars ?? [];
 
         return true;
     }
@@ -653,6 +664,7 @@ public class PreferencesPanel : UiPanel
         HideMineImatorBoneDisplayShapes = defaults.HideMineImatorBoneDisplayShapes;
         HideRegularAssetBoneDisplayShapes = defaults.HideRegularAssetBoneDisplayShapes;
         Snapping = defaults.Snapping;
+        BuildHotbars = defaults.BuildHotbars;
         Keybinds.Reset();
 
         // Re-apply styling and notify listeners so secondary windows stay in sync.
@@ -757,12 +769,14 @@ internal static class PreferencesDefaults
 /// </summary>
 public class PreferencesState
 {
+    public string[][] BuildHotbars { get; set; } = [];
     public string MinecraftVersion { get; set; } = PreferencesDefaults.GetDefaultMinecraftVersion();
     public int TargetFps { get; set; } = 60;
     public bool AutomaticBackups { get; set; } = true;
     public int NumberOfBackupsToKeep { get; set; } = 3;
     public int BackupIntervalMinutes { get; set; } = 5;
     public bool CopyWorkCameraIntoNewCameras { get; set; } = true;
+    public bool UseNuxTRenderer { get; set; }
     public PreferencesPanel.ThemeMode Theme { get; set; } = PreferencesPanel.ThemeMode.Darker;
     public float UiScale { get; set; } = 1f;
     public PreferencesPanel.AccentColor Accent { get; set; } = PreferencesPanel.AccentColor.Purple;

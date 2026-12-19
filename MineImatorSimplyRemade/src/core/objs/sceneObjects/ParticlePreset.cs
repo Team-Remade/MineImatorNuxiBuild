@@ -7,9 +7,16 @@ namespace MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 // Keep the Mine-imator parameter names and random ranges intact in project files.
 public sealed class ParticlePreset
 {
+    internal const string RigidBodyKey = "nuxi_rigid_body";
+    internal const string RestitutionKey = "nuxi_rigid_bounciness";
+    internal const string DestroyOnContactKey = "nuxi_destroy_on_scene_contact";
+    internal const string DeathSpawnerKey = "nuxi_death_spawner";
+    internal const string DeathDurationKey = "nuxi_death_duration";
+
     public JsonObject Document { get; }
     public JsonObject Settings => (JsonObject)Document["particles"]!;
     public JsonObject[] Types { get; }
+    internal TerrainDebris? Debris { get; }
 
     public ParticlePreset(JsonObject document)
     {
@@ -20,16 +27,26 @@ public sealed class ParticlePreset
         Types = types.Select(node => node as JsonObject ??
             throw new InvalidDataException("Particle types must be objects.")).ToArray();
         ValidateNumbers(Document);
-        if (Text(settings, "spawn_region_type", "box") is not ("sphere" or "cube" or "box"))
-            throw new InvalidDataException("Path-based particle regions are not supported.");
+        Debris = TerrainDebris.Read(Document);
+        if (Debris != null && (Types.Length != 1 || Text(Types[0], "temp_type") != TerrainDebris.Source))
+            throw new InvalidDataException("Terrain debris requires a single block particle type.");
+        if (Text(settings, "spawn_region_type", "box") is not ("sphere" or "cube" or "box" or "path"))
+            throw new InvalidDataException("Unknown particle spawn region type.");
         if (Text(settings, "bounding_box_type", "none") is not ("none" or "ground" or "spawn" or "custom"))
             throw new InvalidDataException("Unknown particle bounding box type.");
         foreach (JsonObject type in Types)
         {
+            _ = Flag(type, RigidBodyKey);
+            _ = Flag(type, DestroyOnContactKey);
+            _ = Text(type, DeathSpawnerKey);
+            if (Number(type, RestitutionKey, 0.35f) is < 0 or > 1)
+                throw new InvalidDataException("Particle rigid body bounciness must be between 0 and 1.");
+            if (Number(type, DeathDurationKey, 1) is < 0.05f or > 10)
+                throw new InvalidDataException("Follow-up emission duration must be between 0.05 and 10 seconds.");
             string source = Text(type, "temp_type", "template");
             if (source == "template")
                 _ = Sprite(Text(type, "sprite_template", "generic"));
-            else if (source != "templateobj")
+            else if (source != "templateobj" && !(source == TerrainDebris.Source && Debris != null))
                 throw new InvalidDataException($"Particle source '{source}' is not supported.");
             if (Text(type, "sprite_template_tex", "default") != "default")
                 throw new InvalidDataException("External particle texture packs are not supported.");

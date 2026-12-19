@@ -32,7 +32,7 @@ public static class ResourcePackMaterialTextures
     {
         if (ReferenceEquals(_gl, gl))
             foreach (uint texture in OwnedTextures)
-                gl.DeleteTexture(texture);
+                core.graphics.VeldridTextureAssets.Delete(gl, texture);
         _gl = gl;
         Packs.Clear();
         Textures.Clear();
@@ -352,11 +352,7 @@ public static class ResourcePackMaterialTextures
         try
         {
             gl.BindTexture(GLEnum.Texture2D, texture);
-            WithPixelStore(false, () =>
-            {
-                fixed (byte* pointer = data)
-                    gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8, (uint)width, (uint)height, 0, PixelFormat.Rgba, GLEnum.UnsignedByte, pointer);
-            });
+            WithPixelStore(false, () => core.graphics.VeldridTextureAssets.Upload(gl, texture, data, (uint)width, (uint)height));
             gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
             gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
             gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)GLEnum.Repeat);
@@ -364,7 +360,7 @@ public static class ResourcePackMaterialTextures
             OwnedTextures.Add(texture);
             return texture;
         }
-        catch { gl.DeleteTexture(texture); throw; }
+        catch { core.graphics.VeldridTextureAssets.Delete(gl, texture); throw; }
         finally { gl.BindTexture(GLEnum.Texture2D, (uint)binding); }
     }
 

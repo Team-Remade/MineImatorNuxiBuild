@@ -103,8 +103,13 @@ public static class NativeLibraryBootstrap
             }
 
             NativeLibrary.SetDllImportResolver(assembly, DllImportResolver);
+            Assembly joltAssembly = typeof(JoltPhysicsSharp.Foundation).Assembly;
             foreach (Assembly loadedAssembly in AppDomain.CurrentDomain.GetAssemblies())
             {
+                // Jolt registers its own resolver on first use and can find the already-loaded joltc.dll.
+                if (loadedAssembly == assembly || loadedAssembly == joltAssembly)
+                    continue;
+
                 try
                 {
                     NativeLibrary.SetDllImportResolver(loadedAssembly, DllImportResolver);

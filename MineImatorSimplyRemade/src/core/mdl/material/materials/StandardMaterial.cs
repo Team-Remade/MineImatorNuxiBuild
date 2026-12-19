@@ -24,6 +24,11 @@ public class StandardMaterial : Material
     public float Metallic;
     public float Roughness = 1f;
     public bool PbrEnabled = false;
+    public float Reflection;
+    public float Ior = 1.45f;
+    public float Transmission;
+    public float Specular = 0.5f;
+    public float RefractionDepth = 0.2f;
 
     /// <summary>Linear packed surface data: R = AO, G = roughness, B = metallic, A = height.</summary>
     public uint SurfaceTexture = 0;

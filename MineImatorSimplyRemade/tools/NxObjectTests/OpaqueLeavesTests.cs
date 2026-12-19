@@ -3,6 +3,7 @@ using System.Text.Json;
 using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using Silk.NET.OpenGL;
 
 internal static partial class Program
@@ -56,15 +57,12 @@ internal static partial class Program
 
     private static unsafe void OpaqueLeavesGraphics()
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        var window = glfw.CreateWindow(16, 16, "Opaque leaves regression", null, null);
-        Check(window != null, "OpenGL context");
+        // OpenGL 1.0 is the unversioned default request; drivers answer it with their newest compatibility context.
+        var glContext = SdlGlContext.TryCreate("Opaque leaves regression", 16, 16, 1, 0);
+        Check(glContext != null, "OpenGL context");
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
             var glField = typeof(TerrainAtlas).GetField("_gl", flags)!;
             object? previousGl = glField.GetValue(null);
@@ -142,8 +140,7 @@ internal static partial class Program
         }
         finally
         {
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 }

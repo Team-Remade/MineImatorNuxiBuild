@@ -56,7 +56,7 @@ internal static partial class Program
                 var accent = style.Colors[(int)ImGuiCol.CheckMark];
                 style.Alpha = 0.8f;
 
-                // Exercise window sizing without creating a GLFW window or GPU backend.
+                // Exercise window sizing without creating an SDL window or GPU backend.
                 var window = (Window)RuntimeHelpers.GetUninitializedObject(typeof(Window));
                 var fields = BindingFlags.Instance | BindingFlags.NonPublic;
                 typeof(Window).GetField("_unscaledStyle", fields)!.SetValue(window, baseline);

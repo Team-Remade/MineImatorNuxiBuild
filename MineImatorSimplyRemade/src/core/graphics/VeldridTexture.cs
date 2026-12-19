@@ -43,21 +43,20 @@ public class VeldridTexture : IDisposable
 
         var texture = gd.ResourceFactory.CreateTexture(texDesc);
 
-        unsafe
+        try
         {
-            fixed (byte* p = rgbaBytes)
+            unsafe
             {
-                gd.UpdateTexture(
-                    texture,
-                    (IntPtr)p,
-                    (uint)rgbaBytes.Length,
-                    0, 0, 0,
-                    width, height, 1,
-                    0, 0);
+                fixed (byte* p = rgbaBytes)
+                    gd.UpdateTexture(texture, (IntPtr)p, (uint)rgbaBytes.Length, 0, 0, 0, width, height, 1, 0, 0);
             }
+            return new VeldridTexture(gd, texture);
         }
-
-        return new VeldridTexture(gd, texture);
+        catch
+        {
+            texture.Dispose();
+            throw;
+        }
     }
 
     public static VeldridTexture LoadFromStream(GraphicsDevice gd, Stream stream, bool flipVertically = false)

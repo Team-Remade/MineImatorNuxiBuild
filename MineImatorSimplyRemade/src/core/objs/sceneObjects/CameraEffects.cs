@@ -16,7 +16,9 @@ public enum CameraEffectType
     Outline = 9,
     Pixelate = 10,
     HeatDistort = 11,
-    CinematicBars = 12
+    CinematicBars = 12,
+    Vhs = 13,
+    MotionBlur = 14
 }
 
 public class CinematicBarsSettings
@@ -105,6 +107,47 @@ public class HeatDistortSettings
     }
 }
 
+public class VhsSettings
+{
+    public float Distortion { get; set; } = 50f;
+    public float Noise { get; set; } = 50f;
+    public float Scanlines { get; set; } = 50f;
+    public float ChromaShift { get; set; } = 50f;
+
+    public VhsSettings Clone() => (VhsSettings)MemberwiseClone();
+
+    public static readonly (string Key, string Label, float Min, float Max)[] Controls =
+    [
+        ("distortion", "Distortion (%)", -100f, 100f),
+        ("noise", "Noise (%)", -100f, 100f),
+        ("scanlines", "Scanlines (%)", -100f, 100f),
+        ("chroma_shift", "Chroma Shift (%)", -300f, 300f)
+    ];
+
+    public float GetValue(string key) => key switch
+    {
+        "distortion" => Distortion,
+        "noise" => Noise,
+        "scanlines" => Scanlines,
+        "chroma_shift" => ChromaShift,
+        _ => throw new ArgumentOutOfRangeException(nameof(key), key, "Unknown VHS control.")
+    };
+
+    public void SetValue(string key, float value)
+    {
+        if (!float.IsFinite(value))
+            throw new ArgumentOutOfRangeException(nameof(value), value, "VHS values must be finite.");
+        switch (key)
+        {
+            case "distortion": Distortion = value; break;
+            case "noise": Noise = value; break;
+            case "scanlines": Scanlines = value; break;
+            case "chroma_shift": ChromaShift = value; break;
+            default: throw new ArgumentOutOfRangeException(nameof(key), key, "Unknown VHS control.");
+        }
+    }
+}
+
 public class PixelateSettings
 {
     public float Size { get; set; } = 8f;
@@ -149,6 +192,16 @@ public class OutlineSettings
     public BloomBlendMode BlendMode { get; set; }
 
     public OutlineSettings Clone() => (OutlineSettings)MemberwiseClone();
+
+    internal void Validate()
+    {
+        foreach (var control in Controls)
+        {
+            float value = GetValue(control.Key);
+            if (!float.IsFinite(value) || value < control.Min || value > control.Max)
+                throw new InvalidDataException($"Outline {control.Key} is outside its supported range.");
+        }
+    }
 
     public static readonly (string Key, string Label, float Min, float Max)[] Controls =
     [
@@ -545,6 +598,35 @@ public class FilmGrainSettings
     }
 }
 
+public class MotionBlurSettings
+{
+    public float ShutterAngle { get; set; } = 180f;
+
+    public MotionBlurSettings Clone() => (MotionBlurSettings)MemberwiseClone();
+
+    public static readonly (string Key, string Label, float Min, float Max)[] Controls =
+    [
+        ("shutter_angle", "Shutter Angle (degrees)", 0f, 360f)
+    ];
+
+    public float GetValue(string key) => key switch
+    {
+        "shutter_angle" => ShutterAngle,
+        _ => throw new ArgumentOutOfRangeException(nameof(key), key, "Unknown motion blur control.")
+    };
+
+    public void SetValue(string key, float value)
+    {
+        if (!float.IsFinite(value))
+            throw new ArgumentOutOfRangeException(nameof(value), value, "Motion blur values must be finite.");
+        switch (key)
+        {
+            case "shutter_angle": ShutterAngle = Math.Clamp(value, 0f, 360f); break;
+            default: throw new ArgumentOutOfRangeException(nameof(key), key, "Unknown motion blur control.");
+        }
+    }
+}
+
 public enum CameraShakeMode
 {
     Rotational = 0,
@@ -583,7 +665,9 @@ public class CameraEffect
     public DistortSettings Distort = new();
     public PixelateSettings Pixelate = new();
     public HeatDistortSettings HeatDistort = new();
+    public VhsSettings Vhs = new();
     public CinematicBarsSettings CinematicBars = new();
     public OutlineSettings Outline = new();
     public ColorCorrectionSettings ColorCorrection = new();
+    public MotionBlurSettings MotionBlur = new();
 }

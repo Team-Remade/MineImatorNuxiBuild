@@ -349,6 +349,8 @@ public static class ProjectSceneSerializer
             TextureOverridePath = pm.ToAssetReference(obj.TextureOverridePath),
             Position = ToProjectVec3(obj.Position),
             Rotation = ToProjectVec3(obj.Rotation),
+            BoneOffsetRotation = obj is MiBoneSceneObject { AuthoredOffsetRotation: { } offsetRotation }
+                ? ToProjectVec3(offsetRotation) : null,
             Scale = ToProjectVec3(obj.Scale),
             CopyConstraints = obj.CopyConstraints.Select(SerializeCopyConstraint).ToList(),
             Wiggle = obj is BoneSceneObject wiggleBone ? wiggleBone.Wiggle : null,
@@ -376,6 +378,7 @@ public static class ProjectSceneSerializer
             InheritPose = obj.InheritPose,
             ScaleResize = obj.ScaleResize,
             LockBend = obj.LockBend,
+            TagColor = obj.TagColor,
             // Preserve attachment if an internal part is restored as a regular library/fallback object.
             LockToBentHalf = obj is MiBoneSceneObject ? obj.LockBend > 0f : obj.LockToBentHalf,
             InheritBend = obj is MiBoneSceneObject bendSource ? bendSource.BendParameters?.InheritBend : null,
@@ -393,6 +396,7 @@ public static class ProjectSceneSerializer
             IncludeInFog = obj.IncludeInFog,
             AffectedByWind = obj.AffectedByWind,
             TerrainAffectedByWind = obj.TerrainAffectedByWind,
+            WaterAffectedByWind = obj.WaterAffectedByWind,
             RenderInHighQuality = obj.RenderInHighQuality,
             RenderInLowQuality = obj.RenderInLowQuality,
             RenderDepthOffset = obj.RenderDepthOffset,
@@ -403,10 +407,17 @@ public static class ProjectSceneSerializer
             TileX = obj.GetEffectiveTileX(),
             TileY = obj.GetEffectiveTileY(),
             TileZ = obj.GetEffectiveTileZ(),
+            SceneryRandomize = obj.SceneryRandomize,
+            SceneryCutout = obj.SceneryCutout,
+            BuildCells = obj.BuildCells,
+            DebrisSpawnerId = obj.DebrisSpawnerId,
             BlockMeshOriginVersion = 1,
             PrimitivePlaneOrientation = obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane"
                 ? obj.Visuals.OfType<PlaneMesh>().FirstOrDefault()?.Orientation ?? PlaneOrientation.XY
                 : PlaneOrientation.XY,
+            PrimitivePlaneSubdivisions = obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane"
+                ? obj.Visuals.OfType<PlaneMesh>().FirstOrDefault()?.Subdivisions ?? Math.Clamp(obj.PrimitivePlaneSubdivisions, 1, 256)
+                : 1,
             PrimitivePlaneFaceCamera = obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane"
                 ? obj.PrimitivePlaneFaceCamera
                 : false,
@@ -450,6 +461,11 @@ public static class ProjectSceneSerializer
             entry.Metallic = obj.MaterialSettings.Metallic;
             entry.Roughness = obj.MaterialSettings.Roughness;
             entry.PbrEnabled = obj.MaterialSettings.PbrEnabled;
+            entry.Reflection = obj.MaterialSettings.Reflection;
+            entry.Ior = obj.MaterialSettings.Ior;
+            entry.Transmission = obj.MaterialSettings.Transmission;
+            entry.Specular = obj.MaterialSettings.Specular;
+            entry.RefractionDepth = obj.MaterialSettings.RefractionDepth;
             entry.NormalStrength = obj.MaterialSettings.NormalStrength;
             entry.OcclusionStrength = obj.MaterialSettings.OcclusionStrength;
             entry.HeightScale = obj.MaterialSettings.HeightScale;
@@ -518,6 +534,7 @@ public static class ProjectSceneSerializer
             entry.ParticleSeed = particleSpawner.Seed;
             entry.ParticleFreeze = particleSpawner.Freeze;
             entry.ParticleAttractorObjectId = particleSpawner.AttractorObjectId;
+            entry.ParticleSpawnRegionPathObjectId = particleSpawner.SpawnRegionPathObjectId;
             entry.ParticleAttractorForce = particleSpawner.AttractorForce;
             entry.ParticleLibraryEntryId = particleSpawner.ParticleLibraryEntryId;
             entry.ParticleLibraryDisplayName = particleSpawner.ParticleLibraryDisplayName;
@@ -554,6 +571,7 @@ public static class ProjectSceneSerializer
         if (obj is BoneSceneObject bone)
         {
             entry.BoneName = bone.BoneName;
+            entry.ExcludeFromRagdoll = bone.ExcludeFromRagdoll;
             entry.BoneEndOffset = bone.EndOffset is { } endOffset ? ToProjectVec3(endOffset) : null;
             entry.BoneConstraints = bone.Constraints.Select(SerializeBoneConstraint).ToList();
         }
@@ -593,7 +611,11 @@ public static class ProjectSceneSerializer
             entry.LightRange = light.LightRange;
             entry.LightIndirectEnergy = light.LightIndirectEnergy;
             entry.LightSpecular = light.LightSpecular;
+            entry.LightSize = light.LightSize;
+            entry.LightFadeSize = light.LightFadeSize;
+            entry.LightRealisticFalloff = light.LightRealisticFalloff;
             entry.LightShadowEnabled = light.LightShadowEnabled;
+            entry.FillLightShadowEnabled = light.FillLightShadowEnabled;
             entry.LightType = (int)light.Type;
             entry.LightSpotAngle = light.LightSpotAngle;
             entry.LightSpotBlend = light.LightSpotBlend;
@@ -819,8 +841,15 @@ public static class ProjectSceneSerializer
         if (entry.SpawnCategory == "Scenery")
         {
             string resolved = ResolveSourcePath(entry);
+            if (entry.BuildCells is { } cells)
+                return spawnMenu.SpawnBuildStructure(resolved, entry.ResourcePackId, cells);
+            if (entry.SceneryCutout is { } cutout)
+                return spawnMenu.SpawnSchematicCutout(resolved, entry.ResourcePackId, cutout);
             if (File.Exists(resolved))
-                return spawnMenu.SpawnSchematicFromPath(resolved, entry.ResourcePackId);
+                return spawnMenu.SpawnSchematicFromPath(resolved, entry.ResourcePackId,
+                    Math.Clamp(entry.TileX, 1, SceneObject.MaxTilesPerAxis),
+                    Math.Clamp(entry.TileY, 1, SceneObject.MaxTilesPerAxis),
+                    Math.Clamp(entry.TileZ, 1, SceneObject.MaxTilesPerAxis), entry.SceneryRandomize);
             return null;
         }
 
@@ -905,6 +934,12 @@ public static class ProjectSceneSerializer
 
     private static void ApplyEntryToObject(SceneObject obj, ProjectSceneObjectEntry entry, SpawnMenu? spawnMenu)
     {
+        if (spawnMenu?.Gl != null && (obj.BuildCells != null || entry.BuildCells != null) &&
+            (obj.BuildCells == null || entry.BuildCells == null || !obj.BuildCells.SequenceEqual(entry.BuildCells)))
+            spawnMenu.RebuildBuildStructure(obj, ResolveSourcePath(entry), entry.ResourcePackId, entry.BuildCells);
+        if (obj.SceneryCutout != null && entry.SceneryCutout is { } region && obj.SceneryCutout != region &&
+            spawnMenu?.Gl != null)
+            spawnMenu.RebuildTerrainCutout(obj, ResolveSourcePath(entry), entry.ResourcePackId, region);
         string resourcePackStack = MinecraftDataLoader.NormalizeResourcePackStack(entry.ResourcePackId);
         bool resourcePackChanged = !string.Equals(
             MinecraftDataLoader.NormalizeResourcePackStack(obj.ResourcePackId), resourcePackStack, StringComparison.Ordinal);
@@ -954,7 +989,10 @@ public static class ProjectSceneSerializer
         }
 
         obj.SetLocalPosition(ToVec3(entry.Position));
-        obj.SetLocalRotation(ToVec3(entry.Rotation));
+        if (obj is MiBoneSceneObject rotationBone && entry.BoneOffsetRotation is { } offsetRotation)
+            rotationBone.OffsetRotation = ToVec3(offsetRotation);
+        else
+            obj.SetLocalRotation(ToVec3(entry.Rotation));
         obj.SetLocalScale(ToVec3(entry.Scale));
         obj.WiggleRig = entry.WiggleRig ?? new();
         obj.WiggleCollider = entry.WiggleCollider ?? new();
@@ -964,6 +1002,14 @@ public static class ProjectSceneSerializer
         {
             modifier.ClothBake?.Validate();
             modifier.RigidBodyBake?.Validate();
+            if (modifier.RagdollBakes is { } ragdoll)
+            {
+                if (ragdoll.Count == 0 || ragdoll.Count > RigidBodySimulation.MaxBodies || ragdoll.Values.Any(b => b == null))
+                    throw new InvalidDataException("Invalid saved ragdoll bake.");
+                foreach (var bake in ragdoll.Values) bake.Validate();
+                if (ragdoll.Values.Sum(b => (long)b.Frames.Length * (b.BendFrames == null ? 16 : 19) * sizeof(float)) > RigidBodyBake.MaxBytes)
+                    throw new InvalidDataException("Saved ragdoll bake exceeds the supported size.");
+            }
         }
         if (entry.CopyConstraints != null)
         {
@@ -978,6 +1024,7 @@ public static class ProjectSceneSerializer
             bone.Wiggle.Validate();
             entry.WiggleBake?.Validate();
             bone.WiggleBake = entry.WiggleBake;
+            bone.ExcludeFromRagdoll = entry.ExcludeFromRagdoll;
             bone.SetEvaluatedWiggleWorld(null);
             if (entry.BoneName != null)
                 bone.BoneName = entry.BoneName;
@@ -1026,6 +1073,7 @@ public static class ProjectSceneSerializer
                 obj.LockBend = entry.LockBend.Value;
         }
         obj.LockToBentHalf = entry.LockToBentHalf ?? (entry.LockBend ?? 1f) > 0f;
+        obj.TagColor = entry.TagColor;
         obj.PivotOffsetInheritsModelOrigin = entry.PivotOffsetInheritsModelOrigin;
         obj.InheritPivotOffset = entry.InheritPivotOffset;
         obj.InheritVisibility = entry.InheritVisibility;
@@ -1040,6 +1088,7 @@ public static class ProjectSceneSerializer
         obj.IncludeInFog = entry.IncludeInFog;
         obj.AffectedByWind = entry.AffectedByWind;
         obj.TerrainAffectedByWind = entry.TerrainAffectedByWind;
+        obj.WaterAffectedByWind = entry.WaterAffectedByWind;
         obj.RenderInHighQuality = entry.RenderInHighQuality;
         obj.RenderInLowQuality = entry.RenderInLowQuality;
         obj.RenderDepthOffset = entry.RenderDepthOffset;
@@ -1050,6 +1099,10 @@ public static class ProjectSceneSerializer
         obj.TileX = entry.TileX;
         obj.TileY = entry.TileY;
         obj.TileZ = entry.TileZ;
+        obj.SceneryRandomize = entry.SceneryRandomize;
+        obj.SceneryCutout = entry.SceneryCutout;
+        obj.BuildCells = entry.BuildCells;
+        obj.DebrisSpawnerId = entry.DebrisSpawnerId;
         obj.ItemTileKey = entry.ItemTileKey;
         obj.ItemBounce = entry.ItemBounce;
         obj.ItemSpin = entry.ItemSpin;
@@ -1092,6 +1145,7 @@ public static class ProjectSceneSerializer
             particleSpawner.Seed = entry.ParticleSeed;
             particleSpawner.Freeze = entry.ParticleFreeze;
             particleSpawner.AttractorObjectId = entry.ParticleAttractorObjectId;
+            particleSpawner.SpawnRegionPathObjectId = entry.ParticleSpawnRegionPathObjectId ?? "";
             particleSpawner.AttractorForce = entry.ParticleAttractorForce;
             particleSpawner.ParticleLibraryEntryId = entry.ParticleLibraryEntryId ?? "";
             particleSpawner.ParticleLibraryDisplayName = entry.ParticleLibraryDisplayName ?? "";
@@ -1130,9 +1184,13 @@ public static class ProjectSceneSerializer
 
         if (obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane")
         {
+            obj.PrimitivePlaneSubdivisions = Math.Clamp(entry.PrimitivePlaneSubdivisions, 1, 256);
             var planeMesh = obj.Visuals.OfType<PlaneMesh>().FirstOrDefault();
             if (planeMesh != null)
+            {
                 planeMesh.SetOrientation(entry.PrimitivePlaneOrientation);
+                planeMesh.SetSubdivisions(obj.PrimitivePlaneSubdivisions);
+            }
             obj.PrimitivePlaneFaceCamera = entry.PrimitivePlaneFaceCamera;
         }
 
@@ -1219,6 +1277,11 @@ public static class ProjectSceneSerializer
             material.Metallic = entry.Metallic;
             material.Roughness = entry.Roughness;
             material.PbrEnabled = entry.PbrEnabled;
+            material.Reflection = float.IsFinite(entry.Reflection) ? Math.Clamp(entry.Reflection, 0f, 1f) : 0f;
+            material.Ior = float.IsFinite(entry.Ior) ? Math.Clamp(entry.Ior, 1f, 4f) : 1.45f;
+            material.Transmission = float.IsFinite(entry.Transmission) ? Math.Clamp(entry.Transmission, 0f, 1f) : 0f;
+            material.Specular = float.IsFinite(entry.Specular) ? Math.Clamp(entry.Specular, 0f, 1f) : 0.5f;
+            material.RefractionDepth = float.IsFinite(entry.RefractionDepth) ? Math.Clamp(entry.RefractionDepth, 0f, 16f) : 0.2f;
             material.NormalStrength = Math.Clamp(entry.NormalStrength, 0f, 2f);
             material.OcclusionStrength = Math.Clamp(entry.OcclusionStrength, 0f, 1f);
             material.HeightScale = Math.Clamp(entry.HeightScale, 0f, 0.1f);
@@ -1321,7 +1384,11 @@ public static class ProjectSceneSerializer
             light.LightRange = entry.LightRange;
             light.LightIndirectEnergy = entry.LightIndirectEnergy;
             light.LightSpecular = entry.LightSpecular;
+            light.LightSize = entry.LightSize;
+            light.LightFadeSize = entry.LightFadeSize;
+            light.LightRealisticFalloff = entry.LightRealisticFalloff;
             light.LightShadowEnabled = entry.LightShadowEnabled;
+            light.FillLightShadowEnabled = entry.FillLightShadowEnabled;
             light.Type = (LightType)entry.LightType;
             light.LightSpotAngle = entry.LightSpotAngle;
             light.LightSpotBlend = entry.LightSpotBlend;
@@ -1333,6 +1400,8 @@ public static class ProjectSceneSerializer
 
     private static void ClearScene(Viewport viewport)
     {
+        foreach (var spawner in Viewport.EnumerateClothObjects(viewport.SceneObjects).OfType<ParticleSpawnerSceneObject>().ToArray())
+            spawner.ResetRuntime();
         foreach (var mesh in viewport.SceneObjects.ToList().SelectMany(obj => obj.GetMeshInstancesRecursively()))
         {
             mesh.Dispose();
@@ -1478,6 +1547,8 @@ public static class ProjectSceneSerializer
 
     internal static void RemapObjectReferences(SceneObject obj, IReadOnlyDictionary<string, string> objectIds)
     {
+        if (!string.IsNullOrEmpty(obj.DebrisSpawnerId))
+            obj.DebrisSpawnerId = objectIds.TryGetValue(obj.DebrisSpawnerId, out string? debrisId) ? debrisId : "";
         for (int i = 0; i < obj.Modifiers.Count; i++)
         {
             if (objectIds.TryGetValue(obj.Modifiers[i].PathObjectId, out string? modifierPathId))
@@ -1495,9 +1566,17 @@ public static class ProjectSceneSerializer
         }
         if (!string.IsNullOrEmpty(obj.PathFollowObjectId) && objectIds.TryGetValue(obj.PathFollowObjectId, out string? pathId))
             obj.PathFollowObjectId = pathId;
-        if (obj is ParticleSpawnerSceneObject particle &&
-            objectIds.TryGetValue(particle.AttractorObjectId, out string? attractorId))
-            particle.AttractorObjectId = attractorId;
+        if (obj is ParticleSpawnerSceneObject particle)
+        {
+            if (objectIds.TryGetValue(particle.AttractorObjectId, out string? attractorId))
+                particle.AttractorObjectId = attractorId;
+            if (objectIds.TryGetValue(particle.SpawnRegionPathObjectId, out string? regionPathId))
+                particle.SpawnRegionPathObjectId = regionPathId;
+            if (particle.Preset?["particles"]?["types"] is System.Text.Json.Nodes.JsonArray types)
+                foreach (var type in types.OfType<System.Text.Json.Nodes.JsonObject>())
+                    if (objectIds.TryGetValue(ParticlePreset.Text(type, ParticlePreset.DeathSpawnerKey), out string? spawnerId))
+                        type[ParticlePreset.DeathSpawnerKey] = spawnerId;
+        }
         if (objectIds.TryGetValue(obj.CameraTextureObjectId, out string? cameraId))
             obj.CameraTextureObjectId = cameraId;
         foreach (var pair in obj.Keyframes)
@@ -1559,9 +1638,11 @@ public static class ProjectSceneSerializer
             Distort = effect.Distort.Clone(),
             Pixelate = effect.Pixelate.Clone(),
             HeatDistort = effect.HeatDistort.Clone(),
+            Vhs = effect.Vhs.Clone(),
             CinematicBars = effect.CinematicBars.Clone(),
             Outline = effect.Outline.Clone(),
             ColorCorrection = effect.ColorCorrection.Clone(),
+            MotionBlur = new ProjectMotionBlurSettings { ShutterAngle = effect.MotionBlur.ShutterAngle },
             Shake = new ProjectCameraShakeSettings
             {
                 Mode = effect.Shake.Mode,
@@ -1595,9 +1676,11 @@ public static class ProjectSceneSerializer
             Distort = effect.Distort?.Clone() ?? new DistortSettings(),
             Pixelate = effect.Pixelate?.Clone() ?? new PixelateSettings(),
             HeatDistort = effect.HeatDistort?.Clone() ?? new HeatDistortSettings(),
+            Vhs = effect.Vhs?.Clone() ?? new VhsSettings(),
             CinematicBars = effect.CinematicBars?.Clone() ?? new CinematicBarsSettings(),
             Outline = effect.Outline?.Clone() ?? new OutlineSettings(),
             ColorCorrection = effect.ColorCorrection?.Clone() ?? new ColorCorrectionSettings(),
+            MotionBlur = new MotionBlurSettings { ShutterAngle = effect.MotionBlur?.ShutterAngle ?? 180f },
             Shake = new CameraShakeSettings
             {
                 Mode = effect.Shake?.Mode ?? CameraShakeMode.Both,

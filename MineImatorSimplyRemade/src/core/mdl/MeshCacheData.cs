@@ -366,6 +366,11 @@ internal sealed class MeshCacheData
             if (version != null && !string.Equals(Path.GetFileName(root), version, StringComparison.Ordinal))
                 root = Path.Combine(Path.GetDirectoryName(root)!, version);
             string path = Path.Combine(root, "meshcache-atlas.json");
+            if (!File.Exists(path) && version != null)
+            {
+                string minecraftRoot = Path.GetDirectoryName(Path.GetDirectoryName(root)!)!;
+                path = Path.Combine(minecraftRoot, "meshcache-atlases", version + ".json");
+            }
             var document = JsonNode.Parse(File.ReadAllText(path))?.AsObject() ??
                 throw new InvalidDataException("Invalid meshcache atlas metadata.");
             if (document["version"]?.GetValue<string>() != (version ?? Path.GetFileName(root)))

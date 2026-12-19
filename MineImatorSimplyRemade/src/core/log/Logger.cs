@@ -15,6 +15,8 @@ public static class Logger
     private static StreamWriter? _writer;
     private static TextWriter? _originalOut;
     private static TextWriter? _originalError;
+    private static TextWriter? _consoleOut;
+    private static TextWriter? _consoleError;
     private static bool _initialized;
 
     public static string LogDirectory { get; private set; } = string.Empty;
@@ -47,6 +49,14 @@ public static class Logger
         CrashReportsDirectory = Path.Combine(baseDir, "crash-reports");
         LatestLogPath = Path.Combine(LogDirectory, "latest.log");
 
+        _originalOut = Console.Out;
+        _originalError = Console.Error;
+        if (WindowsLogConsole.IsAvailable)
+        {
+            _consoleOut = _originalOut;
+            _consoleError = _originalError;
+        }
+
         try
         {
             Directory.CreateDirectory(LogDirectory);
@@ -59,11 +69,8 @@ public static class Logger
                 AutoFlush = true
             };
 
-            _originalOut = Console.Out;
-            _originalError = Console.Error;
-
-            Console.SetOut(new TeeTextWriter(_originalOut, line => WriteLine("INFO", line)));
-            Console.SetError(new TeeTextWriter(_originalError, line => WriteLine("ERROR", line)));
+            Console.SetOut(new TeeTextWriter(_originalOut, line => WriteLineCore("INFO", line, mirrorToConsole: false)));
+            Console.SetError(new TeeTextWriter(_originalError, line => WriteLineCore("ERROR", line, mirrorToConsole: false)));
 
             WriteLine("INFO", "==== Mine Imator Nuxi starting ====");
             WriteLine("INFO", $"App version: {typeof(Logger).Assembly.GetName().Version}");
@@ -101,6 +108,11 @@ public static class Logger
 
     public static void WriteLine(string level, string? message)
     {
+        WriteLineCore(level, message, mirrorToConsole: true);
+    }
+
+    private static void WriteLineCore(string level, string? message, bool mirrorToConsole)
+    {
         if (message == null)
             return;
 
@@ -115,6 +127,21 @@ public static class Logger
             catch
             {
                 // Never let a logging failure crash the app.
+            }
+
+            if (mirrorToConsole)
+            {
+                try
+                {
+                    TextWriter? console = string.Equals(level, "ERROR", StringComparison.OrdinalIgnoreCase)
+                        ? _consoleError
+                        : _consoleOut;
+                    console?.WriteLine(line);
+                }
+                catch
+                {
+                    // Never let console output failures crash the app.
+                }
             }
         }
     }
@@ -182,6 +209,8 @@ public static class Logger
         if (_originalError != null)
             Console.SetError(_originalError);
 
+        _consoleOut = null;
+        _consoleError = null;
         _initialized = false;
     }
 }

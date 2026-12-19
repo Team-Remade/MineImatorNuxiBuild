@@ -9,6 +9,7 @@ using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -251,6 +252,7 @@ internal static partial class Program
         singleton.SetValue(null, timeline);
         ProjectManager.Instance.Manifest.Settings = new() { Wiggle = new() { Preroll = 0 } };
         var update = typeof(Viewport).GetMethod("UpdateWiggle", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var updateWithSamplingState = typeof(Viewport).GetMethod("UpdateWiggleWithSamplingState", BindingFlags.Instance | BindingFlags.NonPublic)!;
         void Seek(int frame)
         {
             typeof(Timeline).GetField("_currentFrame", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(timeline, frame);
@@ -276,7 +278,7 @@ internal static partial class Program
             {
                 Seek(frame);
                 InverseKinematicsSolver.Evaluate(viewport.SceneObjects);
-                update.Invoke(viewport, [true]);
+                update.Invoke(viewport, [false]);
             }
             At(10); var pose = bone.GetWorldMatrixNoPivot();
             var bendPose = bone.GetEvaluatedEditableBendAngle();
@@ -286,6 +288,15 @@ internal static partial class Program
             Near(bendPose, bone.GetEvaluatedEditableBendAngle(), "Backward seeking reproduces saved bend angles");
             Near(endpoint, bone.GetEndWorldPosition(), "Saved bend and world transform reproduce the actual endpoint");
             Check(MathF.Abs(bendPose.x - bone.GetEditableBendAngle().x) > 0.1f, "Baked bend contains secondary motion, not authored angles");
+            var bakedSettings = bone.Wiggle;
+            var savedBake = bone.WiggleBake;
+            bone.Wiggle = bone.Wiggle with { Tail = bone.Wiggle.Tail with { Damping = bone.Wiggle.Tail.Damping + 1 } };
+            update.Invoke(viewport, [false]);
+            Check(viewport.WiggleError == null, "Stale saved poses fall back to live simulation");
+            Check(ReferenceEquals(savedBake, bone.WiggleBake),
+                "Fallback does not alter stale saved settings or frames");
+            bone.Wiggle = bakedSettings;
+            At(10);
             var signature = typeof(Viewport).GetMethod("ComputeShadowCacheSignature", BindingFlags.Instance | BindingFlags.NonPublic)!;
             int before = (int)signature.Invoke(viewport, [viewport.SceneObjects, false])!;
             At(20);
@@ -327,11 +338,46 @@ internal static partial class Program
             Check(!viewport.IsWiggleBaking && viewport.WiggleError != null && ReferenceEquals(saved, bone.WiggleBake),
                 "Failed bake is reported and keeps previous frames");
             bone.EndOffset = vec3.UnitY;
+            ProjectManager.Instance.Manifest.Settings.WiggleBakeRange = new(6, 14);
+            Check(viewport.BakeWiggle(), "Wiggle starts a limited bake");
+            while (viewport.IsWiggleBaking) viewport.AdvanceWiggleBake();
+            Check(viewport.WiggleError == null, "Limited wiggle bake succeeds: " + viewport.WiggleError);
+            Equal(6, bone.WiggleBake!.StartFrame, "Wiggle records its nonzero start");
+            Equal(9, bone.WiggleBake.Frames.Length, "Wiggle includes both selected endpoints");
+            At(14);
+            var finalWorld = bone.GetWorldMatrixNoPivot();
+            var finalBend = bone.GetEvaluatedEditableBendAngle();
+            At(18);
+            Equal(finalWorld, bone.GetWorldMatrixNoPivot(), "Wiggle holds its final world transform");
+            Near(finalBend, bone.GetEvaluatedEditableBendAngle(), "Wiggle holds its final bend");
+            At(5);
+            Check(bone.EvaluatedWiggleWorld == null, "Wiggle uses the authored pose before start");
             viewport.ClearWiggleBake();
             Check(bone.WiggleBake == null, "Clear removes saved frames");
-            bool rejected = false;
-            try { At(0); } catch (TargetInvocationException ex) when (ex.InnerException is InvalidDataException) { rejected = true; }
-            Check(rejected, "Export/cloth sampling rejects unbaked wiggle rather than silently exporting a rigid pose");
+            var samplerType = typeof(Viewport).Assembly.GetType("MineImatorSimplyRemade.core.ui.Panels.WiggleSamplingState")!;
+            object NewSampler() => Activator.CreateInstance(samplerType, nonPublic: true)!;
+            void SampleJobFrame(int frame, object sampler)
+            {
+                Seek(frame);
+                InverseKinematicsSolver.Evaluate(viewport.SceneObjects);
+                updateWithSamplingState.Invoke(viewport, [true, sampler]);
+            }
+            var renderSampler = NewSampler();
+            for (int frame = 0; frame <= 20; frame++) SampleJobFrame(frame, renderSampler);
+            var renderBend = bone.GetEvaluatedEditableBendAngle();
+            Check(renderBend.x < bone.GetEditableBendAngle().x,
+                "Unbaked animation sampling simulates secondary bend motion");
+            var repeatedPose = bone.GetWorldMatrixNoPivot();
+            var simulationField = samplerType.GetField("Simulation", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var renderSimulation = simulationField.GetValue(renderSampler);
+            SampleJobFrame(20, renderSampler);
+            Equal(repeatedPose, bone.GetWorldMatrixNoPivot(), "Repeated progressive samples reuse the same frame pose");
+            Check(ReferenceEquals(renderSimulation, simulationField.GetValue(renderSampler)),
+                "Repeated progressive samples keep the same job-local simulation");
+            var repeatedSampler = NewSampler();
+            for (int frame = 0; frame <= 20; frame++) SampleJobFrame(frame, repeatedSampler);
+            Near(renderBend, bone.GetEvaluatedEditableBendAngle(), "Independent sampling sessions restart deterministically");
+            Check(viewport.WiggleError == null, "Successful unbaked job sampling clears earlier Wiggle errors");
             Seek(0);
             InverseKinematicsSolver.Evaluate(viewport.SceneObjects);
             update.Invoke(viewport, [false]);
@@ -445,18 +491,11 @@ internal static partial class Program
 
     private static unsafe void WiggleGraphics(Fixture fixture)
         {
-            using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-            Check(glfw.Init(), "GLFW initialization");
-            glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-            glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-            glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-            glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-            var window = glfw.CreateWindow(64, 64, "Wiggle GPU regression", null, null);
-            Check(window != null, "OpenGL context");
+            var glContext = SdlGlContext.TryCreate("Wiggle GPU regression", 64, 64);
+            Check(glContext != null, "OpenGL context");
             try
             {
-                glfw.MakeContextCurrent(window);
-                using var gl = Silk.NET.OpenGL.GL.GetApi(glfw.GetProcAddress);
+                using var gl = glContext!.CreateGL();
                 using var preview = new PreviewRenderer(gl, 160) { Distance = 3, AutoRotateSpeed = 0 };
                 var bone = WiggleBone();
                 using var mesh = new Mesh(gl, [new(-0.15f, 0, 0), new(0.15f, 0, 0), new(0.15f, 1, 0), new(-0.15f, 1, 0)],
@@ -511,6 +550,6 @@ internal static partial class Program
                 Check(rigid.SequenceEqual(Render()), "Resetting wiggle restores exact authored bend pixels");
                 Equal(Silk.NET.OpenGL.GLEnum.NoError, gl.GetError(), "Wiggle rendering has no OpenGL errors");
             }
-            finally { glfw.DestroyWindow(window); glfw.Terminate(); }
+            finally { glContext!.Dispose(); }
         }
 }

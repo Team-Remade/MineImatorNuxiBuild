@@ -27,12 +27,7 @@ public partial class Viewport
             if (!effect.Enabled || effect.Type != CameraEffectType.Outline)
                 continue;
             var settings = effect.Outline;
-            foreach (var control in OutlineSettings.Controls)
-            {
-                float value = settings.GetValue(control.Key);
-                if (!float.IsFinite(value) || value < control.Min || value > control.Max)
-                    throw new InvalidDataException($"Outline {control.Key} is outside its supported range.");
-            }
+            settings.Validate();
             if (settings.Strength == 0f || settings.Radius == 0f)
                 continue;
             if (_outlineShader == null)

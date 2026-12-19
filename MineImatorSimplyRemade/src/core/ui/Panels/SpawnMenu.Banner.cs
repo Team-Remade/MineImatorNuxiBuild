@@ -217,16 +217,57 @@ public partial class SpawnMenu
         IReadOnlyList<BannerPatternLayer> layers)
     {
         var root = BuildBannerModel(entry.FilePath, applyPattern: true, baseColor, layers);
-        if (root == null) return null;
-        int nextNumber = GetNextAvailableObjectNumber(entry.Name);
-        root.Name = nextNumber > 1 ? $"{entry.Name}{nextNumber}" : entry.Name;
-        root.ObjectType = entry.Name;
+        return root == null ? null : RegisterBannerProp(root, entry.Name, _bannerEditorResourcePack);
+    }
+
+    private SceneObject RegisterBannerProp(SceneObject root, string name, string resourcePackId)
+    {
+        int nextNumber = GetNextAvailableObjectNumber(name);
+        root.Name = nextNumber > 1 ? $"{name}{nextNumber}" : name;
+        root.ObjectType = name;
         root.SpawnCategory = "Props";
-        root.ResourcePackId = MinecraftDataLoader.NormalizeResourcePackStack(_bannerEditorResourcePack);
+        root.ResourcePackId = MinecraftDataLoader.NormalizeResourcePackStack(resourcePackId);
         root.PivotOffset = GlmSharp.vec3.Zero;
         root.AssignObjectId();
         Viewport?.SceneObjects.Add(root);
         return root;
+    }
+
+    private static readonly IReadOnlyList<BlockVariantEntry> BannerSpawnVariants = [new()];
+
+    private IReadOnlyList<BlockVariantEntry> GetSpawnBlockVariants(string blockName) =>
+        GetBlockBannerModel(blockName) != null
+            ? BannerSpawnVariants
+            : BlockRegistry.GetVariants(blockName, _spawnResourcePackId);
+
+    private static string? GetBlockBannerModel(string blockName)
+    {
+        const string wallSuffix = "_wall_banner", standingSuffix = "_banner";
+        bool wall = blockName.EndsWith(wallSuffix, StringComparison.Ordinal);
+        string suffix = wall ? wallSuffix : standingSuffix;
+        return blockName.EndsWith(suffix, StringComparison.Ordinal) &&
+               BannerPatternSystem.Colors.Contains(blockName[..^suffix.Length], StringComparer.Ordinal)
+            ? wall ? "wall_banner" : "standing_banner"
+            : null;
+    }
+
+    private SceneObject? BuildBlockBanner(string blockName, string model)
+    {
+        SceneObject? root = null;
+        try
+        {
+            root = BuildBannerModel(model)
+                ?? throw new InvalidDataException($"The bundled {model} model could not be loaded.");
+            BannerPatternSystem.ApplyToScene(root, BannerPatternSystem.BaseColorForBlock(blockName), []);
+            return root;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            if (root != null) DisposeModelGeometry(root);
+            _objectImportError = $"Failed to load {blockName}: {ex.Message}";
+            Console.Error.WriteLine(_objectImportError);
+            return null;
+        }
     }
 
     private void DisposeBannerPatternEditorPreview()

@@ -105,10 +105,11 @@ public partial class PropertiesPanel
         }
         if (fluid.Bake is { } bake)
             UiText.Wrapped(fluid.HasValidBake(Timeline?.Framerate ?? 30f)
-                ? Localization.Format("text.rigid_body.fluid_baked", bake.Frames.Length - 1)
+                ? Localization.Format("text.rigid_body.baked_range", bake.StartFrame, bake.StartFrame + bake.Frames.Length - 1)
                 : Localization.T("text.rigid_body.fluid_stale"));
         ImGui.TextDisabled($"Active particles: {fluid.Particles.Count}");
         if (ImGui.Button("Restart Fluid"))
             fluid.ResetRuntime();
+        DrawRigidBodyWorld();
     }
 }

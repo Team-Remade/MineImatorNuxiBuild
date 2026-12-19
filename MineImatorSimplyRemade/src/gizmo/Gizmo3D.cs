@@ -236,54 +236,6 @@ internal static class GizmoMath
         return result;
     }
 
-    /// <summary>
-    /// Decompose Euler YXZ angles from a pure-rotation mat4 (column-major GlmSharp).
-    /// The convention matches SceneObject: Rotation = (pitch/X, yaw/Y, roll/Z) in radians,
-    /// applied as  Rz * Ry * Rx.
-    /// </summary>
-    public static vec3 MatrixToEulerYXZ(mat4 m)
-    {
-        // Extract Euler (x, y, z) for R = Rz*Ry*Rx (GlmSharp column-major, mCR where C=col, R=row).
-        // GetLocalMatrix builds rotation as rz * ry * rx  →  R = Rz*Ry*Rx.
-        //
-        // Expanding R = Rz*Ry*Rx gives the following key elements:
-        //   m.m02 (col 0, row 2) = -sin(y)
-        //   m.m12 (col 1, row 2) =  cos(y)*sin(x)
-        //   m.m22 (col 2, row 2) =  cos(y)*cos(x)
-        //   m.m01 (col 0, row 1) =  cos(y)*sin(z)
-        //   m.m00 (col 0, row 0) =  cos(y)*cos(z)
-        float yaw   = MathF.Asin(-Math.Clamp(m.m02, -1f, 1f));   // Y = asin(-m02)
-        float pitch, roll;
-        // The gimbal-lock (y ~= +/-90 deg) fallback below pins roll = 0 and folds the
-        // remaining rotation into pitch, which is only an EXACT reconstruction of the
-        // original matrix when cos(y) is truly zero. Away from the exact pole, forcing
-        // roll = 0 introduces real error (rotates the object rather than just relabeling
-        // the same rotation). A loose threshold like 0.9999 (~0.81 degrees from the pole)
-        // made that error region wide enough to be hit by ordinary gizmo drags starting
-        // from a bone that is exactly at the pole (e.g. a Minecraft-style GLB rig bone),
-        // producing a visible rotation "flip" as soon as the user began rotating: the
-        // reconstructed matrix would be measurably wrong while inside that ~0.81 degree
-        // band, then jump back to correct once the drag crossed the threshold. Using a
-        // tight epsilon keeps the fallback restricted to the true singularity, where the
-        // general formulas below are numerically unstable, while letting the exact
-        // atan2-based formulas (which remain well-conditioned to within a small fraction
-        // of a degree of the pole) handle everything else continuously and exactly.
-        const float PoleEpsilon = 1e-6f;
-        if (MathF.Abs(m.m02) < 1f - PoleEpsilon)
-        {
-            pitch = MathF.Atan2(m.m12, m.m22);   // X = atan2(cos(y)*sin(x), cos(y)*cos(x))
-            roll  = MathF.Atan2(m.m01, m.m00);   // Z = atan2(cos(y)*sin(z), cos(y)*cos(z))
-        }
-        else
-        {
-            // Gimbal lock (y ≈ ±90°): x and z are coupled; convention: z = 0.
-            // At y=±90°: m.m11 = cos(z-x), m.m21 = sin(z-x)  → x = atan2(-m21, m11) with z=0.
-            pitch = MathF.Atan2(-m.m21, m.m11);
-            roll  = 0;
-        }
-        return new vec3(pitch, yaw, roll);
-    }
-
     /// <summary>Extract scale from the upper-left 3×3 (column lengths). mCR convention.</summary>
     public static vec3 ExtractScale(mat4 m)
     {
@@ -386,7 +338,7 @@ public class Gizmo3D : IDisposable
     {
         public uint Vao;
         public uint Vbo;
-        public int  VertexCount;
+        public vec3[] Vertices;
         public bool IsLines;       // true = GL_LINES, false = GL_TRIANGLES
         public vec4 NormalColor;
         public vec4 HighlightColor;
@@ -399,6 +351,8 @@ public class Gizmo3D : IDisposable
     private GizmoPart[] _scaleGizmo      = new GizmoPart[3];
     private GizmoPart[] _scalePlaneGizmo = new GizmoPart[3];
     private GizmoPart[] _axisGizmo       = new GizmoPart[3];
+    private GizmoPart _selectionBox;
+    internal delegate void PartDraw(vec3[] vertices, mat4 mvp, vec4 color, bool lines, bool testDepth);
 
     private int _highlightAxis = -1;
 
@@ -414,14 +368,17 @@ public class Gizmo3D : IDisposable
         public Transform3D TargetGlobal;
         public vec3 BendOriginal;
         public LockedRotationEdit? LockedRotation;
+        public vec3 RotationOriginal;
     }
 
     private readonly List<SelectedItem> _selections = new();
+    private SelectedItem[] _translationOrder = [];
     private vec3 _visualCenter;
 
     private struct EditData
     {
         public bool          ShowRotationLine;
+        public bool          LocalSpace;
         public Transform3D   Original;
         public TransformMode Mode;
         public TransformPlane Plane;
@@ -440,6 +397,7 @@ public class Gizmo3D : IDisposable
     }
 
     private EditData _edit;
+    internal bool IsLocalAxisEdit => _edit.LocalSpace && _edit.Plane != TransformPlane.View;
 
     // ── Camera / viewport ─────────────────────────────────────────────────────
 
@@ -462,13 +420,10 @@ public class Gizmo3D : IDisposable
     }
 
     /// <summary>
-    /// Compile shaders and build all GPU geometry buffers.
-    /// Must be called once after the OpenGL context is ready (e.g. from Viewport.InitFramebuffer).
+    /// Build the shared handle geometry. Each graphics backend uploads the parts it actually draws.
     /// </summary>
     public void Init()
     {
-        _shader = new core.mdl.Shader(_gl);
-        _shader.CompileShader("gizmo.vert", "gizmo.frag");
         InitIndicators();
     }
 
@@ -484,6 +439,7 @@ public class Gizmo3D : IDisposable
             return;
         }
 
+        _translationOrder = [];
         _selections.Add(new SelectedItem
         {
             Object         = obj,
@@ -496,12 +452,18 @@ public class Gizmo3D : IDisposable
     public void Deselect(SceneObject obj)
     {
         for (int i = _selections.Count - 1; i >= 0; i--)
-            if (_selections[i].Object == obj) { _selections.RemoveAt(i); break; }
+            if (_selections[i].Object == obj)
+            {
+                _translationOrder = [];
+                _selections.RemoveAt(i);
+                break;
+            }
         UpdateTransformGizmo();
     }
 
     public void ClearSelection()
     {
+        _translationOrder = [];
         _selections.Clear();
         UpdateTransformGizmo();
     }
@@ -528,7 +490,7 @@ public class Gizmo3D : IDisposable
         foreach (var selection in _selections)
         {
             if (selection.Object is LightSceneObject light &&
-                light.Type != LightType.Spot)
+                light.Type == LightType.Point)
                 return false;
         }
         return true;
@@ -625,6 +587,7 @@ public class Gizmo3D : IDisposable
     {
         if (!Editing) return;
         TransformEnd?.Invoke(_edit.Mode, _edit.Plane);
+        _translationOrder = [];
         _snapGeometry = null;
         SnapTarget = null;
         NormalAlignmentApplied = false;
@@ -654,22 +617,31 @@ public class Gizmo3D : IDisposable
     /// Draw all gizmo 3D geometry.  Call after all scene objects are rendered.
     /// <paramref name="view"/> and <paramref name="proj"/> come from the viewport camera.
     /// </summary>
-    public void Render(Camera camera, mat4 view, mat4 proj, Vector2 imageMin, Vector2 imageSize)
+    public void Render(Camera camera, mat4 view, mat4 proj, Vector2 imageMin, Vector2 imageSize) =>
+        Render(camera, view, proj, imageMin, imageSize, null);
+
+    internal void Render(Camera camera, mat4 view, mat4 proj, Vector2 imageMin, Vector2 imageSize, PartDraw? native)
     {
         _camera    = camera;
         _imageMin  = imageMin;
         _imageSize = imageSize;
         UpdateTransformGizmo();
 
-        if (!Visible || _selections.Count == 0 || _shader == null) return;
+        if (!Visible || _selections.Count == 0 || _selectionBox.Vertices == null) return;
 
         UpdateTransformGizmoView();
 
-        // Disable depth test so gizmo always renders on top
-        _gl.Disable(GLEnum.DepthTest);
-        _gl.Disable(GLEnum.CullFace);
-
-        _gl.UseProgram(_shader.ShaderProgram);
+        if (native == null)
+        {
+            if (_shader == null)
+            {
+                _shader = new core.mdl.Shader(_gl);
+                _shader.CompileShader("gizmo.vert", "gizmo.frag");
+            }
+            _gl.Disable(GLEnum.DepthTest);
+            _gl.Disable(GLEnum.CullFace);
+            _gl.UseProgram(_shader.ShaderProgram);
+        }
 
         bool showGizmo    = !IsRotationArcVisible();
         bool hasMove      = (Mode & ToolMode.Move)   != 0;
@@ -731,10 +703,16 @@ public class Gizmo3D : IDisposable
 
         // Selection boxes
         if (ShowSelectionBox)
-            DrawSelectionBoxes(view, proj);
+            DrawSelectionBoxes(view, proj, native);
 
-        _gl.Enable(GLEnum.DepthTest);
-        _gl.Enable(GLEnum.CullFace);
+        if (native == null)
+        {
+            _gl.Enable(GLEnum.DepthTest);
+            _gl.Enable(GLEnum.CullFace);
+        }
+
+        void DrawPart(ref GizmoPart part, mat4 mvp, int axis) =>
+            DrawPartColor(ref part, mvp, _highlightAxis == axis ? part.HighlightColor : part.NormalColor, native);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -880,7 +858,7 @@ public class Gizmo3D : IDisposable
             nivec * 0.01f + ivec * GIZMO_ARROW_OFFSET,
             nivec * GIZMO_ARROW_WIDTH + ivec * GIZMO_ARROW_OFFSET,
             nivec * 0.0f  + ivec * (GIZMO_ARROW_OFFSET + GIZMO_ARROW_SIZE)
-        ], ivec, 5, 16);
+        ], ivec, 5, 16).ToArray();
 
         var canonScaleVerts = BuildArrow(
         [
@@ -890,10 +868,10 @@ public class Gizmo3D : IDisposable
             nivec * 0.07f + ivec * 1.0f * GIZMO_SCALE_OFFSET,
             nivec * 0.07f + ivec * 1.2f * GIZMO_SCALE_OFFSET,
             nivec * 0.0f  + ivec * 1.2f * GIZMO_SCALE_OFFSET
-        ], ivec, 6, 4);
+        ], ivec, 6, 4).ToArray();
 
-        var canonPlaneVerts = BuildPlaneQuad(ivec, ivec2, ivec3);
-        var canonRingVerts  = BuildRotationRing(ivec, ivec2);
+        var canonPlaneVerts = BuildPlaneQuad(ivec, ivec2, ivec3).ToArray();
+        var canonRingVerts  = BuildRotationRing(ivec, ivec2).ToArray();
 
         for (int i = 0; i < 3; i++)
         {
@@ -912,6 +890,10 @@ public class Gizmo3D : IDisposable
             vec3 axisDir = i == 0 ? vec3.UnitX : i == 1 ? vec3.UnitY : vec3.UnitZ;
             _axisGizmo[i] = MakePart(BuildAxisLine(axisDir), colHl, colHl, isLines: true);
         }
+        var box = new vec3[24];
+        for (int i = 0; i < 12; i++)
+            GizmoHelper.GetEdge(vec3.Zero, vec3.Ones, i, out box[2 * i], out box[2 * i + 1]);
+        _selectionBox = MakePart(box, _selBoxColor, _selBoxColor, isLines: true);
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -1014,7 +996,7 @@ public class Gizmo3D : IDisposable
         return verts;
     }
 
-    private static List<vec3> BuildAxisLine(vec3 dir)
+    private static vec3[] BuildAxisLine(vec3 dir)
     {
         vec3 d = dir.LengthSqr > 1e-8f ? dir.Normalized : vec3.UnitX;
         return [d * -1048576f, d * 1048576f];
@@ -1024,26 +1006,19 @@ public class Gizmo3D : IDisposable
     // GPU buffer helpers
     // ─────────────────────────────────────────────────────────────────────────
 
-    private unsafe GizmoPart MakePart(List<vec3> verts, vec4 normalColor, vec4 highlightColor, bool isLines)
+    private static GizmoPart MakePart(vec3[] verts, vec4 normalColor, vec4 highlightColor, bool isLines) =>
+        new() { Vertices = verts, IsLines = isLines, NormalColor = normalColor, HighlightColor = highlightColor };
+
+    private unsafe void UploadPart(ref GizmoPart part)
     {
-        if (verts.Count == 0) return new GizmoPart();
+        _gl.GenVertexArrays(1, out part.Vao);
+        _gl.GenBuffers(1, out part.Vbo);
 
-        _gl.GenVertexArrays(1, out uint vao);
-        _gl.GenBuffers(1, out uint vbo);
+        _gl.BindVertexArray(part.Vao);
+        _gl.BindBuffer(GLEnum.ArrayBuffer, part.Vbo);
 
-        _gl.BindVertexArray(vao);
-        _gl.BindBuffer(GLEnum.ArrayBuffer, vbo);
-
-        float[] data = new float[verts.Count * 3];
-        for (int i = 0; i < verts.Count; i++)
-        {
-            data[i * 3 + 0] = verts[i].x;
-            data[i * 3 + 1] = verts[i].y;
-            data[i * 3 + 2] = verts[i].z;
-        }
-
-        fixed (float* p = data)
-            _gl.BufferData(GLEnum.ArrayBuffer, (uint)(data.Length * sizeof(float)), p, GLEnum.StaticDraw);
+        fixed (vec3* p = part.Vertices)
+            _gl.BufferData(GLEnum.ArrayBuffer, (uint)(part.Vertices.Length * sizeof(vec3)), p, GLEnum.StaticDraw);
 
         _gl.VertexAttribPointer(0, 3, GLEnum.Float, false, 3 * (uint)sizeof(float), 0);
         _gl.EnableVertexAttribArray(0);
@@ -1051,86 +1026,50 @@ public class Gizmo3D : IDisposable
         _gl.BindBuffer(GLEnum.ArrayBuffer, 0);
         _gl.BindVertexArray(0);
 
-        return new GizmoPart
-        {
-            Vao            = vao,
-            Vbo            = vbo,
-            VertexCount    = verts.Count,
-            IsLines        = isLines,
-            NormalColor    = normalColor,
-            HighlightColor = highlightColor,
-        };
     }
 
     // ─────────────────────────────────────────────────────────────────────────
     // Draw helpers
     // ─────────────────────────────────────────────────────────────────────────
 
-    private void DrawPart(ref GizmoPart part, mat4 mvp, int highlightAxisCode)
+    private unsafe void DrawPartColor(ref GizmoPart part, mat4 mvp, vec4 color, PartDraw? native, bool testDepth = false)
     {
-        if (part.Vao == 0 || part.VertexCount == 0 || _shader == null) return;
-        bool hl = _highlightAxis == highlightAxisCode;
-        DrawPartColor(ref part, mvp, hl ? part.HighlightColor : part.NormalColor);
-    }
+        if (part.Vertices is not { Length: > 0 } vertices) return;
+        if (native != null)
+        {
+            native(vertices, mvp, color, part.IsLines, testDepth);
+            return;
+        }
+        if (part.Vao == 0) UploadPart(ref part);
 
-    private unsafe void DrawPartColor(ref GizmoPart part, mat4 mvp, vec4 color)
-    {
-        if (part.Vao == 0 || part.VertexCount == 0 || _shader == null) return;
-
-        int mvpLoc   = _gl.GetUniformLocation(_shader.ShaderProgram, "uMVP");
-        int colorLoc = _gl.GetUniformLocation(_shader.ShaderProgram, "uColor");
-
-        float[] m =
-        [
-            mvp.m00, mvp.m01, mvp.m02, mvp.m03,
-            mvp.m10, mvp.m11, mvp.m12, mvp.m13,
-            mvp.m20, mvp.m21, mvp.m22, mvp.m23,
-            mvp.m30, mvp.m31, mvp.m32, mvp.m33,
-        ];
-        fixed (float* p = m)
-            _gl.UniformMatrix4(mvpLoc, 1, false, p);
-
-        _gl.Uniform4(colorLoc, color.x, color.y, color.z, color.w);
+        var shader = _shader ?? throw new InvalidOperationException("OpenGL gizmo shader has not been initialized.");
+        _gl.UniformMatrix4(shader.GetUniformLocation("uMVP"), 1, false, (float*)&mvp);
+        _gl.Uniform4(shader.GetUniformLocation("uColor"), color.x, color.y, color.z, color.w);
 
         _gl.BindVertexArray(part.Vao);
-        _gl.DrawArrays(part.IsLines ? GLEnum.Lines : GLEnum.Triangles, 0, (uint)part.VertexCount);
+        _gl.DrawArrays(part.IsLines ? GLEnum.Lines : GLEnum.Triangles, 0, (uint)vertices.Length);
         _gl.BindVertexArray(0);
     }
 
-    private void DrawSelectionBoxes(mat4 view, mat4 proj)
+    private void DrawSelectionBoxes(mat4 view, mat4 proj, PartDraw? native)
     {
         foreach (var item in _selections)
         {
             var (pos, size) = GetObjectAabb(item.Object);
-            var lineVerts = new List<vec3>();
-
-            for (int e = 0; e < 12; e++)
-            {
-                GizmoHelper.GetEdge(pos, size, e, out var a, out var b);
-                lineVerts.Add(a);
-                lineVerts.Add(b);
-            }
-
-            if (lineVerts.Count == 0) continue;
-
             mat4 worldMat = item.Object.SpawnCategory == "Blocks"
                 ? item.Object.GetWorldMatrix() : item.TargetGlobal.ToMat4();
-            mat4 mvp      = proj * view * worldMat;
+            mat4 mvp = proj * view * worldMat * mat4.Translate(pos) * mat4.Scale(size);
 
             vec4 col     = _selBoxColor;
             vec4 xrayCol = WithAlpha(col, 0.15f * Opacity);
 
             // X-ray pass
-            var xrayPart = MakePart(lineVerts, xrayCol, xrayCol, isLines: true);
-            DrawPartColor(ref xrayPart, mvp, xrayCol);
-            FreePart(ref xrayPart);
+            DrawPartColor(ref _selectionBox, mvp, xrayCol, native);
 
             // Solid pass (re-enable depth briefly)
-            _gl.Enable(GLEnum.DepthTest);
-            var solidPart = MakePart(lineVerts, col, col, isLines: true);
-            DrawPartColor(ref solidPart, mvp, col);
-            FreePart(ref solidPart);
-            _gl.Disable(GLEnum.DepthTest);
+            if (native == null) _gl.Enable(GLEnum.DepthTest);
+            DrawPartColor(ref _selectionBox, mvp, col, native, testDepth: true);
+            if (native == null) _gl.Disable(GLEnum.DepthTest);
         }
     }
 
@@ -1138,6 +1077,7 @@ public class Gizmo3D : IDisposable
     {
         if (part.Vao != 0) { _gl.DeleteVertexArrays(1, part.Vao); part.Vao = 0; }
         if (part.Vbo != 0) { _gl.DeleteBuffers(1, part.Vbo); part.Vbo = 0; }
+        part = default;
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -1154,11 +1094,9 @@ public class Gizmo3D : IDisposable
 
         if (Editing)
         {
-            if (UseLocalSpace && count == 1)
-                basis = _selections[0].TargetGlobal.Basis;
             vec3 origin = _edit.Mode == TransformMode.Translate ? _visualCenter : _edit.Center;
             Visible         = true;
-            _gizmoTransform = new Transform3D(basis, origin);
+            _gizmoTransform = new Transform3D(_edit.Original.Basis, origin);
             return;
         }
 
@@ -1171,7 +1109,7 @@ public class Gizmo3D : IDisposable
         center /= count;
 
         Visible         = true;
-        _gizmoTransform = new Transform3D(count == 1 ? basis : mat4.Identity, center);
+        _gizmoTransform = new Transform3D(basis, center);
     }
 
     private void UpdateTransformGizmoView()
@@ -1455,6 +1393,7 @@ public class Gizmo3D : IDisposable
         UpdateTransformGizmo();
         _edit.Center   = _gizmoTransform.Origin;
         _edit.Original = _gizmoTransform;
+        _edit.LocalSpace = UseLocalSpace;
         _visualCenter  = _edit.Center;
 
         for (int i = 0; i < _selections.Count; i++)
@@ -1463,11 +1402,23 @@ public class Gizmo3D : IDisposable
             item.TargetGlobal   = GetWorldTransform(item.Object);
             item.TargetOriginal = GetLocalTransform(item.Object);
             item.LockedRotation = CaptureLockedRotationEdit(item.Object);
+            item.RotationOriginal = EditableRotation(item.Object);
             item.BendOriginal = item.Object is MiBoneSceneObject bone && bone.BendParameters is { }
                 ? bone.GetEditableBendAngle()
                 : vec3.Zero;
             _selections[i] = item;
         }
+
+        // Convert child positions after selected ancestors have moved.
+        _translationOrder = _selections.Count > 1
+            ? _selections.OrderBy(item =>
+            {
+                int depth = 0;
+                for (var parent = item.Object.Parent; parent != null; parent = parent.Parent)
+                    depth++;
+                return depth;
+            }).ToArray()
+            : [];
     }
 
     private vec3 UpdateTransform(bool shift)
@@ -1559,9 +1510,8 @@ public class Gizmo3D : IDisposable
 
                 smotion /= (sc.Value - _edit.Center).Length;
 
-                bool slocalCoords = UseLocalSpace && _edit.Plane != TransformPlane.View;
                 if (SnapScale) snap = GetScaleSnap();
-                if (slocalCoords)
+                if (IsLocalAxisEdit)
                     smotion = GizmoMath.BasisTransform(_edit.Original.Basis.Inverse, smotion);
 
                 smotion = EditScale(smotion);
@@ -1622,12 +1572,11 @@ public class Gizmo3D : IDisposable
                 if (_edit.Plane != TransformPlane.View && !tplaneMv)
                     tmotion = tmotionMask * vec3.Dot(tmotionMask, tmotion);
 
-                bool tlocalCoords = UseLocalSpace && _edit.Plane != TransformPlane.View;
                 tmotion = EditTranslate(tmotion);
                 SnapTarget = null;
                 _translationAlignment = mat4.Identity;
                 NormalAlignmentApplied = false;
-                mat4 snapBasis = tlocalCoords ? _edit.Original.Orthonormalized().Basis : mat4.Identity;
+                mat4 snapBasis = IsLocalAxisEdit ? _edit.Original.Orthonormalized().Basis : mat4.Identity;
                 if (SnapMove)
                 {
                     if (SnapSettings.Mode == SnapMode.Geometry && _camera != null)
@@ -1690,8 +1639,11 @@ public class Gizmo3D : IDisposable
                         throw new ArgumentOutOfRangeException();
                 }
 
-                if (UseLocalSpace && _edit.Plane != TransformPlane.View)
-                    globalAxis = GizmoMath.BasisTransform(_gizmoTransform.Basis, localAxis).Normalized;
+                if (IsLocalAxisEdit)
+                {
+                    mat4 basis = _edit.Mode == TransformMode.Rotate ? _edit.Original.Basis : _gizmoTransform.Basis;
+                    globalAxis = GizmoMath.BasisTransform(basis, localAxis).Normalized;
+                }
 
                 vec3? ri = GizmoMath.PlaneIntersectsRay(planeNorm, planePt, rayPos, ray);
                 if (ri == null) break;
@@ -1702,7 +1654,8 @@ public class Gizmo3D : IDisposable
                 if (!_edit.InitialClickVector.HasValue)
                 {
                     _edit.InitialClickVector       = (rc.Value - _edit.Center).Normalized;
-                    _edit.PreviousRotationVector   = curVec;
+                    _edit.PreviousRotationVector   = _edit.Mode == TransformMode.Rotate
+                        ? _edit.InitialClickVector : curVec;
                     _edit.AccumulatedRotationAngle = 0f;
                     _edit.DisplayRotationAngle     = 0f;
                 }
@@ -1710,7 +1663,7 @@ public class Gizmo3D : IDisposable
                 float orthThreshold  = MathF.Cos(glm.Radians(85f));
                 bool  axisOrthogonal = MathF.Abs(vec3.Dot(planeNorm, globalAxis)) < orthThreshold;
 
-                float angle;
+                float projectedAngle = 0f;
                 if (axisOrthogonal)
                 {
                     _edit.ShowRotationLine = false;
@@ -1718,13 +1671,11 @@ public class Gizmo3D : IDisposable
                     vec3  delta    = ri.Value - rc.Value;
                     float proj     = vec3.Dot(delta, projAxis);
                     float handleScale = _edit.Mode == TransformMode.Bend ? BEND_GIZMO_SCALE : 1f;
-                    angle = (proj * (MathF.PI / 2f)) / (_gizmoScale * GIZMO_CIRCLE_SIZE * handleScale);
+                    projectedAngle = (proj * (MathF.PI / 2f)) / (_gizmoScale * GIZMO_CIRCLE_SIZE * handleScale);
                 }
                 else
                 {
                     _edit.ShowRotationLine = true;
-                    vec3 clickAxis = (rc.Value - _edit.Center).Normalized;
-                    angle = GizmoMath.SignedAngleTo(clickAxis, curVec, globalAxis);
                 }
 
                 if (_edit.PreviousRotationVector.HasValue)
@@ -1734,9 +1685,8 @@ public class Gizmo3D : IDisposable
                 }
                 _edit.PreviousRotationVector = curVec;
 
-                float motionAngle = _edit.Mode == TransformMode.Bend
-                    ? _edit.AccumulatedRotationAngle
-                    : angle;
+                float motionAngle = _edit.Mode == TransformMode.Rotate && axisOrthogonal
+                    ? projectedAngle : _edit.AccumulatedRotationAngle;
 
                 if (SnapRotate)
                 {
@@ -1752,8 +1702,7 @@ public class Gizmo3D : IDisposable
                 if (_edit.Mode == TransformMode.Bend && SnapRotate)
                     motionAngle = glm.Radians(SnapMath.Round(glm.Degrees(motionAngle), snap));
 
-                bool    rlocalCoords = UseLocalSpace && _edit.Plane != TransformPlane.View;
-                vec3    computeAxis  = rlocalCoords ? localAxis : globalAxis;
+                vec3    computeAxis  = IsLocalAxisEdit ? localAxis : globalAxis;
                 vec3    rotResult    = EditRotate(computeAxis * motionAngle);
                 if (rotResult != computeAxis * motionAngle)
                 {
@@ -1778,15 +1727,24 @@ public class Gizmo3D : IDisposable
 
     private void ApplyTransform(vec3 motion, float snap)
     {
-        bool localCoords = UseLocalSpace && _edit.Plane != TransformPlane.View;
-
-        foreach (var item in _selections)
+        bool localCoords = IsLocalAxisEdit;
+        bool translate = _edit.Mode == TransformMode.Translate;
+        bool localMultiMove = translate && localCoords && _selections.Count > 1;
+        vec3 localMotion = localMultiMove
+            ? GizmoMath.BasisTransform(_edit.Original.Orthonormalized().Basis.Transposed, motion)
+            : motion;
+        IReadOnlyList<SelectedItem> targets = translate && _translationOrder.Length > 0
+            ? _translationOrder : _selections;
+        foreach (var item in targets)
         {
+            vec3 targetMotion = localMultiMove
+                ? GizmoMath.BasisTransform(item.TargetGlobal.Orthonormalized().Basis, localMotion)
+                : motion;
             Transform3D newTransform = ComputeTransform(
                 _edit.Mode,
                 item.TargetGlobal,
                 item.TargetOriginal,
-                motion, snap, localCoords,
+                targetMotion, snap, localCoords,
                 _edit.Plane != TransformPlane.View);
 
             SceneObject obj = item.Object;
@@ -1809,7 +1767,8 @@ public class Gizmo3D : IDisposable
                     vec3 newWorldPos = newTransform.Origin;
 
                     if (_restoreTranslationRotation)
-                        ApplyRotationBasis(obj, _translationAlignment * item.TargetGlobal.Basis, true);
+                        ApplyRotationBasis(obj, _translationAlignment * item.TargetGlobal.Basis, true,
+                            item.RotationOriginal);
                     if (obj is MiBoneSceneObject independentPositionBone && !obj.InheritPosition)
                     {
                         independentPositionBone.OffsetPosition = newWorldPos;
@@ -1837,7 +1796,7 @@ public class Gizmo3D : IDisposable
                         break;
                     }
 
-                    ApplyRotationBasis(obj, newTransform.Basis, !localCoords);
+                    ApplyRotationBasis(obj, newTransform.Basis, !localCoords, EditableRotation(obj));
                     break;
                 }
                 case TransformMode.Scale:
@@ -1857,15 +1816,21 @@ public class Gizmo3D : IDisposable
         UpdateTransformGizmo();
     }
 
-    private static void ApplyRotationBasis(SceneObject obj, mat4 basis, bool world)
+    private static vec3 EditableRotation(SceneObject obj) =>
+        obj is MiBoneSceneObject bone ? bone.OffsetRotation : obj.LocalRotation;
+
+    private static void ApplyRotationBasis(SceneObject obj, mat4 basis, bool world, vec3 reference)
     {
         if (world && (obj.Parent != null || obj.IsFollowingPath) && obj.InheritRotation)
             basis = NormalizeRotation(obj.GetParentWorldTransform()).Inverse * basis;
-        vec3 rotation = GizmoMath.MatrixToEulerYXZ(NormalizeRotation(basis));
-        if (obj is MiBoneSceneObject bone && !obj.InheritRotation)
-            bone.OffsetRotation = rotation;
+        basis = NormalizeRotation(basis);
+        if (obj is MiBoneSceneObject bone)
+        {
+            mat4 offset = obj.InheritRotation ? bone.ToOffsetRotationMatrix(basis) : basis;
+            bone.SetOffsetRotationMatrixNear(offset, reference);
+        }
         else
-            obj.SetLocalRotation(rotation);
+            obj.SetLocalRotation(EulerRotation.FromMatrix(basis, reference));
         if (obj is CameraSceneObject camera) camera.SyncCameraToTransform();
     }
 
@@ -1926,7 +1891,7 @@ public class Gizmo3D : IDisposable
                     // Post-multiply so the rotation is applied in the object's own local
                     // coordinate frame, not world space.  Strip scale from the local basis
                     // first (originalLocal.Basis = rot * scl) so that the pure-rotation
-                    // matrix fed to MatrixToEulerYXZ / SetLocalRotation is correct; then
+                    // rotation passed back to the object is correct; then
                     // reattach scale so ExtractScale still produces the right value.
                     vec3 scaleVec = GizmoMath.ExtractScale(originalLocal.Basis);
                     mat4 scaleMat = mat4.Scale(scaleVec);
@@ -2027,9 +1992,9 @@ public class Gizmo3D : IDisposable
 
         // MI edits are offsets from an exact model rest matrix, not total local Euler angles.
         if (obj is MiBoneSceneObject miBone)
-            miBone.SetOffsetRotationMatrix(authored);
+            miBone.SetOffsetRotationMatrixNear(authored, miBone.OffsetRotation);
         else
-            obj.SetLocalRotationMatrix(authored, GizmoMath.MatrixToEulerYXZ(authored));
+            obj.SetLocalRotationMatrix(authored, EulerRotation.FromMatrix(authored, obj.LocalRotation));
     }
 
     private static bool TryOrthonormalizeRotation(mat4 matrix, out mat4 rotation)
@@ -2083,11 +2048,7 @@ public class Gizmo3D : IDisposable
 
         // Build a pure-rotation basis (no scale) so gizmo axes are always unit-length
         // and correctly oriented regardless of the object's scale.
-        vec3 rotation = obj is MiBoneSceneObject bone && !obj.InheritRotation ? bone.OffsetRotation : obj.Rotation;
-        mat4 rx  = mat4.RotateX(rotation.x);
-        mat4 ry  = mat4.RotateY(rotation.y);
-        mat4 rz  = mat4.RotateZ(rotation.z);
-        mat4 rot = rz * ry * rx;   // local rotation only
+        mat4 rot = GetRotationBasis(obj);
 
         // Accumulate parent rotations (strip scale from each parent's contribution
         // by normalising each column before combining).
@@ -2120,14 +2081,14 @@ public class Gizmo3D : IDisposable
 
     private static Transform3D GetLocalTransform(SceneObject obj)
     {
-        vec3 rotation = obj is MiBoneSceneObject bone && !obj.InheritRotation ? bone.OffsetRotation : obj.Rotation;
-        mat4 rx   = mat4.RotateX(rotation.x);
-        mat4 ry   = mat4.RotateY(rotation.y);
-        mat4 rz   = mat4.RotateZ(rotation.z);
-        mat4 rot  = rz * ry * rx;
-        mat4 scl  = mat4.Scale(obj.Scale);
-        mat4 basis = rot * scl;
-        return new Transform3D(basis, obj.Position);
+        return new Transform3D(GetRotationBasis(obj) * mat4.Scale(obj.Scale), obj.Position);
+    }
+
+    private static mat4 GetRotationBasis(SceneObject obj)
+    {
+        mat4 rotation = obj.GetLocalRotationMatrix();
+        return obj is MiBoneSceneObject bone && !obj.InheritRotation
+            ? bone.ToOffsetRotationMatrix(rotation) : rotation;
     }
 
     private static (vec3 pos, vec3 size) GetObjectAabb(SceneObject obj)
@@ -2264,6 +2225,7 @@ public class Gizmo3D : IDisposable
 
     public void Dispose()
     {
+        FreePart(ref _selectionBox);
         for (int i = 0; i < 3; i++)
         {
             FreePart(ref _moveGizmo[i]);

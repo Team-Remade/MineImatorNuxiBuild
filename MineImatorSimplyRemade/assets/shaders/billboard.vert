@@ -5,8 +5,8 @@
 // The vertex shader expands them into world space using the camera's right/up
 // vectors so the quad always faces the camera (spherical billboard).
 
-layout (location = 0) in vec3 aPos;       // local-space quad corner
-layout (location = 2) in vec2 aTexCoord;  // UV
+layout (location = 0) in vec2 aPos;       // local-space quad corner
+layout (location = 1) in vec2 aTexCoord;  // UV
 
 uniform mat4  uView;
 uniform mat4  uProj;

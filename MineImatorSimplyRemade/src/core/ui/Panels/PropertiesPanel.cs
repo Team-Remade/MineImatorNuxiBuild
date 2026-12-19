@@ -75,6 +75,7 @@ public partial class PropertiesPanel : UiPanel
     public string CloudTexture = "minecraft:environment/clouds.png";
     public readonly float[] CloudColor = [1f, 1f, 1f];
     public string CloudRenderMode = "3d";
+    public bool CloudsVisible = true;
     public float CloudSpeed;
     public readonly float[] CloudOffset = [0f, 0f];
     public float CloudHeight = 2294f;
@@ -111,6 +112,16 @@ public partial class PropertiesPanel : UiPanel
     public float AntiAliasingSubpixel = 0.75f;
     public float AntiAliasingEdgeThreshold = 0.125f;
     public float AntiAliasingMinimumThreshold = 0.03125f;
+    public int NuxTSamples = 32;
+    public int NuxTMaxBounces = 4;
+    public float NuxTResolutionScale = 0.5f;
+    public float NuxTExposure = 1f;
+    public int NuxTSeed = 1;
+    public bool NuxTDenoiserEnabled;
+    public float NuxTVolumeStepSize = 0.25f;
+    public int NuxTVolumeMaxSteps = 96;
+    public int NuxTVolumeLightSamples = 4;
+    public bool NuxTVolumeShadows = true;
     public bool AmbientOcclusionEnabled = true;
     public float AmbientOcclusionRadius = 12f;
     public float AmbientOcclusionStrength = 1f;
@@ -120,13 +131,35 @@ public partial class PropertiesPanel : UiPanel
     public float AmbientOcclusionRatioBalance = 0.35f;
     public bool IndirectLightingEnabled = true;
     public string GlobalIlluminationMode = "screenspace";
+    internal const int MaxIndirectLightingBounces = 4;
+    public int IndirectLightingBounces = 1;
+    public int IndirectLightingResolutionDivisor = 1;
     public float IndirectLightingPrecision = 0.3f;
     public float IndirectLightingStrength = 1f;
     public float IndirectLightingRayStep = 3f;
     public float IndirectLightingBlurRadius = 1f;
     public bool IndirectLightingDenoiser = true;
     public float IndirectLightingDenoiserStrength = 100f;
+    internal const int MaxReflectionBounces = 4;
+    public float ReflectionPrecision = 0.5f;
+    public float ReflectionEdgeFade;
+    public float ReflectionThickness = 0.2f;
+    public int ReflectionBounces = 1;
+    public int ReflectionResolutionDivisor = 1;
+    public bool WaterReflections = true;
+    public float WaterRoughness;
+    public float WaterWaveStrength = 1f;
+    public float WaterWaveSpeed = 1f;
+    public float WaterWaveScale = 1f;
+    public int WaterWaveDetail = 6;
+    public bool WaterMimicRtx;
+    public int WaterRtxStyle;
+
+    internal WaterSurfaceSettings GetWaterSurface() =>
+        new WaterSurfaceSettings(WaterReflections, WaterRoughness, WaterWaveStrength, WaterWaveSpeed,
+            WaterWaveScale, WaterWaveDetail, WaterMimicRtx, WaterRtxStyle).Validated();
     public bool ShadowsEnabled = true;
+    public bool TransparentShadows;
     public int SunShadowBufferSize = 2048;
     public int SpotShadowBufferSize = 1024;
     public int PointShadowBufferSize = 1024;
@@ -355,7 +388,7 @@ public partial class PropertiesPanel : UiPanel
 
     // Scale link toggle
     private bool _linkScale = true;
-    private static readonly string[] CameraEffectAddOptions = { "Camera Shake", "Film Grain", "Depth of Field", "Bloom", "Color Correction", "Lens Dirt", "Vignette", "Chromatic Aberration", "Distort", "Outline", "Pixelate", "Heat Distort", "Cinematic Bars" };
+    private static readonly string[] CameraEffectAddOptions = { "Camera Shake", "Film Grain", "Depth of Field", "Bloom", "Color Correction", "Lens Dirt", "Vignette", "Chromatic Aberration", "Distort", "Outline", "Pixelate", "Heat Distort", "Cinematic Bars", "VHS", "Motion Blur" };
     private static readonly string[] CameraShakeModeOptions = { "Rotational", "Positional", "Both" };
     private static readonly string[] BloomBlendModeOptions =
         ["text.panel.properties.blend_normal", "text.panel.properties.blend_add", "text.panel.properties.blend_screen",
@@ -418,6 +451,16 @@ public partial class PropertiesPanel : UiPanel
         AntiAliasingSubpixel = float.IsFinite(settings.AntiAliasingSubpixel) ? Math.Clamp(settings.AntiAliasingSubpixel, 0f, 1f) : 0.75f;
         AntiAliasingEdgeThreshold = float.IsFinite(settings.AntiAliasingEdgeThreshold) ? Math.Clamp(settings.AntiAliasingEdgeThreshold, 0.03125f, 0.5f) : 0.125f;
         AntiAliasingMinimumThreshold = float.IsFinite(settings.AntiAliasingMinimumThreshold) ? Math.Clamp(settings.AntiAliasingMinimumThreshold, 0.001f, 0.25f) : 0.03125f;
+        NuxTSamples = Math.Clamp(settings.NuxTSamples, 1, 4096);
+        NuxTMaxBounces = Math.Clamp(settings.NuxTMaxBounces, 0, 16);
+        NuxTResolutionScale = float.IsFinite(settings.NuxTResolutionScale) ? Math.Clamp(settings.NuxTResolutionScale, 0.1f, 1f) : 0.5f;
+        NuxTExposure = float.IsFinite(settings.NuxTExposure) ? Math.Clamp(settings.NuxTExposure, 0.05f, 8f) : 1f;
+        NuxTSeed = settings.NuxTSeed;
+        NuxTDenoiserEnabled = settings.NuxTDenoiserEnabled;
+        NuxTVolumeStepSize = float.IsFinite(settings.NuxTVolumeStepSize) ? Math.Clamp(settings.NuxTVolumeStepSize, 0.02f, 2f) : 0.25f;
+        NuxTVolumeMaxSteps = Math.Clamp(settings.NuxTVolumeMaxSteps, 8, 512);
+        NuxTVolumeLightSamples = Math.Clamp(settings.NuxTVolumeLightSamples, 0, 32);
+        NuxTVolumeShadows = settings.NuxTVolumeShadows;
         AmbientOcclusionEnabled = settings.AmbientOcclusionEnabled;
         AmbientOcclusionRadius = Math.Clamp(settings.AmbientOcclusionRadius, 0f, 128f);
         AmbientOcclusionStrength = Math.Clamp(settings.AmbientOcclusionStrength, 0f, 2f);
@@ -427,13 +470,26 @@ public partial class PropertiesPanel : UiPanel
         AmbientOcclusionRatioBalance = Math.Clamp(settings.AmbientOcclusionRatioBalance, 0f, 1f);
         IndirectLightingEnabled = settings.IndirectLightingEnabled;
         GlobalIlluminationMode = NormalizeGlobalIlluminationMode(settings.GlobalIlluminationMode);
+        IndirectLightingBounces = Math.Clamp(settings.IndirectLightingBounces, 1, MaxIndirectLightingBounces);
+        IndirectLightingResolutionDivisor = NormalizeIndirectLightingResolution(settings.IndirectLightingResolutionDivisor);
         IndirectLightingPrecision = Math.Clamp(settings.IndirectLightingPrecision, 0f, 1f);
         IndirectLightingStrength = Math.Clamp(settings.IndirectLightingStrength, 0f, 4f);
         IndirectLightingRayStep = Math.Clamp(settings.IndirectLightingRayStep, 1f, 64f);
         IndirectLightingBlurRadius = Math.Clamp(settings.IndirectLightingBlurRadius, 0f, 8f);
         IndirectLightingDenoiser = settings.IndirectLightingDenoiser;
         IndirectLightingDenoiserStrength = Math.Clamp(settings.IndirectLightingDenoiserStrength, 0f, 200f);
+        ReflectionPrecision = Math.Clamp(settings.ReflectionPrecision, 0f, 1f);
+        ReflectionEdgeFade = Math.Clamp(settings.ReflectionEdgeFade, 0f, 1f);
+        ReflectionThickness = Math.Clamp(settings.ReflectionThickness, 0.01f, 4f);
+        ReflectionBounces = Math.Clamp(settings.ReflectionBounces, 1, MaxReflectionBounces);
+        ReflectionResolutionDivisor = NormalizeRenderResolutionDivisor(settings.ReflectionResolutionDivisor);
+        (WaterReflections, WaterRoughness, WaterWaveStrength, WaterWaveSpeed, WaterWaveScale, WaterWaveDetail,
+            WaterMimicRtx, WaterRtxStyle) =
+            new WaterSurfaceSettings(settings.WaterReflections, settings.WaterRoughness, settings.WaterWaveStrength,
+                settings.WaterWaveSpeed, settings.WaterWaveScale, settings.WaterWaveDetail,
+                settings.WaterMimicRtx, settings.WaterRtxStyle).Validated();
         ShadowsEnabled = settings.ShadowsEnabled;
+        TransparentShadows = settings.TransparentShadows;
         SunShadowBufferSize = NormalizeShadowBufferSize(settings.SunShadowBufferSize, 2048);
         SpotShadowBufferSize = NormalizeShadowBufferSize(settings.SpotShadowBufferSize, 1024);
         PointShadowBufferSize = NormalizeShadowBufferSize(settings.PointShadowBufferSize, 1024);
@@ -508,6 +564,7 @@ public partial class PropertiesPanel : UiPanel
         StarTwinkleSpeed = Math.Clamp(settings.StarTwinkleSpeed, 0f, 5f);
         ReadColor(settings.StarColor, StarColor);
         CloudRenderMode = settings.CloudRenderMode is "story" or "flat" ? settings.CloudRenderMode : "3d";
+        CloudsVisible = settings.CloudsVisible;
         CloudSpeed = settings.CloudSpeed;
         CloudOffset[0] = settings.CloudOffsetX; CloudOffset[1] = settings.CloudOffsetY;
         CloudHeight = Math.Max(0f, settings.CloudHeight);
@@ -593,6 +650,16 @@ public partial class PropertiesPanel : UiPanel
         manifest.Settings.AntiAliasingSubpixel = Math.Clamp(AntiAliasingSubpixel, 0f, 1f);
         manifest.Settings.AntiAliasingEdgeThreshold = Math.Clamp(AntiAliasingEdgeThreshold, 0.03125f, 0.5f);
         manifest.Settings.AntiAliasingMinimumThreshold = Math.Clamp(AntiAliasingMinimumThreshold, 0.001f, 0.25f);
+        manifest.Settings.NuxTSamples = Math.Clamp(NuxTSamples, 1, 4096);
+        manifest.Settings.NuxTMaxBounces = Math.Clamp(NuxTMaxBounces, 0, 16);
+        manifest.Settings.NuxTResolutionScale = float.IsFinite(NuxTResolutionScale) ? Math.Clamp(NuxTResolutionScale, 0.1f, 1f) : 0.5f;
+        manifest.Settings.NuxTExposure = float.IsFinite(NuxTExposure) ? Math.Clamp(NuxTExposure, 0.05f, 8f) : 1f;
+        manifest.Settings.NuxTSeed = NuxTSeed;
+        manifest.Settings.NuxTDenoiserEnabled = NuxTDenoiserEnabled;
+        manifest.Settings.NuxTVolumeStepSize = float.IsFinite(NuxTVolumeStepSize) ? Math.Clamp(NuxTVolumeStepSize, 0.02f, 2f) : 0.25f;
+        manifest.Settings.NuxTVolumeMaxSteps = Math.Clamp(NuxTVolumeMaxSteps, 8, 512);
+        manifest.Settings.NuxTVolumeLightSamples = Math.Clamp(NuxTVolumeLightSamples, 0, 32);
+        manifest.Settings.NuxTVolumeShadows = NuxTVolumeShadows;
         manifest.Settings.AmbientOcclusionEnabled = AmbientOcclusionEnabled;
         manifest.Settings.AmbientOcclusionRadius = Math.Clamp(AmbientOcclusionRadius, 0f, 128f);
         manifest.Settings.AmbientOcclusionStrength = Math.Clamp(AmbientOcclusionStrength, 0f, 2f);
@@ -602,13 +669,25 @@ public partial class PropertiesPanel : UiPanel
         manifest.Settings.AmbientOcclusionRatioBalance = Math.Clamp(AmbientOcclusionRatioBalance, 0f, 1f);
         manifest.Settings.IndirectLightingEnabled = IndirectLightingEnabled;
         manifest.Settings.GlobalIlluminationMode = NormalizeGlobalIlluminationMode(GlobalIlluminationMode);
+        manifest.Settings.IndirectLightingBounces = Math.Clamp(IndirectLightingBounces, 1, MaxIndirectLightingBounces);
+        manifest.Settings.IndirectLightingResolutionDivisor = NormalizeIndirectLightingResolution(IndirectLightingResolutionDivisor);
         manifest.Settings.IndirectLightingPrecision = Math.Clamp(IndirectLightingPrecision, 0f, 1f);
         manifest.Settings.IndirectLightingStrength = Math.Clamp(IndirectLightingStrength, 0f, 4f);
         manifest.Settings.IndirectLightingRayStep = Math.Clamp(IndirectLightingRayStep, 1f, 64f);
         manifest.Settings.IndirectLightingBlurRadius = Math.Clamp(IndirectLightingBlurRadius, 0f, 8f);
         manifest.Settings.IndirectLightingDenoiser = IndirectLightingDenoiser;
         manifest.Settings.IndirectLightingDenoiserStrength = Math.Clamp(IndirectLightingDenoiserStrength, 0f, 200f);
+        manifest.Settings.ReflectionPrecision = Math.Clamp(ReflectionPrecision, 0f, 1f);
+        manifest.Settings.ReflectionEdgeFade = Math.Clamp(ReflectionEdgeFade, 0f, 1f);
+        manifest.Settings.ReflectionThickness = Math.Clamp(ReflectionThickness, 0.01f, 4f);
+        manifest.Settings.ReflectionBounces = Math.Clamp(ReflectionBounces, 1, MaxReflectionBounces);
+        manifest.Settings.ReflectionResolutionDivisor = NormalizeRenderResolutionDivisor(ReflectionResolutionDivisor);
+        (manifest.Settings.WaterReflections, manifest.Settings.WaterRoughness, manifest.Settings.WaterWaveStrength,
+            manifest.Settings.WaterWaveSpeed, manifest.Settings.WaterWaveScale, manifest.Settings.WaterWaveDetail,
+            manifest.Settings.WaterMimicRtx, manifest.Settings.WaterRtxStyle) =
+            GetWaterSurface();
         manifest.Settings.ShadowsEnabled = ShadowsEnabled;
+        manifest.Settings.TransparentShadows = TransparentShadows;
         manifest.Settings.SunShadowBufferSize = NormalizeShadowBufferSize(SunShadowBufferSize, 2048);
         manifest.Settings.SpotShadowBufferSize = NormalizeShadowBufferSize(SpotShadowBufferSize, 1024);
         manifest.Settings.PointShadowBufferSize = NormalizeShadowBufferSize(PointShadowBufferSize, 1024);
@@ -683,6 +762,7 @@ public partial class PropertiesPanel : UiPanel
         manifest.Settings.StarTwinkleSpeed = StarTwinkleSpeed;
         manifest.Settings.StarColor = ToVec3(StarColor);
         manifest.Settings.CloudRenderMode = CloudRenderMode;
+        manifest.Settings.CloudsVisible = CloudsVisible;
         manifest.Settings.CloudSpeed = CloudSpeed;
         manifest.Settings.CloudOffsetX = CloudOffset[0]; manifest.Settings.CloudOffsetY = CloudOffset[1];
         manifest.Settings.CloudHeight = Math.Max(0f, CloudHeight);
@@ -760,6 +840,10 @@ public partial class PropertiesPanel : UiPanel
         int[] sizes = [256, 512, 1024, 2048, 4096, 8192];
         return sizes.Contains(value) ? value : fallback;
     }
+
+    internal static int NormalizeIndirectLightingResolution(int divisor) => NormalizeRenderResolutionDivisor(divisor);
+
+    internal static int NormalizeRenderResolutionDivisor(int divisor) => divisor is 2 or 4 ? divisor : 1;
 
     private static string NormalizeGlobalIlluminationMode(string mode)
     {
@@ -1021,6 +1105,7 @@ public partial class PropertiesPanel : UiPanel
             BoneName = source.BoneName,
             Wiggle = source.Wiggle,
             WiggleBake = source.WiggleBake,
+            ExcludeFromRagdoll = source.ExcludeFromRagdoll,
             WiggleRig = source.WiggleRig,
             WiggleCollider = source.WiggleCollider,
             BoneEndOffset = source.BoneEndOffset == null ? null : new ProjectVec3
@@ -1073,6 +1158,7 @@ public partial class PropertiesPanel : UiPanel
             TextureType = source.TextureType,
             ResourcePackId = source.ResourcePackId,
             SourceAssetPath = source.SourceAssetPath,
+            BuildCells = source.BuildCells?.ToArray(),
             AlbedoTexturePath = source.AlbedoTexturePath,
             NormalTexturePath = source.NormalTexturePath,
             EmissionTexturePath = source.EmissionTexturePath,
@@ -1091,6 +1177,8 @@ public partial class PropertiesPanel : UiPanel
             BlockMeshOriginVersion = source.BlockMeshOriginVersion,
             Position = new ProjectVec3 { X = source.Position.X, Y = source.Position.Y, Z = source.Position.Z },
             Rotation = new ProjectVec3 { X = source.Rotation.X, Y = source.Rotation.Y, Z = source.Rotation.Z },
+            BoneOffsetRotation = source.BoneOffsetRotation is { } offsetRotation
+                ? new ProjectVec3 { X = offsetRotation.X, Y = offsetRotation.Y, Z = offsetRotation.Z } : null,
             Scale = new ProjectVec3 { X = source.Scale.X, Y = source.Scale.Y, Z = source.Scale.Z },
             BendAngle = source.BendAngle == null
                 ? null
@@ -1112,6 +1200,7 @@ public partial class PropertiesPanel : UiPanel
             InheritPose = source.InheritPose,
             ScaleResize = source.ScaleResize,
             LockBend = source.LockBend,
+            TagColor = source.TagColor,
             LockToBentHalf = source.LockToBentHalf,
             InheritBend = source.InheritBend,
             InheritPivotOffset = source.InheritPivotOffset,
@@ -1128,6 +1217,7 @@ public partial class PropertiesPanel : UiPanel
             IncludeInFog = source.IncludeInFog,
             AffectedByWind = source.AffectedByWind,
             TerrainAffectedByWind = source.TerrainAffectedByWind,
+            WaterAffectedByWind = source.WaterAffectedByWind,
             RenderInHighQuality = source.RenderInHighQuality,
             RenderInLowQuality = source.RenderInLowQuality,
             RenderDepthOffset = source.RenderDepthOffset,
@@ -1142,6 +1232,11 @@ public partial class PropertiesPanel : UiPanel
             Metallic = source.Metallic,
             Roughness = source.Roughness,
             PbrEnabled = source.PbrEnabled,
+            Reflection = source.Reflection,
+            Ior = source.Ior,
+            Transmission = source.Transmission,
+            Specular = source.Specular,
+            RefractionDepth = source.RefractionDepth,
             NormalStrength = source.NormalStrength,
             OcclusionStrength = source.OcclusionStrength,
             HeightScale = source.HeightScale,
@@ -1257,6 +1352,7 @@ public partial class PropertiesPanel : UiPanel
             ParticleEndScaleMax = source.ParticleEndScaleMax,
             ParticleTopLevelParticles = source.ParticleTopLevelParticles,
             PrimitivePlaneOrientation = source.PrimitivePlaneOrientation,
+            PrimitivePlaneSubdivisions = source.PrimitivePlaneSubdivisions,
             PrimitivePlaneFaceCamera = source.PrimitivePlaneFaceCamera,
             PrimitiveCubeMapped = source.PrimitiveCubeMapped,
             PrimitiveSphereSmooth = source.PrimitiveSphereSmooth,
@@ -1317,9 +1413,11 @@ public partial class PropertiesPanel : UiPanel
                     Distort = effect.Distort.Clone(),
                     Pixelate = effect.Pixelate.Clone(),
                     HeatDistort = effect.HeatDistort.Clone(),
+                    Vhs = effect.Vhs.Clone(),
                     CinematicBars = effect.CinematicBars.Clone(),
                     Outline = effect.Outline.Clone(),
                     ColorCorrection = effect.ColorCorrection.Clone(),
+                    MotionBlur = new ProjectMotionBlurSettings { ShutterAngle = effect.MotionBlur.ShutterAngle },
                     Shake = new ProjectCameraShakeSettings
                     {
                         Mode = effect.Shake.Mode,
@@ -1356,7 +1454,11 @@ public partial class PropertiesPanel : UiPanel
             LightRange = source.LightRange,
             LightIndirectEnergy = source.LightIndirectEnergy,
             LightSpecular = source.LightSpecular,
+            LightSize = source.LightSize,
+            LightFadeSize = source.LightFadeSize,
+            LightRealisticFalloff = source.LightRealisticFalloff,
             LightShadowEnabled = source.LightShadowEnabled,
+            FillLightShadowEnabled = source.FillLightShadowEnabled,
             LightType = source.LightType,
             LightSpotAngle = source.LightSpotAngle,
             LightSpotBlend = source.LightSpotBlend,
@@ -1703,20 +1805,24 @@ public partial class PropertiesPanel : UiPanel
         {
             foreach (var type in Enum.GetValues<CopyConstraintType>())
             {
-                if (type is CopyConstraintType.RotationToBend or CopyConstraintType.Bend && owner is not MiBoneSceneObject { BendParameters: not null })
+                if ((type is CopyConstraintType.RotationToBend or CopyConstraintType.Bend or CopyConstraintType.BendIk) &&
+                    owner is not MiBoneSceneObject { BendParameters: not null })
                     continue;
                 if (ImGui.MenuItem(Localization.DisplayLabel(TimelinePanel.GetCopyConstraintLabel(type))))
                 {
                     int bendAxis = owner is MiBoneSceneObject { BendParameters: { } bp }
                         ? bp.AxisX ? 0 : bp.AxisY ? 1 : 2 : 0;
+                    bool bendX = owner is MiBoneSceneObject { BendParameters: { } bendXParams } && bendXParams.AxisX;
+                    bool bendY = owner is MiBoneSceneObject { BendParameters: { } bendYParams } && bendYParams.AxisY;
+                    bool bendZ = owner is MiBoneSceneObject { BendParameters: { } bendZParams } && bendZParams.AxisZ;
                     owner.CopyConstraints.Add(new CopyConstraint
                     {
                         Type = type, Offset = type == CopyConstraintType.Scale ? vec3.Ones : vec3.Zero,
                         BendAxis = bendAxis,
-                        UseBendAxisMask = type == CopyConstraintType.RotationToBend,
-                        AxisX = type != CopyConstraintType.RotationToBend || bendAxis == 0,
-                        AxisY = type != CopyConstraintType.RotationToBend || bendAxis == 1,
-                        AxisZ = type != CopyConstraintType.RotationToBend || bendAxis == 2,
+                        UseBendAxisMask = type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk,
+                        AxisX = type == CopyConstraintType.BendIk ? bendX : type != CopyConstraintType.RotationToBend || bendAxis == 0,
+                        AxisY = type == CopyConstraintType.BendIk ? bendY : type != CopyConstraintType.RotationToBend || bendAxis == 1,
+                        AxisZ = type == CopyConstraintType.BendIk ? bendZ : type != CopyConstraintType.RotationToBend || bendAxis == 2,
                         SourceRotationAxisX = type == CopyConstraintType.RotationToBend ? 0 : null,
                         SourceRotationAxisY = type == CopyConstraintType.RotationToBend ? 1 : null,
                         SourceRotationAxisZ = type == CopyConstraintType.RotationToBend ? 2 : null
@@ -1765,7 +1871,8 @@ public partial class PropertiesPanel : UiPanel
                     void Changed(string channel, bool recapture = false)
                     {
                         // Settings are assigned first; the evaluated owner pose is unchanged until the next solver pass.
-                        if (recapture) CaptureCopyConstraintOffset(owner, constraint, prefix);
+                        if (recapture && constraint.Type != CopyConstraintType.BendIk)
+                            CaptureCopyConstraintOffset(owner, constraint, prefix);
                         Timeline?.RecordAutoKeyframe(owner, $"{prefix}.{channel}");
                         ProjectManager.Instance.SetDirty(true);
                     }
@@ -1800,7 +1907,8 @@ public partial class PropertiesPanel : UiPanel
                     }
                     RegisterPropertyContext($"{prefix}.target");
                     target = objects.FirstOrDefault(obj => obj.ObjectId == constraint.TargetObjectId);
-                    if (constraint.Type is not (CopyConstraintType.Scale or CopyConstraintType.Bend or CopyConstraintType.LookAt) && target is MiBoneSceneObject)
+                    if (constraint.Type is not (CopyConstraintType.Scale or CopyConstraintType.Bend or CopyConstraintType.BendIk or CopyConstraintType.LookAt) &&
+                        target is MiBoneSceneObject)
                     {
                         bool bentHalf = constraint.BentHalf;
                         if (ImGui.Checkbox(Localization.DisplayLabel("Bent Half"), ref bentHalf))
@@ -1820,7 +1928,7 @@ public partial class PropertiesPanel : UiPanel
                         }
                         RegisterPropertyContext($"{prefix}.rotate");
                     }
-                    if (constraint.Type == CopyConstraintType.RotationToBend)
+                    if (constraint.Type is CopyConstraintType.RotationToBend or CopyConstraintType.BendIk)
                     {
                         string[] axes = ["X", "Y", "Z"];
                         for (int axis = 0; axis < 3; axis++)
@@ -1838,7 +1946,7 @@ public partial class PropertiesPanel : UiPanel
                             }
                             RegisterPropertyContext($"{prefix}.axis.{component}");
                             ImGui.EndDisabled();
-                            if (active && supported)
+                            if (active && supported && constraint.Type == CopyConstraintType.RotationToBend)
                             {
                                 ImGui.Indent();
                                 int sourceAxis = constraint.GetSourceRotationAxis(axis);
@@ -1863,14 +1971,17 @@ public partial class PropertiesPanel : UiPanel
                             }
                             ImGui.PopID();
                         }
-                        float multiplier = constraint.RotationMultiplier;
-                        if (ImGui.DragFloat(Localization.DisplayLabel("Rotation Multiplier"), ref multiplier, 0.01f))
+                        if (constraint.Type == CopyConstraintType.RotationToBend)
                         {
-                            constraint.RotationMultiplier = multiplier;
-                            Changed("rotation_multiplier");
+                            float multiplier = constraint.RotationMultiplier;
+                            if (ImGui.DragFloat(Localization.DisplayLabel("Rotation Multiplier"), ref multiplier, 0.01f))
+                            {
+                                constraint.RotationMultiplier = multiplier;
+                                Changed("rotation_multiplier");
+                            }
+                            RegisterPropertyContext($"{prefix}.rotation_multiplier");
+                            UiText.Wrapped(Localization.DisplayText("Uses target world rotation. A negative multiplier reverses the bend."));
                         }
-                        RegisterPropertyContext($"{prefix}.rotation_multiplier");
-                        UiText.Wrapped(Localization.DisplayText("Uses target world rotation. A negative multiplier reverses the bend."));
                     }
                     else
                     {
@@ -1918,11 +2029,15 @@ public partial class PropertiesPanel : UiPanel
                             ImGui.PopID();
                         }
                     }
-                    float blendFactor = constraint.Type == CopyConstraintType.LookAt ? 100f : 1f;
+                    float blendFactor = constraint.Type is CopyConstraintType.LookAt or CopyConstraintType.BendIk ? 100f : 1f;
                     float blend = constraint.Blend * blendFactor;
-                    if (ImGui.SliderFloat(Localization.DisplayLabel("Blend"), ref blend, 0f, blendFactor))
+                    string blendLabel = constraint.Type == CopyConstraintType.BendIk
+                        ? Localization.Label("text.panel.properties.ik_influence", "Influence")
+                        : Localization.DisplayLabel("Blend");
+                    if (ImGui.SliderFloat(blendLabel,
+                            ref blend, 0f, blendFactor))
                     {
-                        constraint.Blend = constraint.Type == CopyConstraintType.LookAt
+                        constraint.Blend = constraint.Type is CopyConstraintType.LookAt or CopyConstraintType.BendIk
                             ? Math.Clamp(blend / blendFactor, 0f, 1f) : blend;
                         Changed("blend");
                     }
@@ -2523,58 +2638,49 @@ public partial class PropertiesPanel : UiPanel
     {
         if (ImGui.CollapsingHeader(Localization.Label("text.panel.properties.background_settings", "Background Settings")))
         {
-            if (BeginBackgroundSection("text.panel.properties.backdrop", "Backdrop", defaultOpen: true))
+            if (BeginBackgroundSection("text.panel.properties.backdrop", "Backdrop"))
             {
-                ImGui.Indent();
                 RenderBackgroundColorSettings();
                 RenderBackgroundImageSettings();
-                ImGui.Unindent();
+                ImGui.TreePop();
             }
 
-            if (BeginBackgroundSection("text.panel.properties.sky_settings", "Sky Settings", defaultOpen: true))
+            if (BeginBackgroundSection("text.panel.properties.sky_settings", "Sky Settings"))
             {
-                ImGui.Indent();
                 RenderBackgroundSkySettings();
-                ImGui.Unindent();
+                ImGui.TreePop();
             }
 
-            if (BeginBackgroundSection("text.panel.properties.ground_biome", "Ground & Biome", defaultOpen: true))
+            if (BeginBackgroundSection("text.panel.properties.ground_biome", "Ground & Biome"))
             {
-                ImGui.Indent();
                 RenderBackgroundBiomeSettings();
                 RenderGroundFloorSettings();
-                ImGui.Unindent();
+                ImGui.TreePop();
             }
 
             if (BeginBackgroundSection("text.panel.properties.lighting", "Lighting"))
             {
-                ImGui.Indent();
                 RenderBackgroundLightingSettings();
-                ImGui.Unindent();
+                ImGui.TreePop();
             }
 
             if (BeginBackgroundSection("text.panel.properties.fog", "Fog"))
             {
-                ImGui.Indent();
                 RenderBackgroundFogSettings();
-                ImGui.Unindent();
+                ImGui.TreePop();
             }
 
             if (BeginBackgroundSection("text.panel.properties.wind", "Wind"))
             {
-                ImGui.Indent();
                 DrawWindSettings();
-                ImGui.Unindent();
+                ImGui.TreePop();
             }
         }
     }
 
-    private static bool BeginBackgroundSection(string localizationKey, string label, bool defaultOpen = false)
+    private static bool BeginBackgroundSection(string localizationKey, string label)
     {
-        ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags.NoTreePushOnOpen;
-        if (defaultOpen)
-            flags |= ImGuiTreeNodeFlags.DefaultOpen;
-        return ImGui.CollapsingHeader(Localization.Label(localizationKey, label), flags);
+        return ImGui.TreeNode(Localization.Label(localizationKey, label));
     }
 
     private void RenderBackgroundBiomeSettings()
@@ -2629,9 +2735,8 @@ public partial class PropertiesPanel : UiPanel
             skyChanged |= ImGui.SliderFloat(Localization.Label("text.panel.properties.time", "Time"), ref SkyTime, 0f, 24f, "%.2f h");
             RegisterBackgroundKeyframeContext(nameof(SkyTime));
 
-            if (BeginBackgroundSection("text.panel.properties.sky_colors", "Sky Colors", defaultOpen: true))
+            if (BeginBackgroundSection("text.panel.properties.sky_colors", "Sky Colors"))
             {
-                ImGui.Indent();
                 skyChanged |= SkyColorEditor("Horizon Day", SkyHorizonDay);
                 skyChanged |= SkyColorEditor("Zenith Day", SkyZenithDay);
                 skyChanged |= SkyColorEditor("Horizon Sunset", SkyHorizonSunset);
@@ -2641,12 +2746,11 @@ public partial class PropertiesPanel : UiPanel
                 bool twilight = Twilight;
                 if (ImGui.Checkbox(Localization.Label("text.panel.properties.twilight", "Twilight"), ref twilight)) { Twilight = twilight; skyChanged = true; }
                 RegisterBackgroundKeyframeContext(nameof(Twilight));
-                ImGui.Unindent();
+                ImGui.TreePop();
             }
 
             if (BeginBackgroundSection("text.panel.properties.stars", "Stars"))
             {
-                ImGui.Indent();
                 bool showStars = ShowStars;
                 if (ImGui.Checkbox(Localization.Label("text.panel.properties.show_stars", "Show Stars##stars"), ref showStars)) { ShowStars = showStars; skyChanged = true; }
                 RegisterBackgroundKeyframeContext(nameof(ShowStars));
@@ -2662,12 +2766,11 @@ public partial class PropertiesPanel : UiPanel
                     skyChanged |= SkyColorEditor("Star Color", StarColor);
                     ImGui.Unindent();
                 }
-                ImGui.Unindent();
+                ImGui.TreePop();
             }
 
             if (BeginBackgroundSection("text.panel.properties.sun_moon", "Sun & Moon"))
             {
-                ImGui.Indent();
                 skyChanged |= SkyTextureSelector("Sun Texture", ref SunTexture, "sun.png");
                 skyChanged |= SkyTextureSelector("Moon Texture", ref MoonTexture, "moon_phases.png");
                 skyChanged |= ImGui.SliderInt(Localization.Label("text.panel.properties.moon_phase", "Moon Phase"), ref MoonPhase, 0, 7);
@@ -2690,12 +2793,13 @@ public partial class PropertiesPanel : UiPanel
                 RegisterBackgroundKeyframeContext(nameof(MoonFillLightStrength));
                 skyChanged |= ImGui.Checkbox(Localization.Label("text.panel.properties.moon_fill_casts_shadows", "Moon Fill Casts Shadows"), ref MoonFillLightCastsShadows);
                 RegisterBackgroundKeyframeContext(nameof(MoonFillLightCastsShadows));
-                ImGui.Unindent();
+                ImGui.TreePop();
             }
 
             if (BeginBackgroundSection("text.panel.properties.clouds", "Clouds"))
             {
-                ImGui.Indent();
+                skyChanged |= ImGui.Checkbox(Localization.Label("text.panel.properties.show_clouds", "Show Clouds"), ref CloudsVisible);
+                RegisterBackgroundKeyframeContext(nameof(CloudsVisible));
                 skyChanged |= SkyColorEditor("Cloud Color", CloudColor);
                 skyChanged |= SkyColorEditor("Night Cloud Color", NightCloudColor);
                 skyChanged |= SkyTextureSelector("Cloud Texture", ref CloudTexture, "clouds.png");
@@ -2719,7 +2823,7 @@ public partial class PropertiesPanel : UiPanel
                 RegisterBackgroundKeyframeContext(nameof(CloudBlockSize));
                 skyChanged |= InputFloatEditor("Cloud Thickness", ref CloudThickness, 1f, 1f, 100000f, "%.0f px");
                 RegisterBackgroundKeyframeContext(nameof(CloudThickness));
-                ImGui.Unindent();
+                ImGui.TreePop();
             }
         }
         else if (!UseSky)
@@ -3098,6 +3202,68 @@ public partial class PropertiesPanel : UiPanel
     {
         bool changed = false;
 
+        // The renderer is an app preference, not a project setting, so it stays the same in every project.
+        bool pathTracer = Viewport?.UseNuxTRenderer ?? false;
+        bool nuxTAvailable = global::MineImatorSimplyRemade.core.ui.Panels.Viewport.IsNuxTAvailable;
+        const string pathTracerKey = "text.panel.properties.nuxt.path_tracer";
+        if (ImGui.BeginCombo(Localization.Label("text.panel.properties.nuxt.renderer", "Renderer##appRenderer"),
+                pathTracer ? Localization.T(pathTracerKey) : "Lantern"))
+        {
+            if (ImGui.Selectable("Lantern", !pathTracer))
+                Viewport?.SetNuxTRenderer(false);
+            ImGui.BeginDisabled(!nuxTAvailable);
+            if (ImGui.Selectable(Localization.Label(pathTracerKey, "NuxT Path Tracer"), pathTracer))
+                Viewport?.SetNuxTRenderer(true);
+            ImGui.EndDisabled();
+            if (!nuxTAvailable && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip(Localization.T("text.panel.properties.nuxt.unavailable"));
+            ImGui.EndCombo();
+        }
+        if (ImGui.IsItemHovered())
+            UiText.Tooltip(Localization.T("text.panel.properties.nuxt.renderer_tooltip"));
+
+        if (!nuxTAvailable)
+            UiText.Wrapped(Localization.T("text.panel.properties.nuxt.unavailable"));
+        ImGui.BeginDisabled(!nuxTAvailable);
+        if (ImGui.TreeNode(Localization.Label(pathTracerKey, "NuxT Path Tracer")))
+        {
+            UiText.Wrapped(Localization.T("text.panel.properties.nuxt.description"));
+            changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.samples", "Samples##nuxt"), ref NuxTSamples, 1, 4096);
+            RegisterProjectPropertyContext(nameof(NuxTSamples), 1, 4096);
+            changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.nuxt.max_bounces", "Max bounces##nuxt"), ref NuxTMaxBounces, 0, 16);
+            RegisterProjectPropertyContext(nameof(NuxTMaxBounces), 0, 16);
+            changed |= ImGui.SliderFloat(Localization.Label("text.panel.properties.nuxt.render_scale", "Render scale##nuxt"), ref NuxTResolutionScale, 0.1f, 1f, "%.2f");
+            RegisterProjectPropertyContext(nameof(NuxTResolutionScale), 0.1f, 1f);
+            changed |= ImGui.SliderFloat(Localization.Label("text.panel.properties.nuxt.exposure", "Exposure##nuxt"), ref NuxTExposure, 0.05f, 8f, "%.2f");
+            RegisterProjectPropertyContext(nameof(NuxTExposure), 0.05f, 8f);
+            changed |= ImGui.InputInt(Localization.Label("text.panel.properties.nuxt.seed", "Seed##nuxt"), ref NuxTSeed);
+            RegisterProjectPropertyContext(nameof(NuxTSeed));
+            changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.nuxt.denoiser", "Denoiser (Intel Open Image Denoise)##nuxt"), ref NuxTDenoiserEnabled);
+            RegisterProjectPropertyContext(nameof(NuxTDenoiserEnabled));
+            if (ImGui.IsItemHovered())
+                UiText.Tooltip(Localization.T("text.panel.properties.nuxt.denoiser_tooltip"));
+            ImGui.SeparatorText(Localization.T("text.panel.properties.nuxt.fog_volumes"));
+            changed |= ImGui.SliderFloat(Localization.Label("text.panel.properties.nuxt.fog_step_size", "Step size##nuxtFog"), ref NuxTVolumeStepSize, 0.02f, 2f, "%.2f blocks",
+                ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp);
+            RegisterProjectPropertyContext(nameof(NuxTVolumeStepSize), 0.02f, 2f);
+            if (ImGui.IsItemHovered())
+                UiText.Tooltip(Localization.T("text.panel.properties.nuxt.fog_step_size_tooltip"));
+            changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.nuxt.fog_max_steps", "Max steps##nuxtFog"), ref NuxTVolumeMaxSteps, 8, 512);
+            RegisterProjectPropertyContext(nameof(NuxTVolumeMaxSteps), 8, 512);
+            if (ImGui.IsItemHovered())
+                UiText.Tooltip(Localization.T("text.panel.properties.nuxt.fog_max_steps_tooltip"));
+            changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.nuxt.fog_light_samples", "Light samples##nuxtFog"), ref NuxTVolumeLightSamples, 0, 32);
+            RegisterProjectPropertyContext(nameof(NuxTVolumeLightSamples), 0, 32);
+            if (ImGui.IsItemHovered())
+                UiText.Tooltip(Localization.T("text.panel.properties.nuxt.fog_light_samples_tooltip"));
+            changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.nuxt.fog_shadows", "Fog shadows##nuxtFog"), ref NuxTVolumeShadows);
+            RegisterProjectPropertyContext(nameof(NuxTVolumeShadows));
+            if (ImGui.IsItemHovered())
+                UiText.Tooltip(Localization.T("text.panel.properties.nuxt.fog_shadows_tooltip"));
+            ImGui.TreePop();
+        }
+        ImGui.EndDisabled();
+
         changed |= DrawWatermarkSettings();
         changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.transparent_background", "Transparent Background"), ref TransparentBackground);
         RegisterProjectPropertyContext(nameof(TransparentBackground));
@@ -3105,7 +3271,58 @@ public partial class PropertiesPanel : UiPanel
             ImGui.SetTooltip(Localization.T("text.panel.properties.transparent_background_tooltip"));
         ImGui.Separator();
 
-        ImGui.TextUnformatted(Localization.T("text.panel.properties.anti_aliasing"));
+        if (ImGui.TreeNode(Localization.Label("text.panel.properties.reflections", "Reflections")))
+        {
+            changed |= PercentageSlider("Precision##reflections", ref ReflectionPrecision, 0f, 100f);
+            RegisterProjectPropertyContext(nameof(ReflectionPrecision), 0f, 1f);
+            changed |= PercentageSlider("Edge Fade Amount##reflections", ref ReflectionEdgeFade, 0f, 100f);
+            RegisterProjectPropertyContext(nameof(ReflectionEdgeFade), 0f, 1f);
+            changed |= ImGui.SliderFloat(Localization.Label("text.panel.properties.reflection_thickness", "Thickness##reflections"),
+                ref ReflectionThickness, 0.01f, 4f, "%.2f blocks", ImGuiSliderFlags.Logarithmic | ImGuiSliderFlags.AlwaysClamp);
+            RegisterProjectPropertyContext(nameof(ReflectionThickness), 0.01f, 4f);
+            if (ImGui.IsItemHovered())
+                UiText.Tooltip(Localization.T("text.panel.properties.reflection_thickness_tooltip"));
+            changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.indirect_bounces", "Bounces##reflections"),
+                ref ReflectionBounces, 1, MaxReflectionBounces, "%d", ImGuiSliderFlags.AlwaysClamp);
+            RegisterProjectPropertyContext(nameof(ReflectionBounces), 1, MaxReflectionBounces);
+            changed |= DrawRenderResolution(Localization.Label("text.panel.properties.indirect_resolution", "Resolution##reflections"),
+                nameof(ReflectionResolutionDivisor), ref ReflectionResolutionDivisor);
+            ImGui.TreePop();
+        }
+
+        if (ImGui.TreeNode(Localization.Label("text.panel.properties.water_material", "Water Material")))
+        {
+            changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.water_reflections", "Water Reflections"), ref WaterReflections);
+            RegisterProjectPropertyContext(nameof(WaterReflections));
+            if (WaterReflections)
+            {
+                changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.water_mimic_rtx", "Mimmic RTX"), ref WaterMimicRtx);
+                RegisterProjectPropertyContext(nameof(WaterMimicRtx));
+                if (WaterMimicRtx)
+                {
+                    string[] styles = [Localization.T("text.panel.properties.water_rtx_clear"),
+                        Localization.T("text.panel.properties.water_rtx_tinted")];
+                    changed |= ImGui.Combo(Localization.Label("text.panel.properties.water_rtx_style", "Water Style"),
+                        ref WaterRtxStyle, styles, styles.Length);
+                    RegisterProjectPropertyContext(nameof(WaterRtxStyle), 0, 1);
+                }
+                changed |= PercentageSlider(Localization.Label("text.panel.properties.water_roughness", "Roughness##water"), ref WaterRoughness, 0f, 100f);
+                RegisterProjectPropertyContext(nameof(WaterRoughness), 0f, 1f);
+                changed |= PercentageSlider(Localization.Label("text.panel.properties.water_wave_strength", "Wave Strength##water"), ref WaterWaveStrength, 0f, 100f);
+                RegisterProjectPropertyContext(nameof(WaterWaveStrength), 0f, 1f);
+                changed |= PercentageSlider(Localization.Label("text.panel.properties.water_wave_speed", "Wave Speed##water"), ref WaterWaveSpeed, 0f, 1000f);
+                RegisterProjectPropertyContext(nameof(WaterWaveSpeed), 0f, 10f);
+                changed |= PercentageSlider(Localization.Label("text.panel.properties.water_wave_scale", "Wave Scale##water"), ref WaterWaveScale, 1f, 1000f);
+                RegisterProjectPropertyContext(nameof(WaterWaveScale), 0.01f, 10f);
+                changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.water_wave_detail", "Wave Detail##water"),
+                    ref WaterWaveDetail, 1, 8, "%d", ImGuiSliderFlags.AlwaysClamp);
+                RegisterProjectPropertyContext(nameof(WaterWaveDetail), 1, 8);
+            }
+            ImGui.TreePop();
+        }
+
+        if (ImGui.TreeNode(Localization.Label("text.panel.properties.anti_aliasing", "Anti-Aliasing")))
+        {
         changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.enabled", "Enabled##antiAliasing"), ref AntiAliasingEnabled);
         RegisterProjectPropertyContext(nameof(AntiAliasingEnabled));
         if (AntiAliasingEnabled)
@@ -3126,9 +3343,11 @@ public partial class PropertiesPanel : UiPanel
             ImGui.TextWrapped(Localization.T("text.panel.properties.anti_aliasing_description"));
             ImGui.Unindent();
         }
+        ImGui.TreePop();
+        }
 
-        ImGui.Separator();
-        ImGui.TextUnformatted(Localization.T("text.panel.properties.ambient_occlusion"));
+        if (ImGui.TreeNode(Localization.Label("text.panel.properties.ambient_occlusion", "Ambient Occlusion")))
+        {
         changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.enabled", "Enabled##ambientOcclusion"), ref AmbientOcclusionEnabled);
         RegisterProjectPropertyContext(nameof(AmbientOcclusionEnabled));
         if (AmbientOcclusionEnabled)
@@ -3143,15 +3362,21 @@ public partial class PropertiesPanel : UiPanel
             fixed (float* color = AmbientOcclusionColor)
                 changed |= ImGui.ColorEdit3(Localization.Label("text.common.color", "Color##ao"), color, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoOptions);
             RegisterProjectPropertyContext(nameof(AmbientOcclusionColor), 0, 1);
-            changed |= InputFloatEditor("Ratio##ao", ref AmbientOcclusionRatio, 0.001f, 0f, 1f, "%.3f");
-            RegisterProjectPropertyContext(nameof(AmbientOcclusionRatio), 0, 1);
-            changed |= InputFloatEditor("Ratio Balance##ao", ref AmbientOcclusionRatioBalance, 0.005f, 0f, 1f, "%.3f");
-            RegisterProjectPropertyContext(nameof(AmbientOcclusionRatioBalance), 0, 1);
+            if (ImGui.TreeNode("Advanced##ao"))
+            {
+                changed |= InputFloatEditor("Ratio##ao", ref AmbientOcclusionRatio, 0.001f, 0f, 1f, "%.3f");
+                RegisterProjectPropertyContext(nameof(AmbientOcclusionRatio), 0, 1);
+                changed |= InputFloatEditor("Ratio Balance##ao", ref AmbientOcclusionRatioBalance, 0.005f, 0f, 1f, "%.3f");
+                RegisterProjectPropertyContext(nameof(AmbientOcclusionRatioBalance), 0, 1);
+                ImGui.TreePop();
+            }
             ImGui.Unindent();
         }
+        ImGui.TreePop();
+        }
 
-        ImGui.Separator();
-        ImGui.TextUnformatted(Localization.T("text.panel.properties.indirect_lighting"));
+        if (ImGui.TreeNode(Localization.Label("text.panel.properties.indirect_lighting", "Indirect Lighting")))
+        {
         changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.enabled", "Enabled##indirectLighting"), ref IndirectLightingEnabled);
         RegisterProjectPropertyContext(nameof(IndirectLightingEnabled));
         if (IndirectLightingEnabled)
@@ -3182,45 +3407,71 @@ public partial class PropertiesPanel : UiPanel
                 ImGui.EndCombo();
             }
 
+            if (!string.Equals(GlobalIlluminationMode, "world", StringComparison.OrdinalIgnoreCase))
+            {
+                changed |= ImGui.SliderInt(Localization.Label("text.panel.properties.indirect_bounces", "Bounces##indirect"),
+                    ref IndirectLightingBounces, 1, MaxIndirectLightingBounces);
+                RegisterProjectPropertyContext(nameof(IndirectLightingBounces), 1, MaxIndirectLightingBounces);
+
+                changed |= DrawRenderResolution(Localization.Label("text.panel.properties.indirect_resolution", "Resolution##indirect"),
+                    nameof(IndirectLightingResolutionDivisor), ref IndirectLightingResolutionDivisor);
+            }
+
             changed |= PercentageSlider("Precision##indirect", ref IndirectLightingPrecision, 0f, 100f);
             RegisterProjectPropertyContext(nameof(IndirectLightingPrecision), 0, 1);
             changed |= PercentageSlider("Strength##indirect", ref IndirectLightingStrength, 0f, 400f);
             RegisterProjectPropertyContext(nameof(IndirectLightingStrength), 0, 4);
-            changed |= InputFloatEditor("Ray Step##indirect", ref IndirectLightingRayStep, 0.1f, 1f, 64f, "%.1f");
-            RegisterProjectPropertyContext(nameof(IndirectLightingRayStep), 1, 64);
-            changed |= InputFloatEditor("Blur Radius##indirect", ref IndirectLightingBlurRadius, 0.05f, 0f, 8f, "%.2f");
-            RegisterProjectPropertyContext(nameof(IndirectLightingBlurRadius), 0, 8);
-            changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.denoiser", "Denoiser##indirect"), ref IndirectLightingDenoiser);
-            RegisterProjectPropertyContext(nameof(IndirectLightingDenoiser));
-            if (IndirectLightingDenoiser)
+            if (ImGui.TreeNode("Advanced##indirect"))
             {
-                changed |= ImGui.SliderFloat(Localization.Label("text.panel.properties.denoiser_strength", "Denoiser Strength##indirect"), ref IndirectLightingDenoiserStrength, 0f, 200f, "%.0f%%");
-                RegisterProjectPropertyContext(nameof(IndirectLightingDenoiserStrength), 0, 200);
+                changed |= InputFloatEditor("Ray Step##indirect", ref IndirectLightingRayStep, 0.1f, 1f, 64f, "%.1f");
+                RegisterProjectPropertyContext(nameof(IndirectLightingRayStep), 1, 64);
+                changed |= InputFloatEditor("Blur Radius##indirect", ref IndirectLightingBlurRadius, 0.05f, 0f, 8f, "%.2f");
+                RegisterProjectPropertyContext(nameof(IndirectLightingBlurRadius), 0, 8);
+                ImGui.TreePop();
+            }
+            if (ImGui.TreeNode(Localization.Label("text.panel.properties.denoiser", "Denoiser##indirectNode")))
+            {
+                changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.denoiser", "Denoiser##indirect"), ref IndirectLightingDenoiser);
+                RegisterProjectPropertyContext(nameof(IndirectLightingDenoiser));
+                if (IndirectLightingDenoiser)
+                {
+                    changed |= ImGui.SliderFloat(Localization.Label("text.panel.properties.denoiser_strength", "Denoiser Strength##indirect"), ref IndirectLightingDenoiserStrength, 0f, 200f, "%.0f%%");
+                    RegisterProjectPropertyContext(nameof(IndirectLightingDenoiserStrength), 0, 200);
+                }
+                ImGui.TreePop();
             }
 
             ImGui.Unindent();
         }
+        ImGui.TreePop();
+        }
 
-        ImGui.Separator();
-        ImGui.TextUnformatted(Localization.T("text.panel.properties.shadows"));
+        if (ImGui.TreeNode(Localization.Label("text.panel.properties.shadows", "Shadows")))
+        {
         changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.enabled", "Enabled##globalShadows"), ref ShadowsEnabled);
         RegisterProjectPropertyContext(nameof(ShadowsEnabled));
         if (ShadowsEnabled)
         {
             ImGui.Indent();
-            changed |= ShadowBufferCombo("Sun lamps", ref SunShadowBufferSize);
-            RegisterProjectPropertyContext(nameof(SunShadowBufferSize));
-            changed |= ShadowBufferCombo("Spot lights", ref SpotShadowBufferSize);
-            RegisterProjectPropertyContext(nameof(SpotShadowBufferSize));
-            changed |= ShadowBufferCombo("Point lights", ref PointShadowBufferSize);
-            RegisterProjectPropertyContext(nameof(PointShadowBufferSize));
+            if (ImGui.TreeNode("Resolution##shadows"))
+            {
+                changed |= ShadowBufferCombo("Sun lamps", ref SunShadowBufferSize);
+                RegisterProjectPropertyContext(nameof(SunShadowBufferSize));
+                changed |= ShadowBufferCombo("Spot lights", ref SpotShadowBufferSize);
+                RegisterProjectPropertyContext(nameof(SpotShadowBufferSize));
+                changed |= ShadowBufferCombo("Point lights", ref PointShadowBufferSize);
+                RegisterProjectPropertyContext(nameof(PointShadowBufferSize));
+                ImGui.TreePop();
+            }
             changed |= PercentageSlider("Blur Strength", ref ShadowBlurStrength, 0f, 400f);
             RegisterProjectPropertyContext(nameof(ShadowBlurStrength), 0, 4);
             ImGui.Unindent();
         }
+        ImGui.TreePop();
+        }
 
-        ImGui.Separator();
-        ImGui.TextUnformatted(Localization.T("text.panel.properties.glow"));
+        if (ImGui.TreeNode(Localization.Label("text.panel.properties.glow", "Glow")))
+        {
         changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.enabled", "Enabled##glow"), ref GlowEnabled);
         RegisterProjectPropertyContext(nameof(GlowEnabled));
         if (GlowEnabled)
@@ -3232,9 +3483,11 @@ public partial class PropertiesPanel : UiPanel
             RegisterProjectPropertyContext(nameof(GlowSize), 0, 20);
             ImGui.Unindent();
         }
+        ImGui.TreePop();
+        }
 
-        ImGui.Separator();
-        ImGui.TextUnformatted(Localization.T("text.panel.properties.subsurface_scattering"));
+        if (ImGui.TreeNode(Localization.Label("text.panel.properties.subsurface_scattering", "Subsurface Scattering")))
+        {
         changed |= ImGui.Checkbox(Localization.Label("text.panel.properties.enabled", "Enabled##sss"), ref SubsurfaceEnabled);
         RegisterProjectPropertyContext(nameof(SubsurfaceEnabled));
         if (SubsurfaceEnabled)
@@ -3251,25 +3504,33 @@ public partial class PropertiesPanel : UiPanel
             fixed (float* sssRadius = SubsurfaceRadiusRgb)
                 changed |= ImGui.DragFloat3(Localization.Label("text.panel.properties.radius_rgb", "Radius RGB##sss"), sssRadius, 0.01f, 0f, 8f, "%.3f");
             RegisterProjectPropertyContext(nameof(SubsurfaceRadiusRgb), 0, 8);
-            changed |= InputFloatEditor("Highlight Size##sss", ref SubsurfaceHighlightSize, 0.01f, 0f, 8f, "%.2f");
-            RegisterProjectPropertyContext(nameof(SubsurfaceHighlightSize), 0, 8);
-            changed |= PercentageSlider("Highlight Strength##sss", ref SubsurfaceHighlightStrength, 0f, 800f);
-            RegisterProjectPropertyContext(nameof(SubsurfaceHighlightStrength), 0, 8);
-            changed |= InputFloatEditor("Highlight Sharpness##sss", ref SubsurfaceHighlightSharpness, 0.05f, 0.01f, 16f, "%.2f");
-            RegisterProjectPropertyContext(nameof(SubsurfaceHighlightSharpness), 0.01f, 16);
-            changed |= PercentageSlider("Highlight Desaturation##sss", ref SubsurfaceHighlightDesaturation, 0f, 100f);
-            RegisterProjectPropertyContext(nameof(SubsurfaceHighlightDesaturation), 0, 1);
-            changed |= PercentageSlider("Highlight Color Threshold##sss", ref SubsurfaceHighlightColorThreshold, 0f, 100f);
-            RegisterProjectPropertyContext(nameof(SubsurfaceHighlightColorThreshold), 0, 1);
+            if (ImGui.TreeNode("Highlights##sss"))
+            {
+                changed |= InputFloatEditor("Highlight Size##sss", ref SubsurfaceHighlightSize, 0.01f, 0f, 8f, "%.2f");
+                RegisterProjectPropertyContext(nameof(SubsurfaceHighlightSize), 0, 8);
+                changed |= PercentageSlider("Highlight Strength##sss", ref SubsurfaceHighlightStrength, 0f, 800f);
+                RegisterProjectPropertyContext(nameof(SubsurfaceHighlightStrength), 0, 8);
+                changed |= InputFloatEditor("Highlight Sharpness##sss", ref SubsurfaceHighlightSharpness, 0.05f, 0.01f, 16f, "%.2f");
+                RegisterProjectPropertyContext(nameof(SubsurfaceHighlightSharpness), 0.01f, 16);
+                changed |= PercentageSlider("Highlight Desaturation##sss", ref SubsurfaceHighlightDesaturation, 0f, 100f);
+                RegisterProjectPropertyContext(nameof(SubsurfaceHighlightDesaturation), 0, 1);
+                changed |= PercentageSlider("Highlight Color Threshold##sss", ref SubsurfaceHighlightColorThreshold, 0f, 100f);
+                RegisterProjectPropertyContext(nameof(SubsurfaceHighlightColorThreshold), 0, 1);
+                ImGui.TreePop();
+            }
             changed |= ImGui.SliderFloat(Localization.Label("text.panel.properties.absorption", "Absorption##sss"), ref SubsurfaceAbsorption, -0.95f, 0.95f, "%.2f");
             RegisterProjectPropertyContext(nameof(SubsurfaceAbsorption), -0.95f, 0.95f);
             ImGui.Unindent();
         }
+        ImGui.TreePop();
+        }
 
-        ImGui.Separator();
-        ImGui.TextUnformatted(Localization.T("text.panel.properties.color_management"));
-        changed |= DrawColorManagementControls(ref ColorManagementEnabled, ref ColorManagementToneMapper,
-            ref ColorManagementExposure, ref ColorManagementGamma, ref ColorManagementLook);
+        if (ImGui.TreeNode(Localization.Label("text.panel.properties.color_management", "Color Management")))
+        {
+            changed |= DrawColorManagementControls(ref ColorManagementEnabled, ref ColorManagementToneMapper,
+                ref ColorManagementExposure, ref ColorManagementGamma, ref ColorManagementLook);
+            ImGui.TreePop();
+        }
 
         if (changed)
         {
@@ -3318,6 +3579,32 @@ public partial class PropertiesPanel : UiPanel
         return true;
     }
 
+    private bool DrawRenderResolution(string label, string property, ref int resolution)
+    {
+        static string ResolutionLabel(int value) => value switch
+        {
+            2 => Localization.Label("text.panel.properties.indirect_resolution_half", "Half"),
+            4 => Localization.Label("text.panel.properties.indirect_resolution_quarter", "Quarter"),
+            _ => Localization.Label("text.panel.properties.indirect_resolution_full", "Full")
+        };
+        int divisor = NormalizeRenderResolutionDivisor(resolution);
+        bool open = ImGui.BeginCombo(label, ResolutionLabel(divisor));
+        RegisterProjectPropertyContext(property, 1, 4);
+        if (!open) return false;
+        bool changed = false;
+        for (int value = 1; value <= 4; value *= 2)
+        {
+            if (ImGui.Selectable(ResolutionLabel(value), value == divisor))
+            {
+                resolution = value;
+                changed = value != divisor;
+            }
+            if (value == divisor) ImGui.SetItemDefaultFocus();
+        }
+        ImGui.EndCombo();
+        return changed;
+    }
+
     private static bool PercentageSlider(string label, ref float normalizedValue, float minimum, float maximum)
     {
         float percent = normalizedValue * 100f;
@@ -3335,7 +3622,7 @@ public partial class PropertiesPanel : UiPanel
             nameof(SunTexture), nameof(MoonTexture), nameof(CloudTexture), nameof(MoonPhase), nameof(SkyTime),
             nameof(SunSize), nameof(MoonSize), nameof(SunFillLightStrength), nameof(SunFillLightCastsShadows),
             nameof(MoonFillLightStrength), nameof(MoonFillLightCastsShadows),
-            nameof(CloudRenderMode), nameof(CloudSpeed), nameof(CloudHeight), nameof(CloudBlockSize), nameof(CloudThickness),
+            nameof(CloudRenderMode), nameof(CloudsVisible), nameof(CloudSpeed), nameof(CloudHeight), nameof(CloudBlockSize), nameof(CloudThickness),
             nameof(FloorVisible), nameof(FloorTextureAtlas), nameof(FloorTileKey), nameof(BackgroundImagePath),
             nameof(BackgroundRenderMode), nameof(BackgroundScale), nameof(BackgroundRotationDegrees),
             nameof(AmbientLightStrength), nameof(NightAmbientLightStrength), nameof(FillLightStrength), nameof(FillLightCastsShadows),
@@ -3691,7 +3978,7 @@ public partial class PropertiesPanel : UiPanel
         // Point lights cannot have rotation (they're omni-directional); spot
         // lights use rotation to aim the cone so they are rotatable.
         bool canRotate = _currentObject is not LightSceneObject rotLight ||
-                         rotLight.Type == LightType.Spot;
+                         rotLight.Type != LightType.Point;
         if (canRotate && ImGui.CollapsingHeader(Localization.Label("text.panel.properties.rotation_degrees", "Rotation (degrees)")))
         {
             bool inheritRot = _currentObject.InheritRotation;
@@ -3699,11 +3986,7 @@ public partial class PropertiesPanel : UiPanel
                 ApplyToSelectedObjects(obj => obj.InheritRotation = inheritRot);
             RegisterObjectPropertyContext("inherit_rotation", obj => obj.InheritRotation, (obj, value) => obj.InheritRotation = value);
 
-            vec3 rawRot = (_currentObject is MiBoneSceneObject miRot)
-                ? miRot.OffsetRotation
-                : (_currentObject is BoneSceneObject boneRot)
-                    ? boneRot.TargetRotation
-                    : _currentObject.LocalRotation;
+            vec3 rawRot = GetEditableRotation(_currentObject);
 
             float rotX = rawRot.x * (180f / MathF.PI);
             float rotY = rawRot.y * (180f / MathF.PI);
@@ -3945,6 +4228,43 @@ public partial class PropertiesPanel : UiPanel
 
         }
 
+        // ── Scenery (schematic / meshcache) Tiling ─────────────────────────────
+        if (string.Equals(_currentObject.SpawnCategory, "Scenery", StringComparison.Ordinal) &&
+            !string.IsNullOrWhiteSpace(_currentObject.SourceAssetPath) &&
+            _currentObject.SceneryCutout == null && _currentObject.BuildCells == null &&
+            ImGui.CollapsingHeader(Localization.Label("text.panel.properties.schematic_tiling", "Schematic Tiling")))
+        {
+            UiText.Wrapped(Localization.T("text.panel.properties.repeat_the_block_along_each_axis_each_axis_is_limited_to_1_1000"));
+            ImGui.Spacing();
+
+            int sTileX = _currentObject.TileX;
+            int sTileY = _currentObject.TileY;
+            int sTileZ = _currentObject.TileZ;
+            bool sceneryTileChanged = false;
+
+            ImGui.PushItemWidth(-ImGui.CalcTextSize("Z").X - ImGui.GetStyle().ItemInnerSpacing.X * 2);
+            if (InputIntEditor("X##sceneryTileX", ref sTileX, 1, 10, 1, SceneObject.MaxTilesPerAxis))
+                sceneryTileChanged = true;
+            if (InputIntEditor("Y##sceneryTileY", ref sTileY, 1, 10, 1, SceneObject.MaxTilesPerAxis))
+                sceneryTileChanged = true;
+            if (InputIntEditor("Z##sceneryTileZ", ref sTileZ, 1, 10, 1, SceneObject.MaxTilesPerAxis))
+                sceneryTileChanged = true;
+            ImGui.PopItemWidth();
+
+            if (sceneryTileChanged)
+                ApplySceneryTiling(sTileX, sTileY, sTileZ, _currentObject.SceneryRandomize);
+
+            bool sceneryRandomize = _currentObject.SceneryRandomize;
+            if (ImGui.Checkbox(Localization.Label("text.panel.properties.randomize", "Randomize##sceneryRandomize"), ref sceneryRandomize))
+                ApplySceneryTiling(_currentObject.TileX, _currentObject.TileY, _currentObject.TileZ, sceneryRandomize);
+
+            ImGui.Spacing();
+            UiText.Disabled(Localization.Format("text.panel.properties.total_blocks", _currentObject.GetEffectiveTileX() * _currentObject.GetEffectiveTileY() * _currentObject.GetEffectiveTileZ()));
+        }
+
+        if (_currentObject.SpawnCategory == "Scenery")
+            RenderTerrainDebrisProperties(_currentObject);
+
         if (string.Equals(_currentObject.SpawnCategory, "Items", StringComparison.OrdinalIgnoreCase) &&
             ImGui.CollapsingHeader(Localization.Label("text.panel.properties.item", "Item")))
             DrawItemControls();
@@ -3982,6 +4302,15 @@ public partial class PropertiesPanel : UiPanel
                 if (ImGui.Checkbox(Localization.Label("text.panel.properties.face_camera", "Face Camera##planeFaceCamera"), ref faceCamera))
                 {
                     _currentObject.PrimitivePlaneFaceCamera = faceCamera;
+                    ProjectManager.Instance.SetDirty(true);
+                }
+
+                int subdivisions = _currentObject.PrimitivePlaneSubdivisions;
+                if (ImGui.DragInt(Localization.DisplayLabel("Subdivisions##planeSubdivisions"), ref subdivisions,
+                        1f, 1, 256))
+                {
+                    _currentObject.PrimitivePlaneSubdivisions = Math.Clamp(subdivisions, 1, 256);
+                    planeMesh.SetSubdivisions(_currentObject.PrimitivePlaneSubdivisions);
                     ProjectManager.Instance.SetDirty(true);
                 }
             }
@@ -4105,8 +4434,18 @@ public partial class PropertiesPanel : UiPanel
             float outlineThickness = _currentObject.TextMeshOutlineThickness;
             Vector4 outlineColor = new(_currentObject.TextMeshOutlineColor.x, _currentObject.TextMeshOutlineColor.y,
                 _currentObject.TextMeshOutlineColor.z, _currentObject.TextMeshOutlineColor.w);
-            bool rebuild = ImGui.InputText(Localization.Label("text.panel.properties.base_string", "Base String"), ref baseText, 4096);
-            rebuild |= ImGui.InputText(Localization.Label("text.panel.properties.string_override", "String Override"), ref textOverride, 4096);
+            bool baseTextChanged = ImGui.InputTextMultiline(Localization.Label("text.panel.properties.base_string", "Base String"),
+                ref baseText, 4096, new Vector2(-1f, ImGui.GetTextLineHeight() * 4f));
+            if (baseTextChanged) _currentObject.TextMeshBaseString = baseText;
+            bool overrideChanged = ImGui.InputTextMultiline(Localization.Label("text.panel.properties.string_override", "String Override"),
+                ref textOverride, 4096, new Vector2(-1f, ImGui.GetTextLineHeight() * 4f));
+            if (overrideChanged)
+            {
+                _currentObject.TextMeshStringOverride = textOverride;
+                Timeline?.RecordAutoKeyframe(_currentObject, "text.string");
+            }
+            RegisterPropertyContext("text.string");
+            bool rebuild = baseTextChanged || overrideChanged;
             UiText.Disabled(Localization.T("text.panel.properties.leave_override_empty_to_use_the_base_string_animate_this_value_for_text_changes"));
 
             string fontLabel = string.Equals(_currentObject.TextMeshFontPath, "minecraftia", StringComparison.OrdinalIgnoreCase)
@@ -4124,7 +4463,7 @@ public partial class PropertiesPanel : UiPanel
                     rebuild = true;
                 }
             }
-            if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) { _ctxPropertyPath = "text.font"; _openPropContextMenu = true; }
+            RegisterPropertyContext("text.font");
             ImGui.SameLine();
             if (ImGui.Button("Minecraftia##textMeshFontMinecraftia"))
             {
@@ -4132,6 +4471,7 @@ public partial class PropertiesPanel : UiPanel
                 Timeline?.RecordAutoKeyframe(_currentObject, "text.font");
                 rebuild = true;
             }
+            RegisterPropertyContext("text.font");
             ImGui.SameLine();
             if (ImGui.Button(Localization.Label("text.panel.properties.system_default", "System Default##textMeshFontDefault")))
             {
@@ -4139,6 +4479,7 @@ public partial class PropertiesPanel : UiPanel
                 Timeline?.RecordAutoKeyframe(_currentObject, "text.font");
                 rebuild = true;
             }
+            RegisterPropertyContext("text.font");
 
             string[] horizontalOptions = [Localization.T("text.panel.properties.left"), Localization.T("text.panel.properties.center"), Localization.T("text.panel.properties.right")];
             if (ImGui.Combo(Localization.Label("text.panel.properties.horizontal_alignment", "Horizontal Alignment"), ref horizontalAlignment, horizontalOptions, horizontalOptions.Length))
@@ -4165,19 +4506,36 @@ public partial class PropertiesPanel : UiPanel
                     Timeline?.RecordAutoKeyframe(_currentObject, "text.outline.r"); Timeline?.RecordAutoKeyframe(_currentObject, "text.outline.g");
                     Timeline?.RecordAutoKeyframe(_currentObject, "text.outline.b"); Timeline?.RecordAutoKeyframe(_currentObject, "text.outline.a"); rebuild = true;
                 }
+                RegisterPropertyContext("text.outline.r", "text.outline.g", "text.outline.b", "text.outline.a");
                 if (ImGui.DragFloat(Localization.Label("text.panel.properties.outline_thickness", "Outline Thickness"), ref outlineThickness, 0.1f, 0f, 64f, "%.1f"))
                 { _currentObject.TextMeshOutlineThickness = Math.Clamp(outlineThickness, 0f, 64f); Timeline?.RecordAutoKeyframe(_currentObject, "text.outline_thickness"); rebuild = true; }
                 if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) { _ctxPropertyPath = "text.outline_thickness"; _openPropContextMenu = true; }
             }
 
-            rebuild |= ImGui.Checkbox(Localization.Label("text.panel.properties.3d_extruded", "3D (Extruded)"), ref extruded);
+            if (ImGui.Checkbox(Localization.Label("text.panel.properties.3d_extruded", "3D (Extruded)"), ref extruded))
+            {
+                _currentObject.TextMeshExtruded = extruded;
+                Timeline?.RecordAutoKeyframe(_currentObject, "text.extruded");
+                rebuild = true;
+            }
+            RegisterPropertyContext("text.extruded");
             if (extruded)
-                rebuild |= ImGui.DragFloat(Localization.Label("text.panel.properties.extrusion_depth", "Extrusion Depth"), ref extrusionDepth, 0.005f, 0.001f, 10f, "%.3f");
+            {
+                if (ImGui.DragFloat(Localization.Label("text.panel.properties.extrusion_depth", "Extrusion Depth"), ref extrusionDepth, 0.005f, 0.001f, 10f, "%.3f"))
+                {
+                    _currentObject.TextMeshExtrusionDepth = Math.Clamp(extrusionDepth, 0.001f, 10f);
+                    Timeline?.RecordAutoKeyframe(_currentObject, "text.extrusion_depth");
+                    rebuild = true;
+                }
+                RegisterPropertyContext("text.extrusion_depth");
+            }
             if (ImGui.Checkbox(Localization.Label("text.panel.properties.face_camera", "Face Camera"), ref faceCamera))
             {
                 _currentObject.TextMeshFaceCamera = faceCamera;
+                Timeline?.RecordAutoKeyframe(_currentObject, "text.face_camera");
                 ProjectManager.Instance.SetDirty(true);
             }
+            RegisterPropertyContext("text.face_camera");
             if (rebuild)
             {
                 _currentObject.TextMeshBaseString = baseText;
@@ -4950,12 +5308,8 @@ public partial class PropertiesPanel : UiPanel
                     ImGui.SetNextItemWidth(-60f);
                     if (ImGui.SliderFloat(Localization.Label("text.panel.properties.material_opacity", "Alpha"), ref alpha, 0f, 1f))
                     {
-                        EnsureMaterialSettings();
-                        var c = _currentObject.MaterialSettings.AlbedoColor;
-                        _currentObject.MaterialSettings.AlbedoColor = new vec4(c.r, c.g, c.b, alpha);
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
-                        Timeline?.RecordAutoKeyframe(_currentObject, "material.alpha");
+                        ApplyMaterialEdit(m => m.AlbedoColor = new vec4(m.AlbedoColor.r, m.AlbedoColor.g, m.AlbedoColor.b, alpha),
+                            alphaOnly: true);
                     }
                     if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
                     {
@@ -4973,21 +5327,12 @@ public partial class PropertiesPanel : UiPanel
                     var vec4 = new Vector4(ac.r, ac.g, ac.b, ac.a);
                     if (ImGui.ColorEdit4(Localization.Label("text.panel.properties.material_base_color", "Albedo"), ref vec4, ImGuiColorEditFlags.NoInputs))
                     {
-                        EnsureMaterialSettings();
-                        _currentObject.MaterialSettings.AlbedoColor = new vec4(vec4.X, vec4.Y, vec4.Z, vec4.W);
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
+                        ApplyMaterialEdit(m => m.AlbedoColor = new vec4(vec4.X, vec4.Y, vec4.Z, vec4.W));
                     }
-                    RegisterPropertyContext("material.albedo", () => materialObject.MaterialSettings.AlbedoColor, value =>
-                    {
-                        materialObject.SetExplicitMaterialSettings();
-                        var color = (vec4)value;
-                        materialObject.MaterialSettings.AlbedoColor = new vec4(
+                    RegisterMaterialPropertyContext("material.albedo", m => m.AlbedoColor, (m, color) =>
+                        m.AlbedoColor = new vec4(
                             Math.Clamp(color.x, 0f, 1f), Math.Clamp(color.y, 0f, 1f),
-                            Math.Clamp(color.z, 0f, 1f), Math.Clamp(color.w, 0f, 1f));
-                        materialObject.SetExplicitMaterialSettings();
-                        materialObject.PropagateMaterialSettingsToChildren();
-                    }, new vec4(1f, 1f, 1f, 1f));
+                            Math.Clamp(color.z, 0f, 1f), Math.Clamp(color.w, 0f, 1f)), new vec4(1f));
                 }
 
                 // Mine-imator-style multiplicative blend colour.
@@ -4996,22 +5341,13 @@ public partial class PropertiesPanel : UiPanel
                     var color = new Vector3(bc.r, bc.g, bc.b);
                     if (ImGui.ColorEdit3(Localization.Label("text.panel.properties.blend_color", "Blend Color"), ref color, ImGuiColorEditFlags.NoInputs))
                     {
-                        EnsureMaterialSettings();
-                        _currentObject.MaterialSettings.BlendColor = new vec4(color.X, color.Y, color.Z, 1f);
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
+                        ApplyMaterialEdit(m => m.BlendColor = new vec4(color.X, color.Y, color.Z, 1f));
                     }
                     RegisterPropertyContext("material.blend.r", "material.blend.g", "material.blend.b");
                 }
 
                 DrawMaterialColorAdjustments(mat?.ColorAdjustments ?? new MaterialColorAdjustments(), "material",
-                    (key, value) =>
-                    {
-                        EnsureMaterialSettings();
-                        materialObject.MaterialSettings.ColorAdjustments[key] = value;
-                        materialObject.SetExplicitMaterialSettings();
-                        materialObject.PropagateMaterialSettingsToChildren();
-                    });
+                    (key, value) => ApplyMaterialEdit(m => m.ColorAdjustments[key] = value));
 
                 // Mix colour uses its alpha channel as the interpolation amount.
                 {
@@ -5019,21 +5355,14 @@ public partial class PropertiesPanel : UiPanel
                     var color = new Vector3(mc.r, mc.g, mc.b);
                     if (ImGui.ColorEdit3(Localization.Label("text.panel.properties.mix_color", "Mix Color"), ref color, ImGuiColorEditFlags.NoInputs))
                     {
-                        EnsureMaterialSettings();
-                        _currentObject.MaterialSettings.MixColor = new vec4(color.X, color.Y, color.Z, mc.a);
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
+                        ApplyMaterialEdit(m => m.MixColor = new vec4(color.X, color.Y, color.Z, m.MixColor.a));
                     }
                     RegisterPropertyContext("material.mix.r", "material.mix.g", "material.mix.b");
 
                     float mixAmount = mc.a;
                     if (ImGui.SliderFloat(Localization.Label("text.panel.properties.mix_amount", "Mix Amount"), ref mixAmount, 0f, 1f))
                     {
-                        EnsureMaterialSettings();
-                        var c = _currentObject.MaterialSettings.MixColor;
-                        _currentObject.MaterialSettings.MixColor = new vec4(c.r, c.g, c.b, mixAmount);
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
+                        ApplyMaterialEdit(m => m.MixColor = new vec4(m.MixColor.r, m.MixColor.g, m.MixColor.b, mixAmount));
                     }
                     RegisterPropertyContext("material.mix_percent");
                 }
@@ -5049,10 +5378,7 @@ public partial class PropertiesPanel : UiPanel
                     float metallic = mat?.Metallic ?? 0f;
                     if (ImGui.SliderFloat(Localization.Label("text.panel.properties.metallic", "Metallic"), ref metallic, 0f, 1f))
                     {
-                        EnsureMaterialSettings();
-                        _currentObject.MaterialSettings.Metallic = metallic;
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
+                        ApplyMaterialEdit(m => m.Metallic = metallic);
                     }
                     RegisterPropertyContext("material.metallic");
                 }
@@ -5062,28 +5388,61 @@ public partial class PropertiesPanel : UiPanel
                     float roughness = mat?.Roughness ?? 0.5f;
                     if (ImGui.SliderFloat(Localization.Label("text.panel.properties.roughness", "Roughness"), ref roughness, 0f, 1f))
                     {
-                        EnsureMaterialSettings();
-                        _currentObject.MaterialSettings.Roughness = roughness;
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
+                        ApplyMaterialEdit(m => m.Roughness = roughness);
                     }
                     RegisterPropertyContext("material.roughness");
+                }
+
+                // Reflection and transmission use the scene drawn before this surface.
+                {
+                    float reflection = mat?.Reflection ?? 0f;
+                    if (ImGui.SliderFloat(Localization.DisplayLabel("Reflection##materialReflection"), ref reflection, 0f, 1f))
+                    {
+                        ApplyMaterialEdit(m => m.Reflection = reflection);
+                    }
+                    RegisterPropertyContext("material.reflection");
+
+                    float transmission = mat?.Transmission ?? 0f;
+                    if (ImGui.SliderFloat(Localization.DisplayLabel("Transmission##materialTransmission"), ref transmission, 0f, 1f))
+                    {
+                        ApplyMaterialEdit(m => m.Transmission = transmission);
+                    }
+                    RegisterPropertyContext("material.transmission");
+
+                    float ior = mat?.Ior ?? 1.45f;
+                    if (ImGui.SliderFloat(Localization.DisplayLabel("Index of Refraction##materialIor"), ref ior, 1f, 4f))
+                    {
+                        ApplyMaterialEdit(m => m.Ior = ior);
+                    }
+                    RegisterPropertyContext("material.ior");
+
+                    float specular = mat?.Specular ?? 0.5f;
+                    if (ImGui.SliderFloat(Localization.DisplayLabel("Specular##materialSpecular"), ref specular, 0f, 1f))
+                    {
+                        ApplyMaterialEdit(m => m.Specular = specular);
+                    }
+                    RegisterPropertyContext("material.specular");
+
+                    float refractionDepth = mat?.RefractionDepth ?? 0.2f;
+                    if (ImGui.SliderFloat(Localization.DisplayLabel("Refraction Depth##materialRefractionDepth"), ref refractionDepth, 0f, 16f))
+                    {
+                        ApplyMaterialEdit(m => m.RefractionDepth = refractionDepth);
+                    }
+                    RegisterPropertyContext("material.refraction_depth");
                 }
 
                 // Alpha Mode
                 {
                     int alphaMode = (int)(mat?.AlphaMode ?? MaterialAlphaMode.Blend);
                     string[] alphaModes = [
-                        Localization.Label("text.panel.properties.alpha_blend", "Alpha Blend"),
-                        Localization.Label("text.panel.properties.alpha_clip", "Alpha Clip")
+                        Localization.T("text.panel.properties.alpha_blend"),
+                        Localization.T("text.panel.properties.alpha_clip"),
+                        Localization.T("text.panel.properties.alpha_hashed")
                     ];
                     if (ImGui.Combo(Localization.Label("text.panel.properties.alpha_mode", "Alpha Mode"), ref alphaMode,
                             alphaModes, alphaModes.Length))
                     {
-                        EnsureMaterialSettings();
-                        _currentObject.MaterialSettings.AlphaMode = (MaterialAlphaMode)alphaMode;
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
+                        ApplyMaterialEdit(m => m.AlphaMode = (MaterialAlphaMode)alphaMode);
                     }
 
                     if (alphaMode == (int)MaterialAlphaMode.Clip)
@@ -5092,10 +5451,7 @@ public partial class PropertiesPanel : UiPanel
                         if (ImGui.SliderFloat(Localization.Label("text.panel.properties.alpha_clip_threshold", "Clip Threshold"),
                                 ref threshold, 0f, 1f))
                         {
-                            EnsureMaterialSettings();
-                            _currentObject.MaterialSettings.AlphaClipThreshold = threshold;
-                            _currentObject.SetExplicitMaterialSettings();
-                            _currentObject.PropagateMaterialSettingsToChildren();
+                            ApplyMaterialEdit(m => m.AlphaClipThreshold = threshold);
                         }
                     }
                 }
@@ -5105,18 +5461,9 @@ public partial class PropertiesPanel : UiPanel
                     bool doubleSided = mat?.DoubleSided ?? false;
                     if (ImGui.Checkbox(Localization.Label("text.panel.properties.double_sided", "Double Sided"), ref doubleSided))
                     {
-                        EnsureMaterialSettings();
-                        _currentObject.MaterialSettings.DoubleSided = doubleSided;
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
+                        ApplyMaterialEdit(m => m.DoubleSided = doubleSided);
                     }
-                    RegisterPropertyContext("material.double_sided", () => materialObject.MaterialSettings.DoubleSided, value =>
-                    {
-                        materialObject.SetExplicitMaterialSettings();
-                        materialObject.MaterialSettings.DoubleSided = (bool)value;
-                        materialObject.SetExplicitMaterialSettings();
-                        materialObject.PropagateMaterialSettingsToChildren();
-                    }, false);
+                    RegisterMaterialPropertyContext("material.double_sided", m => m.DoubleSided, (m, value) => m.DoubleSided = value, false);
                 }
 
                 ImGui.TreePop();
@@ -5136,18 +5483,9 @@ public partial class PropertiesPanel : UiPanel
                     bool emissionEnabled = mat?.EmissionEnabled ?? false;
                     if (ImGui.Checkbox(Localization.Label("text.panel.properties.material_emission_enabled", "Emission"), ref emissionEnabled))
                     {
-                        EnsureMaterialSettings();
-                        _currentObject.MaterialSettings.EmissionEnabled = emissionEnabled;
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
+                        ApplyMaterialEdit(m => m.EmissionEnabled = emissionEnabled);
                     }
-                    RegisterPropertyContext("material.emission_enabled", () => materialObject.MaterialSettings.EmissionEnabled, value =>
-                    {
-                        materialObject.SetExplicitMaterialSettings();
-                        materialObject.MaterialSettings.EmissionEnabled = (bool)value;
-                        materialObject.SetExplicitMaterialSettings();
-                        materialObject.PropagateMaterialSettingsToChildren();
-                    }, false);
+                    RegisterMaterialPropertyContext("material.emission_enabled", m => m.EmissionEnabled, (m, value) => m.EmissionEnabled = value, false);
                 }
 
                 // Auto emission from Minecraft block metadata (schema/block imports)
@@ -5155,41 +5493,10 @@ public partial class PropertiesPanel : UiPanel
                     bool autoEmission = mat?.AutoEmission ?? true;
                     if (ImGui.Checkbox(Localization.Label("text.panel.properties.auto_emission", "Auto Emission"), ref autoEmission))
                     {
-                        EnsureMaterialSettings();
-                        _currentObject.MaterialSettings.AutoEmission = autoEmission;
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
-
-                        // Rebuild spawned Minecraft-derived meshes so merged schematic
-                        // buckets and per-mesh auto-emission levels are refreshed.
-                        if (SpawnMenu != null)
-                        {
-                            if (string.Equals(_currentObject.SpawnCategory, "Blocks", StringComparison.Ordinal))
-                            {
-                                SpawnMenu.RebuildBlockMeshes(_currentObject);
-                            }
-                            else if (string.Equals(_currentObject.SpawnCategory, "Scenery", StringComparison.Ordinal) &&
-                                     !string.IsNullOrWhiteSpace(_currentObject.SourceAssetPath))
-                            {
-                                SpawnMenu.ApplyResourcePackToSpawnedObject(_currentObject, _currentObject.ResourcePackId);
-                            }
-                        }
+                        ApplyMaterialEdit(m => m.AutoEmission = autoEmission, afterEdit: RebuildAutoEmission);
                     }
-                    RegisterPropertyContext("material.auto_emission", () => materialObject.MaterialSettings.AutoEmission, value =>
-                    {
-                        materialObject.SetExplicitMaterialSettings();
-                        materialObject.MaterialSettings.AutoEmission = (bool)value;
-                        materialObject.SetExplicitMaterialSettings();
-                        materialObject.PropagateMaterialSettingsToChildren();
-                        if (SpawnMenu != null)
-                        {
-                            if (string.Equals(materialObject.SpawnCategory, "Blocks", StringComparison.Ordinal))
-                                SpawnMenu.RebuildBlockMeshes(materialObject);
-                            else if (string.Equals(materialObject.SpawnCategory, "Scenery", StringComparison.Ordinal) &&
-                                     !string.IsNullOrWhiteSpace(materialObject.SourceAssetPath))
-                                SpawnMenu.ApplyResourcePackToSpawnedObject(materialObject, materialObject.ResourcePackId);
-                        }
-                    }, true);
+                    RegisterMaterialPropertyContext("material.auto_emission", m => m.AutoEmission,
+                        (m, value) => m.AutoEmission = value, true, RebuildAutoEmission);
                 }
 
                 // Emission color (no alpha)
@@ -5199,10 +5506,7 @@ public partial class PropertiesPanel : UiPanel
                     var vec3 = new Vector3(ec.r, ec.g, ec.b);
                     if (ImGui.ColorEdit3(Localization.Label("text.panel.properties.emission_color", "Emission Color"), ref vec3, ImGuiColorEditFlags.NoInputs))
                     {
-                        EnsureMaterialSettings();
-                        _currentObject.MaterialSettings.EmissionColor = new vec4(vec3.X, vec3.Y, vec3.Z, 1f);
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
+                        ApplyMaterialEdit(m => m.EmissionColor = new vec4(vec3.X, vec3.Y, vec3.Z, 1f));
                     }
                     RegisterPropertyContext("material.glow.r", "material.glow.g", "material.glow.b");
                 }
@@ -5213,18 +5517,10 @@ public partial class PropertiesPanel : UiPanel
                     float emEnergy = mat?.EmissionEnergy ?? 1f;
                     if (ImGui.SliderFloat(Localization.Label("text.panel.properties.emission_energy", "Emission Energy"), ref emEnergy, 0f, 10f))
                     {
-                        EnsureMaterialSettings();
-                        _currentObject.MaterialSettings.EmissionEnergy = emEnergy;
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
+                        ApplyMaterialEdit(m => m.EmissionEnergy = emEnergy);
                     }
-                    RegisterPropertyContext("material.emission_energy", () => materialObject.MaterialSettings.EmissionEnergy, value =>
-                    {
-                        materialObject.SetExplicitMaterialSettings();
-                        materialObject.MaterialSettings.EmissionEnergy = Math.Clamp((float)value, 0f, 10f);
-                        materialObject.SetExplicitMaterialSettings();
-                        materialObject.PropagateMaterialSettingsToChildren();
-                    }, 1f);
+                    RegisterMaterialPropertyContext("material.emission_energy", m => m.EmissionEnergy,
+                        (m, value) => m.EmissionEnergy = Math.Clamp(value, 0f, 10f), 1f);
                 }
 
                 // Emission indirect-only toggle
@@ -5233,18 +5529,10 @@ public partial class PropertiesPanel : UiPanel
                     bool emissionIndirectOnly = mat?.EmissionIndirectOnly ?? false;
                     if (ImGui.Checkbox(Localization.Label("text.panel.properties.emission_indirect_only", "Emission Indirect Only"), ref emissionIndirectOnly))
                     {
-                        EnsureMaterialSettings();
-                        _currentObject.MaterialSettings.EmissionIndirectOnly = emissionIndirectOnly;
-                        _currentObject.SetExplicitMaterialSettings();
-                        _currentObject.PropagateMaterialSettingsToChildren();
+                        ApplyMaterialEdit(m => m.EmissionIndirectOnly = emissionIndirectOnly);
                     }
-                    RegisterPropertyContext("material.emission_indirect_only", () => materialObject.MaterialSettings.EmissionIndirectOnly, value =>
-                    {
-                        materialObject.SetExplicitMaterialSettings();
-                        materialObject.MaterialSettings.EmissionIndirectOnly = (bool)value;
-                        materialObject.SetExplicitMaterialSettings();
-                        materialObject.PropagateMaterialSettingsToChildren();
-                    }, false);
+                    RegisterMaterialPropertyContext("material.emission_indirect_only", m => m.EmissionIndirectOnly,
+                        (m, value) => m.EmissionIndirectOnly = value, false);
                 }
 
                 if (SupportsAlbedoTexture(_currentObject))
@@ -5259,10 +5547,7 @@ public partial class PropertiesPanel : UiPanel
                 float sss = mat?.Subsurface ?? 0f;
                 if (ImGui.DragFloat(Localization.Label("text.panel.properties.subsurface", "Subsurface"), ref sss, 0.1f, 0f, float.MaxValue, "%.2f px"))
                 {
-                    EnsureMaterialSettings();
-                    _currentObject.MaterialSettings.Subsurface = Math.Max(sss, 0f);
-                    _currentObject.SetExplicitMaterialSettings();
-                    _currentObject.PropagateMaterialSettingsToChildren();
+                    ApplyMaterialEdit(m => m.Subsurface = Math.Max(sss, 0f));
                 }
                 RegisterPropertyContext("material.subsurface");
 
@@ -5270,13 +5555,10 @@ public partial class PropertiesPanel : UiPanel
                 var sssRadiusVec = new Vector3(sssRadius.x, sssRadius.y, sssRadius.z);
                 if (ImGui.DragFloat3(Localization.Label("text.panel.properties.subsurface_radius_rgb", "Subsurface Radius RGB"), ref sssRadiusVec, 0.01f, 0f, 4f))
                 {
-                    EnsureMaterialSettings();
-                    _currentObject.MaterialSettings.SubsurfaceRadius = new vec3(
+                    ApplyMaterialEdit(m => m.SubsurfaceRadius = new vec3(
                         Math.Max(0f, sssRadiusVec.X),
                         Math.Max(0f, sssRadiusVec.Y),
-                        Math.Max(0f, sssRadiusVec.Z));
-                    _currentObject.SetExplicitMaterialSettings();
-                    _currentObject.PropagateMaterialSettingsToChildren();
+                        Math.Max(0f, sssRadiusVec.Z)));
                 }
                 RegisterPropertyContext("material.subsurface_radius.r", "material.subsurface_radius.g", "material.subsurface_radius.b");
 
@@ -5284,44 +5566,25 @@ public partial class PropertiesPanel : UiPanel
                 var sssColorVec = new Vector3(sssColor.r, sssColor.g, sssColor.b);
                 if (ImGui.ColorEdit3(Localization.Label("text.panel.properties.subsurface_color", "Subsurface Color"), ref sssColorVec, ImGuiColorEditFlags.NoInputs))
                 {
-                    EnsureMaterialSettings();
-                    _currentObject.MaterialSettings.SubsurfaceColor = new vec4(sssColorVec.X, sssColorVec.Y, sssColorVec.Z, 1f);
-                    _currentObject.SetExplicitMaterialSettings();
-                    _currentObject.PropagateMaterialSettingsToChildren();
+                    ApplyMaterialEdit(m => m.SubsurfaceColor = new vec4(sssColorVec.X, sssColorVec.Y, sssColorVec.Z, 1f));
                 }
                 RegisterPropertyContext("material.subsurface_color.r", "material.subsurface_color.g", "material.subsurface_color.b");
 
                 float sssHighlight = mat?.SubsurfaceHighlight ?? 0.35f;
                 if (ImGui.SliderFloat(Localization.Label("text.panel.properties.subsurface_highlight", "Subsurface Highlight"), ref sssHighlight, -0.95f, 0.95f))
                 {
-                    EnsureMaterialSettings();
-                    _currentObject.MaterialSettings.SubsurfaceHighlight = sssHighlight;
-                    _currentObject.SetExplicitMaterialSettings();
-                    _currentObject.PropagateMaterialSettingsToChildren();
+                    ApplyMaterialEdit(m => m.SubsurfaceHighlight = sssHighlight);
                 }
-                RegisterPropertyContext("material.subsurface_highlight", () => materialObject.MaterialSettings.SubsurfaceHighlight, value =>
-                {
-                    materialObject.SetExplicitMaterialSettings();
-                    materialObject.MaterialSettings.SubsurfaceHighlight = Math.Clamp((float)value, -0.95f, 0.95f);
-                    materialObject.SetExplicitMaterialSettings();
-                    materialObject.PropagateMaterialSettingsToChildren();
-                }, 0.35f);
+                RegisterMaterialPropertyContext("material.subsurface_highlight", m => m.SubsurfaceHighlight,
+                    (m, value) => m.SubsurfaceHighlight = Math.Clamp(value, -0.95f, 0.95f), 0.35f);
 
                 float sssHighlightStrength = mat?.SubsurfaceHighlightStrength ?? 0.6f;
                 if (ImGui.SliderFloat(Localization.Label("text.panel.properties.subsurface_highlight_strength", "Subsurface Highlight Strength"), ref sssHighlightStrength, 0f, 4f))
                 {
-                    EnsureMaterialSettings();
-                    _currentObject.MaterialSettings.SubsurfaceHighlightStrength = sssHighlightStrength;
-                    _currentObject.SetExplicitMaterialSettings();
-                    _currentObject.PropagateMaterialSettingsToChildren();
+                    ApplyMaterialEdit(m => m.SubsurfaceHighlightStrength = sssHighlightStrength);
                 }
-                RegisterPropertyContext("material.subsurface_highlight_strength", () => materialObject.MaterialSettings.SubsurfaceHighlightStrength, value =>
-                {
-                    materialObject.SetExplicitMaterialSettings();
-                    materialObject.MaterialSettings.SubsurfaceHighlightStrength = Math.Clamp((float)value, 0f, 4f);
-                    materialObject.SetExplicitMaterialSettings();
-                    materialObject.PropagateMaterialSettingsToChildren();
-                }, 0.6f);
+                RegisterMaterialPropertyContext("material.subsurface_highlight_strength", m => m.SubsurfaceHighlightStrength,
+                    (m, value) => m.SubsurfaceHighlightStrength = Math.Clamp(value, 0f, 4f), 0.6f);
                 ImGui.TreePop();
             }
 
@@ -5332,70 +5595,33 @@ public partial class PropertiesPanel : UiPanel
                 var offset = new Vector2(uvOffset.x, uvOffset.y);
                 if (ImGui.DragFloat2(Localization.Label("text.panel.properties.texture_offset_hv", "Texture Offset HV"), ref offset, 0.01f))
                 {
-                    EnsureMaterialSettings();
-                    _currentObject.MaterialSettings.TextureOffset = new vec2(offset.X, offset.Y);
-                    _currentObject.SetExplicitMaterialSettings();
-                    _currentObject.PropagateMaterialSettingsToChildren();
+                    ApplyMaterialEdit(m => m.TextureOffset = new vec2(offset.X, offset.Y));
                 }
-                RegisterPropertyContext("material.texture_offset", () => materialObject.MaterialSettings.TextureOffset, value =>
-                {
-                    materialObject.SetExplicitMaterialSettings();
-                    materialObject.MaterialSettings.TextureOffset = (vec2)value;
-                    materialObject.SetExplicitMaterialSettings();
-                    materialObject.PropagateMaterialSettingsToChildren();
-                }, vec2.Zero);
+                RegisterMaterialPropertyContext("material.texture_offset", m => m.TextureOffset,
+                    (m, value) => m.TextureOffset = value, vec2.Zero);
 
                 vec2 uvRepeat = mat?.TextureRepeat ?? new vec2(1f, 1f);
                 var repeat = new Vector2(uvRepeat.x, uvRepeat.y);
                 if (ImGui.DragFloat2(Localization.Label("text.panel.properties.texture_repeat_hv", "Texture Repeat HV"), ref repeat, 0.01f, 0.0001f, 256f))
                 {
-                    EnsureMaterialSettings();
-                    _currentObject.MaterialSettings.TextureRepeat = new vec2(Math.Max(0.0001f, repeat.X), Math.Max(0.0001f, repeat.Y));
-                    _currentObject.SetExplicitMaterialSettings();
-                    _currentObject.PropagateMaterialSettingsToChildren();
+                    ApplyMaterialEdit(m => m.TextureRepeat = new vec2(Math.Max(0.0001f, repeat.X), Math.Max(0.0001f, repeat.Y)));
                 }
-                RegisterPropertyContext("material.texture_repeat", () => materialObject.MaterialSettings.TextureRepeat, value =>
-                {
-                    var textureRepeat = (vec2)value;
-                    materialObject.SetExplicitMaterialSettings();
-                    materialObject.MaterialSettings.TextureRepeat = new vec2(
-                        Math.Clamp(textureRepeat.x, 0.0001f, 256f), Math.Clamp(textureRepeat.y, 0.0001f, 256f));
-                    materialObject.SetExplicitMaterialSettings();
-                    materialObject.PropagateMaterialSettingsToChildren();
-                }, new vec2(1f, 1f));
+                RegisterMaterialPropertyContext("material.texture_repeat", m => m.TextureRepeat,
+                    (m, value) => m.TextureRepeat = new vec2(
+                        Math.Clamp(value.x, 0.0001f, 256f), Math.Clamp(value.y, 0.0001f, 256f)), new vec2(1f, 1f));
 
                 bvec2 uvMirror = mat?.TextureMirror ?? new bvec2(false, false);
                 bool mirrorH = uvMirror.x;
                 bool mirrorV = uvMirror.y;
-                bool mirrorChanged = false;
-
                 if (ImGui.Checkbox(Localization.Label("text.panel.properties.texture_mirror_h", "Texture Mirror H"), ref mirrorH))
-                    mirrorChanged = true;
-                RegisterPropertyContext("material.texture_mirror_h", () => materialObject.MaterialSettings.TextureMirror.x, value =>
-                {
-                    materialObject.SetExplicitMaterialSettings();
-                    materialObject.MaterialSettings.TextureMirror = new bvec2((bool)value, materialObject.MaterialSettings.TextureMirror.y);
-                    materialObject.SetExplicitMaterialSettings();
-                    materialObject.PropagateMaterialSettingsToChildren();
-                }, false);
+                    ApplyMaterialEdit(m => m.TextureMirror = new bvec2(mirrorH, m.TextureMirror.y));
+                RegisterMaterialPropertyContext("material.texture_mirror_h", m => m.TextureMirror.x,
+                    (m, value) => m.TextureMirror = new bvec2(value, m.TextureMirror.y), false);
 
                 if (ImGui.Checkbox(Localization.Label("text.panel.properties.texture_mirror_v", "Texture Mirror V"), ref mirrorV))
-                    mirrorChanged = true;
-                RegisterPropertyContext("material.texture_mirror_v", () => materialObject.MaterialSettings.TextureMirror.y, value =>
-                {
-                    materialObject.SetExplicitMaterialSettings();
-                    materialObject.MaterialSettings.TextureMirror = new bvec2(materialObject.MaterialSettings.TextureMirror.x, (bool)value);
-                    materialObject.SetExplicitMaterialSettings();
-                    materialObject.PropagateMaterialSettingsToChildren();
-                }, false);
-
-                if (mirrorChanged)
-                {
-                    EnsureMaterialSettings();
-                    _currentObject.MaterialSettings.TextureMirror = new bvec2(mirrorH, mirrorV);
-                    _currentObject.SetExplicitMaterialSettings();
-                    _currentObject.PropagateMaterialSettingsToChildren();
-                }
+                    ApplyMaterialEdit(m => m.TextureMirror = new bvec2(m.TextureMirror.x, mirrorV));
+                RegisterMaterialPropertyContext("material.texture_mirror_v", m => m.TextureMirror.y,
+                    (m, value) => m.TextureMirror = new bvec2(m.TextureMirror.x, value), false);
                 ImGui.TreePop();
             }
 
@@ -5414,16 +5640,16 @@ public partial class PropertiesPanel : UiPanel
         {
             if (ImGui.CollapsingHeader(Localization.Label("text.common.light", "Light")))
             {
-                // Light type (point / spot)
                 {
-                    string[] typeOptions = { Localization.T("text.panel.properties.point"), Localization.T("text.panel.properties.spot") };
+                    string[] typeOptions = { Localization.T("text.panel.properties.point"), Localization.T("text.panel.properties.spot"),
+                        Localization.T("text.panel.properties.fill") };
                     int currentType = (int)light.Type;
                     if (ImGui.Combo(Localization.Label("text.panel.properties.type", "Type##lightType"), ref currentType, typeOptions, typeOptions.Length))
                     {
-                        light.Type = (LightType)currentType;
-                        Timeline?.RecordAutoKeyframe(_currentObject, "light.type");
+                        ApplyLightEdit(target => target.Type = (LightType)currentType, "light.type");
                     }
-                    RegisterPropertyContext("light.type", () => light.Type, value => light.Type = (LightType)value, LightType.Point);
+                    RegisterPropertyContext("light.type", () => light.Type,
+                        value => ApplyLightEdit(target => target.Type = (LightType)value, "light.type"), LightType.Point);
                 }
 
                 // Color
@@ -5432,10 +5658,8 @@ public partial class PropertiesPanel : UiPanel
                     var vec3 = new Vector3(lc.r, lc.g, lc.b);
                     if (ImGui.ColorEdit3(Localization.Label("text.common.color", "Color##lightColor"), ref vec3, ImGuiColorEditFlags.NoInputs))
                     {
-                        light.LightColor = new vec4(vec3.X, vec3.Y, vec3.Z, 1);
-                        Timeline?.RecordAutoKeyframe(_currentObject, "light.color.r");
-                        Timeline?.RecordAutoKeyframe(_currentObject, "light.color.g");
-                        Timeline?.RecordAutoKeyframe(_currentObject, "light.color.b");
+                        ApplyLightEdit(target => target.LightColor = new vec4(vec3.X, vec3.Y, vec3.Z, 1),
+                            "light.color.r", "light.color.g", "light.color.b");
                     }
                     RegisterPropertyContext("light.color.r", "light.color.g", "light.color.b");
                 }
@@ -5445,8 +5669,7 @@ public partial class PropertiesPanel : UiPanel
                     float energy = light.LightEnergy;
                     if (InputFloatEditor("Energy##lightEnergy", ref energy, 0.05f, 0f, 100f))
                     {
-                        light.LightEnergy = energy;
-                        Timeline?.RecordAutoKeyframe(_currentObject, "light.energy");
+                        ApplyLightEdit(target => target.LightEnergy = energy, "light.energy");
                     }
                     if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
                     {
@@ -5457,12 +5680,12 @@ public partial class PropertiesPanel : UiPanel
                 }
 
                 // Range
+                if (light.Type != LightType.Fill)
                 {
                     float range = light.LightRange;
                     if (InputFloatEditor("Range##lightRange", ref range, 0.1f, 0.01f, 500f))
                     {
-                        light.LightRange = range;
-                        Timeline?.RecordAutoKeyframe(_currentObject, "light.range");
+                        ApplyLightEdit(target => target.LightRange = range, "light.range");
                     }
                     if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
                     {
@@ -5473,12 +5696,12 @@ public partial class PropertiesPanel : UiPanel
                 }
 
                 // Indirect Energy
+                if (light.Type != LightType.Fill)
                 {
                     float indirect = light.LightIndirectEnergy;
                     if (InputFloatEditor("Indirect Energy##lightIndirect", ref indirect, 0.05f, 0f, 16f))
                     {
-                        light.LightIndirectEnergy = indirect;
-                        Timeline?.RecordAutoKeyframe(_currentObject, "light.indirect_energy");
+                        ApplyLightEdit(target => target.LightIndirectEnergy = indirect, "light.indirect_energy");
                     }
                     if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
                     {
@@ -5489,12 +5712,12 @@ public partial class PropertiesPanel : UiPanel
                 }
 
                 // Specular
+                if (light.Type != LightType.Fill)
                 {
                     float specular = light.LightSpecular;
                     if (ImGui.SliderFloat(Localization.Label("text.common.specular", "Specular##lightSpecular"), ref specular, 0f, 1f))
                     {
-                        light.LightSpecular = specular;
-                        Timeline?.RecordAutoKeyframe(_currentObject, "light.specular");
+                        ApplyLightEdit(target => target.LightSpecular = specular, "light.specular");
                     }
                     if (ImGui.IsItemClicked(ImGuiMouseButton.Right))
                     {
@@ -5504,14 +5727,48 @@ public partial class PropertiesPanel : UiPanel
                     }
                 }
 
-                // Cast Shadows
+                // Size and fade size
+                if (light.Type != LightType.Fill)
                 {
-                    bool shadow = light.LightShadowEnabled;
-                    if (ImGui.Checkbox(Localization.Label("text.panel.properties.cast_shadows", "Cast Shadows##lightShadow"), ref shadow))
-                        light.LightShadowEnabled = shadow;
-                    RegisterPropertyContext("light.shadow_enabled", () => light.LightShadowEnabled,
-                        value => light.LightShadowEnabled = (bool)value, true);
+                    float size = light.LightSize;
+                    if (ImGui.DragFloat(Localization.Label("text.panel.properties.light_size", "Light Size##lightSize"), ref size, 0.05f, 0f, 1000f))
+                    {
+                        ApplyLightEdit(target => target.LightSize = Math.Max(0f, size), "light.size");
+                    }
+                    RegisterPropertyContext("light.size");
+
+                    float fade = light.LightFadeSize * 100f;
+                    if (ImGui.SliderFloat(Localization.Label("text.panel.properties.light_fade_size", "Fade Size (%)##lightFadeSize"), ref fade, 0f, 100f))
+                    {
+                        ApplyLightEdit(target => target.LightFadeSize = Math.Clamp(fade / 100f, 0f, 1f), "light.fade_size");
+                    }
+                    RegisterPropertyContext("light.fade_size");
                 }
+
+                // Realistic Falloff
+                if (light.Type != LightType.Fill)
+                {
+                    bool realistic = light.LightRealisticFalloff;
+                    if (ImGui.Checkbox(Localization.Label("text.panel.properties.light_realistic_falloff", "Realistic Falloff##lightRealisticFalloff"), ref realistic))
+                        ApplyLightEdit(target => target.LightRealisticFalloff = realistic);
+                    RegisterPropertyContext("light.realistic_falloff", () => light.LightRealisticFalloff,
+                        value => ApplyLightEdit(target => target.LightRealisticFalloff = (bool)value), true);
+                }
+
+                bool isFill = light.Type == LightType.Fill;
+                bool shadow = isFill ? light.FillLightShadowEnabled : light.LightShadowEnabled;
+                void SetShadows(bool enabled) => ApplyLightEdit(target =>
+                {
+                    if (target.Type == LightType.Fill)
+                        target.FillLightShadowEnabled = enabled;
+                    else
+                        target.LightShadowEnabled = enabled;
+                });
+                if (ImGui.Checkbox(Localization.Label("text.panel.properties.cast_shadows", "Cast Shadows##lightShadow"), ref shadow))
+                    SetShadows(shadow);
+                RegisterPropertyContext(isFill ? "light.fill_shadow_enabled" : "light.shadow_enabled",
+                    () => isFill ? light.FillLightShadowEnabled : light.LightShadowEnabled,
+                    value => SetShadows((bool)value), !isFill);
 
                 // Spot-only properties
                 if (light.Type == LightType.Spot)
@@ -5519,9 +5776,11 @@ public partial class PropertiesPanel : UiPanel
                     float angle = light.LightSpotAngle;
                     if (ImGui.SliderFloat(Localization.Label("text.common.spot_angle", "Spot Angle##lightSpotAngle"), ref angle, 1f, 170f))
                     {
-                        light.LightSpotAngle = angle;
-                        light.LightSpotBlend = Math.Min(light.LightSpotBlend, angle * 0.5f);
-                        Timeline?.RecordAutoKeyframe(_currentObject, "light.spot_angle");
+                        ApplyLightEdit(target =>
+                        {
+                            target.LightSpotAngle = angle;
+                            target.LightSpotBlend = Math.Min(target.LightSpotBlend, angle * 0.5f);
+                        }, "light.spot_angle", "light.spot_blend");
                     }
                     RegisterPropertyContext("light.spot_angle");
 
@@ -5529,8 +5788,8 @@ public partial class PropertiesPanel : UiPanel
                     float maxBlend = Math.Max(0f, light.LightSpotAngle * 0.5f);
                     if (ImGui.SliderFloat(Localization.Label("text.common.spot_blend", "Spot Blend##lightSpotBlend"), ref blend, 0f, maxBlend))
                     {
-                        light.LightSpotBlend = blend;
-                        Timeline?.RecordAutoKeyframe(_currentObject, "light.spot_blend");
+                        ApplyLightEdit(target => target.LightSpotBlend = Math.Min(blend, target.LightSpotAngle * 0.5f),
+                            "light.spot_blend");
                     }
                     RegisterPropertyContext("light.spot_blend");
                 }
@@ -5539,6 +5798,7 @@ public partial class PropertiesPanel : UiPanel
 
         DrawConstraints(_currentObject);
         DrawWiggle(_currentObject);
+        DrawRagdollBone(_currentObject);
         DrawModifiers(_currentObject);
         RenderCameraProperties();
 
@@ -5602,7 +5862,9 @@ public partial class PropertiesPanel : UiPanel
                             CameraEffectType.Distort => Localization.T("text.panel.properties.distort") + $"###Distort##cameraEffect{i}",
                             CameraEffectType.Pixelate => Localization.T("text.panel.properties.pixelate") + $"###Pixelate##cameraEffect{i}",
                             CameraEffectType.HeatDistort => Localization.T("text.panel.properties.heat_distort") + $"###HeatDistort##cameraEffect{i}",
+                            CameraEffectType.Vhs => Localization.T("text.panel.properties.vhs") + $"###VHS##cameraEffect{i}",
                             CameraEffectType.CinematicBars => Localization.T("text.panel.properties.cinematic_bars") + $"###CinematicBars##cameraEffect{i}",
+                            CameraEffectType.MotionBlur => Localization.T("text.panel.properties.motion_blur") + $"###MotionBlur##cameraEffect{i}",
                             CameraEffectType.Outline => Localization.T("text.panel.properties.outline") + $"###Outline##cameraEffect{i}",
                             _ => Localization.Format("text.panel.properties.effect", i + 1) + $"###Effect {i + 1}##cameraEffect{i}"
                         };
@@ -5784,8 +6046,12 @@ public partial class PropertiesPanel : UiPanel
                                 DrawDistortControls(cameraObject, i);
                             if (effect.Type == CameraEffectType.Pixelate)
                                 DrawPixelateControls(cameraObject, i);
+                            if (effect.Type == CameraEffectType.MotionBlur)
+                                DrawMotionBlurControls(cameraObject, i);
                             if (effect.Type == CameraEffectType.HeatDistort)
                                 DrawHeatDistortControls(cameraObject, i);
+                            if (effect.Type == CameraEffectType.Vhs)
+                                DrawVhsControls(cameraObject, i);
                             if (effect.Type == CameraEffectType.CinematicBars)
                                 DrawCinematicBarsControls(cameraObject, i);
                             if (effect.Type == CameraEffectType.Outline)
@@ -5952,6 +6218,17 @@ public partial class PropertiesPanel : UiPanel
                     (obj, value) => obj.TerrainAffectedByWind = value, includeDescendants: true);
                 if (ImGui.IsItemHovered())
                     ImGui.SetTooltip(Localization.T("text.panel.properties.terrain_wind_tooltip"));
+
+                bool waterWind = _currentObject.WaterAffectedByWind;
+                if (ImGui.Checkbox(Localization.Label("text.panel.properties.water_affected_by_wind", "Water Effected by Wind"), ref waterWind))
+                {
+                    ApplyToSelectedSubtrees(obj => obj.WaterAffectedByWind = waterWind);
+                    ProjectManager.Instance.SetDirty(true);
+                }
+                RegisterObjectPropertyContext("water_affected_by_wind", obj => obj.WaterAffectedByWind,
+                    (obj, value) => obj.WaterAffectedByWind = value, includeDescendants: true);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(Localization.T("text.panel.properties.water_wind_tooltip"));
             }
 
             int blendMode = (int)(_currentObject.MaterialSettings?.BlendMode ?? MaterialBlendMode.Normal);
@@ -6152,6 +6429,7 @@ public partial class PropertiesPanel : UiPanel
                 _ctxMenuPos = ImGui.GetMousePos();
                 _openPropContextMenu = true;
             }
+            DrawCameraRenderDistanceControl(selectedCamera);
             ImGui.Spacing();
             DrawCameraBladeControls(selectedCamera);
             ImGui.Spacing();
@@ -6185,6 +6463,26 @@ public partial class PropertiesPanel : UiPanel
             if (changed) ProjectManager.Instance.SetDirty(true);
             RenderActiveCameraControl();
         }
+    }
+
+    private void DrawCameraRenderDistanceControl(CameraSceneObject selectedCamera)
+    {
+        const float unitsPerMeter = 16f;
+        const float clipGap = 0.0001f;
+        float minimum = (selectedCamera.Near + clipGap) * unitsPerMeter;
+        float distance = selectedCamera.Far * unitsPerMeter;
+        if (InputFloatEditor("Render Distance (px)##cameraRenderDistance", ref distance, 1f,
+                minimum, MathF.Max(minimum, 1_000_000f), "%.2f"))
+        {
+            ApplyToSelectedObjects(obj =>
+            {
+                if (obj is CameraSceneObject camera)
+                    camera.Far = MathF.Max(distance / unitsPerMeter, camera.Near + clipGap);
+            });
+            ProjectManager.Instance.SetDirty(true);
+        }
+        if (ImGui.IsItemHovered())
+            UiText.Tooltip(Localization.T("text.panel.properties.camera_render_distance_tooltip"));
     }
 
     private void RenderActiveCameraControl()
@@ -6574,6 +6872,55 @@ public partial class PropertiesPanel : UiPanel
             apply(obj);
     }
 
+    private static bool SupportsMaterialEdit(SceneObject obj) => obj is not (CameraSceneObject or LightSceneObject);
+
+    private void ApplyMaterialEdit(Action<MaterialSettings> apply, bool alphaOnly = false,
+        Action<SceneObject>? afterEdit = null)
+    {
+        ApplyToSelectedObjects(obj =>
+        {
+            if (!SupportsMaterialEdit(obj) || (alphaOnly && obj is BoneSceneObject))
+                return;
+            obj.SetExplicitMaterialSettings();
+            apply(obj.MaterialSettings);
+            obj.PropagateMaterialSettingsToChildren();
+            afterEdit?.Invoke(obj);
+            if (alphaOnly)
+                Timeline?.RecordAutoKeyframe(obj, "material.alpha");
+        });
+        ProjectManager.Instance.SetDirty(true);
+    }
+
+    private void RegisterMaterialPropertyContext<T>(string path, Func<MaterialSettings, T> get,
+        Action<MaterialSettings, T> set, T defaultValue, Action<SceneObject>? afterEdit = null)
+    {
+        var owner = _currentObject;
+        RegisterPropertyContext(path, () => get(owner.MaterialSettings)!,
+            value => ApplyMaterialEdit(m => set(m, (T)value), afterEdit: afterEdit), defaultValue!);
+    }
+
+    private void RebuildAutoEmission(SceneObject obj)
+    {
+        if (obj.SpawnCategory == "Blocks")
+            SpawnMenu?.RebuildBlockMeshes(obj);
+        else if (obj.SpawnCategory == "Scenery" && !string.IsNullOrWhiteSpace(obj.SourceAssetPath))
+            SpawnMenu?.ApplyResourcePackToSpawnedObject(obj, obj.ResourcePackId);
+    }
+
+    private void ApplyLightEdit(Action<LightSceneObject> apply, params string[] channels)
+    {
+        bool spotOnly = channels.Length > 0 && channels[0].StartsWith("light.spot_", StringComparison.Ordinal);
+        foreach (var obj in GetSelectedObjectsForEdit())
+        {
+            if (obj is not LightSceneObject light || (spotOnly && light.Type != LightType.Spot))
+                continue;
+            apply(light);
+            foreach (string channel in channels)
+                Timeline?.RecordAutoKeyframe(light, channel);
+        }
+        ProjectManager.Instance.SetDirty(true);
+    }
+
     private void ApplyToSelectedSubtrees(Action<SceneObject> apply)
     {
         foreach (var obj in GetSelectedObjectsForEdit())
@@ -6606,6 +6953,7 @@ public partial class PropertiesPanel : UiPanel
 
         ApplyToSelectedObjects(obj =>
         {
+            if (obj is LightSceneObject { Type: LightType.Point }) return;
             vec3 target = GetEditableRotation(obj) + delta;
             SetEditableRotation(obj, target);
 
@@ -6623,6 +6971,7 @@ public partial class PropertiesPanel : UiPanel
 
         ApplyToSelectedObjects(obj =>
         {
+            if (!SupportsMaterialEdit(obj)) return;
             vec3 cur = GetEditableScale(obj);
             vec3 target = cur + delta;
             SetEditableScale(obj, target);
@@ -6700,8 +7049,6 @@ public partial class PropertiesPanel : UiPanel
     {
         if (obj is MiBoneSceneObject miRot)
             return miRot.OffsetRotation;
-        if (obj is BoneSceneObject boneRot)
-            return boneRot.TargetRotation;
         return obj.LocalRotation;
     }
 
@@ -6709,8 +7056,6 @@ public partial class PropertiesPanel : UiPanel
     {
         if (obj is MiBoneSceneObject miRot)
             miRot.OffsetRotation = value;
-        else if (obj is BoneSceneObject boneRot)
-            boneRot.TargetRotation = value;
         else
             obj.SetLocalRotation(value);
     }
@@ -6823,6 +7168,33 @@ public partial class PropertiesPanel : UiPanel
 
             if (SpawnMenu != null && SpawnMenu.RebuildBlockMeshes(obj))
                 dirty = true;
+        });
+
+        if (dirty)
+            ProjectManager.Instance.SetDirty(true);
+    }
+
+    private void ApplySceneryTiling(int tileX, int tileY, int tileZ, bool randomize)
+    {
+        if (_currentObject == null || SpawnMenu == null) return;
+
+        tileX = Math.Clamp(tileX, 1, SceneObject.MaxTilesPerAxis);
+        tileY = Math.Clamp(tileY, 1, SceneObject.MaxTilesPerAxis);
+        tileZ = Math.Clamp(tileZ, 1, SceneObject.MaxTilesPerAxis);
+
+        bool dirty = false;
+        ApplyToSelectedObjects(obj =>
+        {
+            if (!string.Equals(obj.SpawnCategory, "Scenery", StringComparison.Ordinal) ||
+                string.IsNullOrWhiteSpace(obj.SourceAssetPath))
+                return;
+
+            var previous = (obj.TileX, obj.TileY, obj.TileZ, obj.SceneryRandomize);
+            (obj.TileX, obj.TileY, obj.TileZ, obj.SceneryRandomize) = (tileX, tileY, tileZ, randomize);
+            if (SpawnMenu.ApplyResourcePackToSpawnedObject(obj, obj.ResourcePackId))
+                dirty = true;
+            else
+                (obj.TileX, obj.TileY, obj.TileZ, obj.SceneryRandomize) = previous;
         });
 
         if (dirty)
@@ -7122,6 +7494,23 @@ public partial class PropertiesPanel : UiPanel
         ImGui.PopID();
     }
 
+    private void DrawMotionBlurControls(CameraSceneObject camera, int index)
+    {
+        ImGui.PushID(index);
+        var settings = camera.Effects[index].MotionBlur;
+        string path = $"camera.effect.{index}.motion_blur.shutter_angle";
+        float angle = settings.ShutterAngle;
+        if (ImGui.SliderFloat(Localization.Label("text.panel.properties.motion_blur_shutter_angle", "Shutter Angle (degrees)"),
+                ref angle, 0f, 360f, "%.0f°", ImGuiSliderFlags.AlwaysClamp))
+        {
+            settings.SetValue("shutter_angle", angle);
+            Timeline?.RecordAutoKeyframe(camera, path);
+            ProjectManager.Instance.SetDirty(true);
+        }
+        RegisterPropertyContext(path);
+        ImGui.PopID();
+    }
+
     private void DrawCinematicBarsControls(CameraSceneObject camera, int index)
     {
         ImGui.PushID(index);
@@ -7166,6 +7555,26 @@ public partial class PropertiesPanel : UiPanel
         {
             float value = settings.GetValue(control.Key);
             if (ImGui.SliderFloat(Localization.DisplayLabel(control.Label), ref value,
+                    control.Min, control.Max, "%.1f%%"))
+            {
+                settings.SetValue(control.Key, value);
+                Timeline?.RecordAutoKeyframe(camera, $"{basePath}.{control.Key}");
+                ProjectManager.Instance.SetDirty(true);
+            }
+            RegisterPropertyContext($"{basePath}.{control.Key}");
+        }
+        ImGui.PopID();
+    }
+
+    private void DrawVhsControls(CameraSceneObject camera, int index)
+    {
+        ImGui.PushID(index);
+        var settings = camera.Effects[index].Vhs;
+        string basePath = $"camera.effect.{index}.vhs";
+        foreach (var control in VhsSettings.Controls)
+        {
+            float value = settings.GetValue(control.Key);
+            if (ImGui.SliderFloat(Localization.Label($"text.panel.properties.vhs_{control.Key}", control.Label), ref value,
                     control.Min, control.Max, "%.1f%%"))
             {
                 settings.SetValue(control.Key, value);
@@ -7978,7 +8387,10 @@ public partial class PropertiesPanel : UiPanel
                 return copyChannel switch
                 {
                     "target" => "",
-                    "blend" when copy.Type == CopyConstraintType.LookAt => 100f,
+                    "blend" when copy.Type is CopyConstraintType.LookAt or CopyConstraintType.BendIk => 100f,
+                    _ when copy.Type == CopyConstraintType.BendIk && copyChannel.StartsWith("axis.", StringComparison.Ordinal) =>
+                        obj is MiBoneSceneObject { BendParameters: { } bendIk } &&
+                        (axis == 0 ? bendIk.AxisX : axis == 1 ? bendIk.AxisY : bendIk.AxisZ) ? 1f : 0f,
                     _ when copy.Type == CopyConstraintType.RotationToBend && copyChannel.StartsWith("axis.", StringComparison.Ordinal)
                         => axis == defaultBendAxis ? 1f : 0f,
                     "source_rotation_axis.y" or "source_axis.y" => 1f,
@@ -7989,7 +8401,7 @@ public partial class PropertiesPanel : UiPanel
                 };
             }
             object current = Timeline!.GetPropertyValue(obj, path);
-            if (copy.Type == CopyConstraintType.LookAt && copyChannel == "blend")
+            if ((copy.Type is CopyConstraintType.LookAt or CopyConstraintType.BendIk) && copyChannel == "blend")
                 return Convert.ToSingle(current, CultureInfo.InvariantCulture) * 100f;
             return copyChannel.StartsWith("offset.", StringComparison.Ordinal)
                 ? Convert.ToSingle(current, CultureInfo.InvariantCulture) * factor : current;
@@ -8061,6 +8473,13 @@ public partial class PropertiesPanel : UiPanel
             // Indexed effect/mesh paths are local to the object that opened the menu.
             if (obj != _currentObject && (path.StartsWith("modifier.", StringComparison.Ordinal) || path.StartsWith("camera.effect.", StringComparison.Ordinal) || path.StartsWith("constraint.", StringComparison.Ordinal) || path.StartsWith("copy_constraint.", StringComparison.Ordinal) || path.StartsWith("shapekey.", StringComparison.Ordinal)))
                 continue;
+            if ((path.StartsWith("material.", StringComparison.Ordinal) && !SupportsMaterialEdit(obj)) ||
+                (path == "material.alpha" && obj is BoneSceneObject) ||
+                (path.StartsWith("light.", StringComparison.Ordinal) && obj is not LightSceneObject) ||
+                (path.StartsWith("light.spot_", StringComparison.Ordinal) && obj is LightSceneObject { Type: not LightType.Spot }) ||
+                (path.StartsWith("scale.", StringComparison.Ordinal) && obj is CameraSceneObject or LightSceneObject) ||
+                (path.StartsWith("rotation.", StringComparison.Ordinal) && obj is LightSceneObject { Type: LightType.Point }))
+                continue;
             if (path.StartsWith("pivot.", StringComparison.Ordinal))
             {
                 var pivot = GetEditablePivotOffset(obj);
@@ -8079,7 +8498,7 @@ public partial class PropertiesPanel : UiPanel
             {
                 object stored = value;
                 bool isCopyConstraint = TimelinePanel.TryGetCopyConstraint(obj, path, out var copy, out string copyChannel);
-                if (isCopyConstraint && copy.Type == CopyConstraintType.LookAt && copyChannel == "blend")
+                if (isCopyConstraint && (copy.Type is CopyConstraintType.LookAt or CopyConstraintType.BendIk) && copyChannel == "blend")
                     stored = Convert.ToSingle(value, CultureInfo.InvariantCulture) / 100f;
                 else if (isCopyConstraint && copyChannel.StartsWith("offset.", StringComparison.Ordinal))
                 {
@@ -8108,6 +8527,8 @@ public partial class PropertiesPanel : UiPanel
                         "light.range" => Math.Clamp(number, 0.01f, 500f),
                         "light.indirect_energy" => Math.Clamp(number, 0f, 16f),
                         "light.specular" => Math.Clamp(number, 0f, 1f),
+                        "light.size" => Math.Clamp(number, 0f, 1000f),
+                        "light.fade_size" => Math.Clamp(number, 0f, 1f),
                         "light.spot_angle" => Math.Clamp(number, 1f, 170f),
                         "light.spot_blend" when obj is LightSceneObject light => Math.Clamp(number, 0f, MathF.Max(0f, light.LightSpotAngle * 0.5f)),
                         _ when path.StartsWith("light.color.", StringComparison.Ordinal) => Math.Clamp(number, 0f, 1f),
@@ -8160,6 +8581,11 @@ public partial class PropertiesPanel : UiPanel
                         else if (parts[3] == "heat_distort")
                         {
                             _ = HeatDistortSettings.Controls.First(c => c.Key == parts[4]);
+                            stored = number;
+                        }
+                        else if (parts[3] == "vhs")
+                        {
+                            _ = VhsSettings.Controls.First(c => c.Key == parts[4]);
                             stored = number;
                         }
                         else if (parts[3] == "cinematic_bars")

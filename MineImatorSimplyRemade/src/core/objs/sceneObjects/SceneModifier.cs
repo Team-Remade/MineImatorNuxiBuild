@@ -4,7 +4,7 @@ using MineImatorSimplyRemade.core.project;
 
 namespace MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 
-public enum SceneModifierType { Array, FollowPath, Cloth, Shake, FrameSkip, RigidBody }
+public enum SceneModifierType { Array, FollowPath, Cloth, Shake, FrameSkip, RigidBody, Ragdoll }
 public enum ArrayAxis { X, Y, Z }
 
 public sealed record SceneModifier
@@ -34,6 +34,7 @@ public sealed record SceneModifier
     public int FrameSkipFrames { get; init; } = 2;
     public RigidBodySettings RigidBody { get; init; } = new();
     public RigidBodyBake? RigidBodyBake { get; init; }
+    public Dictionary<string, RigidBodyBake>? RagdollBakes { get; init; }
 
     internal int SampleFrame(int frame)
     {
@@ -46,7 +47,7 @@ public sealed record SceneModifier
     {
         if (!Guid.TryParseExact(Id, "N", out _) || !Enum.IsDefined(Type) || PathObjectId == null || !float.IsFinite(PathOffset))
             throw new InvalidDataException("Modifiers require a valid type, path reference and finite path offset.");
-        if (Type == SceneModifierType.FollowPath) return this;
+        if (Type is SceneModifierType.FollowPath or SceneModifierType.Ragdoll) return this;
         if (Type == SceneModifierType.FrameSkip)
         {
             if (FrameSkipFrames < 1)

@@ -5,6 +5,188 @@ For all your Minecraft animation needs!
 For development setup, debugging, regression tests, and implementation notes,
 see [AGENTS.md](AGENTS.md).
 
+## Editing multiple objects
+
+In Local transform mode, the gizmo sits at the selection center and shows the
+first selected object's axes. Drag an axis or plane to apply that edit in each
+selected object's own local space. Free movement still moves the selection
+together.
+
+The Properties panel shows controls for the first selected object. Shared
+transform, appearance, material and light edits apply to all compatible
+objects in the selection. Object-specific controls such as names, modifiers
+and camera effect stacks still edit the first selected object.
+
+## Viewport renderers
+
+Open the renderer dropdown in the main viewport toolbar to switch between the
+**Lantern**, the default raster renderer, and **NuxT**, an experimental progressive path tracer.
+NuxT uses the Vulkan compute device and is unavailable on OpenGL. If native GPU
+tracing fails, the status reports the fallback to CPU tracing. The same **Renderer** choice is
+at the top of **Properties > Render Settings**. It is saved with your app
+preferences rather than the project, so the renderer you pick is used for every
+project and every later session. Start directly in NuxT for one session with
+`dotnet run --project .\MineImatorSimplyRemade\MineImatorSimplyRemade.csproj -- --renderer=nuxt`
+(or force OpenGL with `--renderer=opengl`); without the flag the saved choice is used.
+Startup tries Vulkan, then uses OpenGL as the compatibility fallback when the
+native backend cannot initialize. A saved NuxT choice does not enable path
+tracing on that fallback.
+
+To override Lantern's automatic backend, launch with `--renderer=vulkan`.
+The backend label above the viewport shows which renderer drew the scene. The
+**Rendered** view supports shadow maps (including tinted
+shadows), ambient occlusion, indirect lighting, and camera effects including Outline.
+In raster mode, custom shader graphs and screen-space reflection/refraction still switch the scene to
+OpenGL. With either Veldrid option, the main editor and detached ImGui panels present
+through native swapchains. Ordinary scene frames stay on the GPU; decoded material
+textures are reused until they change. Turning on **Overlays** keeps the main
+viewport on the GPU: selection outlines, transform handles, light and bone guides,
+and particle/fluid bounds are drawn after camera effects. Clicking to select or place an
+object in the main viewport uses the same backend that drew the scene. The camera's
+depth-of-field focus tools read the rendered depth without copying the viewport image.
+For responsiveness, Vulkan's non-rendered shaded preview uses simplified ambient
+and single-directional lighting; it omits PBR, point/custom-fill lighting, shadows,
+subsurface scattering, glint, and default-water waves. Rendered views are unchanged.
+Live camera textures and the camera preview now use Veldrid too. Popping the
+preview out opens a native swapchain; resizing it doesn't disturb the main view.
+A camera can film a screen showing its own last completed image. Camera feeds
+keep camera effects but omit editor overlays and the project watermark.
+
+Add **Motion Blur** to a camera's effect stack and animate its **Shutter Angle**
+(0–360°) to blur camera translation, rotation, and zoom. This is a camera-only
+effect: independently moving objects are not motion-blurred. It uses a neighboring
+timeline pose, so seeking and repeated renders are deterministic; camera cuts are
+not blended. It applies to combined rendered views, rendered camera previews and
+feeds, and image/video exports.
+
+Image and video exports use the selected backend too. They render the output
+camera at the requested size, without editor overlays, and preserve transparency
+for formats that support it. Choose **NuxT** and **Rendered → Combined** to path
+trace on that device. Vulkan loads precompiled SPIR-V and prepares only the
+shader nodes needed by the scene.
+Drivers can still take time to prepare a new graph or fog pipeline on its first
+use. OpenGL is still needed for unsupported raster materials and
+the startup splash; the editor uses SDL2 for windowing and input.
+
+Open **Properties > Render Settings > NuxT Path Tracer** to adjust samples per
+pixel, maximum bounces, render scale, exposure, and the deterministic sampling
+seed. These controls are saved with the project. The viewport displays progress
+as samples accumulate; camera, scene, timeline, or setting changes restart the
+render. Lower the render scale or sample count for faster feedback.
+
+The **Fog Volumes** group in the same section sets the quality of volumetric fog:
+**Step size** (blocks between samples while marching through fog), **Max steps**
+(cap per pass through one volume; large volumes use bigger steps instead),
+**Light samples** (steps per pass that sample a light; 0 lights fog with ambient
+light only) and **Fog shadows** (fog dims the light that reaches surfaces and
+other fog). Smaller steps and more light samples are smoother but slower. These
+are saved with the project.
+
+For raster rendering, open **Properties > Render Settings > Performance** and
+enable **Transparent Shadows** to let object opacity and texture alpha affect
+shadows, with material color tinting the light that passes through (for example,
+colored stained glass). The option is off by default and adds shadow-map memory
+and rendering work; it affects directional and point/spot shadows in both raster backends, while
+NuxT continues to trace material transparency independently.
+
+Enable **Denoiser (Intel Open Image Denoise)** to filter the completed linear HDR
+image with OIDN's CPU RT filter. Intermediate progressive samples remain
+unfiltered, and the denoiser changes color only; the original ray coverage and
+transparent-background alpha are preserved. GPU tracing reads back the finished
+accumulation once and filters it off the interactive thread. OIDN is bundled for
+Windows x64; if its native runtime cannot be loaded, NuxT keeps the raw render and
+reports the denoiser error in the renderer status.
+
+NuxT traces evaluated scene meshes with albedo/alpha-mask and animated textures,
+unlit materials, RGB/HSV material color adjustments, approximate diffuse/metal
+scattering, emission, reflective and transmissive material bounces, environment
+and global ambient/directional lighting, and point/spot lights with ray-traced
+shadows. Scene preparation is time-sliced and
+uses a median-partitioned BVH; GPU scene textures are transferred in bounded
+batches to reduce large-scene upload overhead. GPU scene data is subject to the
+device's maximum texture dimensions; unsupported sizes or compute failures use
+the CPU fallback.
+
+Select **Rendered** mode with the **Combined** pass to use NuxT in the viewport
+and rendered camera previews. Raster sky/background remains visible through
+primary rays that miss the NuxT geometry, and the raster camera effects and
+editor overlays are applied after the path-traced layer. Other viewport modes,
+diagnostic passes, and live camera feeds stay on the raster renderer. PNG and
+animation exports wait for scene preparation and all configured samples, and
+render at the requested output dimensions rather than the interactive render
+scale, up to the renderer's 8,388,608-pixel and device texture limits.
+
+### Custom shader graphs and fog volumes in NuxT
+
+When a material has an enabled custom shader graph, the GPU path tracer runs the
+same node graph at every hit. A **Principled Material Output** drives base color,
+roughness, metallic, emission (with strength), alpha, transmission with IOR
+refraction, reflection, specular response, and bump height (which perturbs the
+shading normal). **Refraction Depth** affects the raster viewport's screen-space
+refraction only; NuxT traces rays through the scene instead. Time, texture,
+procedural and coordinate nodes work, so animated graphs follow the timeline.
+
+The regular **Properties > Material > Surface** controls also provide **Reflection**,
+**Transmission**, **Index of Refraction**, **Specular**, and **Refraction Depth**
+for the base material. OpenGL captures the scene already drawn for screen-space
+reflection/refraction, so it cannot reflect off-screen objects or geometry that
+has not yet been drawn. NuxT uses scene-wide ray-traced reflection and refraction.
+
+The **Principled Material Output** adds **Reflection** and **Displacement** sockets.
+Reflection is available in both OpenGL and NuxT. Displacement evaluates the graph
+per vertex in the OpenGL raster pass and updates its shading normal; use a mesh
+with enough vertices for fine detail. It does not currently deform NuxT's ray
+tracing geometry or the separate shadow/picking passes.
+
+To turn an object into a fog volume, open its shader graph and choose
+**Add > Output > Fog Volume Output** (this replaces the material output and drops its
+links) or use the **Fog Volume** starter graph. Use a closed mesh such as a cube or
+sphere; the volume fills its interior.
+
+- **Color** and **Extinction Color** set the scattered color and the tint of the
+  light that gets absorbed. **Density** is a percentage that can be driven by a
+  texture or any procedural node. **Scattering**, **Absorption** and **Anisotropy**
+  (negative scatters backwards, positive forwards) shape how light moves through it.
+- **Edge Softness** fades the fog near the surface it enters and leaves, and below
+  the top cutoff. **Emission Color** and **Emission Strength** make fog glow.
+- **Voxel Size** snaps density to a grid in the object's space (0 keeps it smooth),
+  **Voxel Size Randomness** merges neighboring voxels into larger ones, and
+  **Top Cutoff** removes everything above that percentage of the volume's height.
+- **Ignore Object Scale** (a checkbox on the output node, off by default) stops the
+  object's scale from stretching the fog's pattern. The voxel grid and the graph's
+  **Position**, **Object** and noise coordinates are then measured in world blocks along
+  the object's axes, so scaling the object up or down reveals more or less of the same
+  fog instead of resizing it. Voxel Size is also in world blocks. **Generated**
+  coordinates keep their 0 to 1 range across the object's bounds at its original size,
+  but grow outward from the centre of those bounds as the object scales, so a bigger
+  object shows more of the same pattern around the edges (values below 0 and above 1)
+  instead of stretching it. **Edge Softness** and **Top Cutoff** still follow the
+  object's shape, and parent scale counts as part of the object's scale. Without the
+  option, a larger object gets larger clouds.
+- **Path Visibility** takes a **Path** node. Choose a Path object in the node, set
+  its **Radius**, **Falloff**, **Start** and **End**, and link its **Visibility**
+  output; the fog is only visible near that section of the path, so it can follow
+  an animated path. A graph can follow up to 4 different paths, and a path that is
+  missing from the scene leaves the whole volume visible.
+
+The OpenGL **Rendered** view ray marches fog volumes too, so they show up without
+switching to NuxT. Each volume is marched from where the camera ray enters it (or
+from the camera when it is inside) to where it leaves or reaches opaque geometry,
+using the same graph, density, voxel and Edge Softness settings. It is lit by ambient
+light, the sun and fill lights (with the directional shadow map) and up to 8 point
+lights (with their shadows), and fog never casts shadows itself. The raster march uses
+a fixed quarter-block step of at most 64 steps with a per-pixel dither, instead of the
+NuxT Fog Volumes quality settings, and it is an approximation: a concave mesh fills the
+span between its first entry and last exit, and Path nodes treat every point as on the
+path. Views that cannot capture the scene behind the volume (for example unshaded
+views) fall back to a translucent preview. Fog volumes and custom shader graphs are
+only traced on the GPU: the CPU fallback renders those materials with their standard
+settings and skips fog.
+
+NuxT is still experimental: blended/translucent surface materials are approximated
+and several material and post-processing details can differ from Lantern.
+Lantern remains the default renderer.
+
 ## Home screen splash artwork
 
 Replace `MineImatorSimplyRemade\data\splashes\splash.png` to customize the home
@@ -54,17 +236,20 @@ play the timeline to preview secondary motion without changing authored keyframe
   Colliders attached to a bone or its descendants do not collide with that bone.
   Skinned meshes driven by that bone or its descendants are also excluded.
 - **Bake All Wiggle Bones** pauses playback and saves all active bones together
-  from frame 0 through the timeline end. A cancellable modal shows progress and
+  over the inclusive bake range. The default is frame 0 through the timeline end.
+  Bones use their authored pose before the range and hold the last baked pose after it.
+  A cancellable modal shows progress and
   prevents editing during sampling. Failed/cancelled bakes retain previous poses.
-  Saved bakes provide exact repeatable scrubbing, camera previews, shadows, picking,
-  and animation export, and survive project/object saves and undo.
+  A current saved bake provides exact repeatable scrubbing, camera previews, shadows
+  and picking, and survives project/object saves and undo.
 - Live simulation advances with timeline time, not every viewport redraw.
   Seeking resets unbaked motion; **Reset Live Simulation** restarts it.
-  **Clear All Bakes** returns to live preview. Rebake after animation, hierarchy,
-  wind, or collider edits. Changed physics settings or frame rate and frames outside
-  the saved range report an error instead of silently exporting a different pose.
-  Animation export requires a complete bake. When cloth uses wiggle bones as
-  animated pins or colliders, bake wiggle first, then bake cloth.
+  **Clear All Bakes** returns to live preview. Animation exports and cloth or ragdoll
+  bakes simulate Wiggle sequentially in temporary, independent job state, so a manual
+  Wiggle bake is optional for those operations. A complete current saved bake is reused;
+  missing, stale or incomplete saved poses fall back to simulation. Job results do not
+  overwrite saved Wiggle bakes. Bake manually when you need exact repeatable scrubbing
+  or viewport poses; rebake after animation, hierarchy, wind or collider edits.
 
 Limits: 256 enabled wiggle bones, 200,000 mesh collision triangles and a 64 MiB scene pose cache.
 This is an original Blender-inspired implementation, not an addon port.
@@ -74,8 +259,9 @@ are tied to the sampled scene and must be redone after duplicating/reparenting r
 ## Cloth modifier
 
 In **Properties > Modifiers > + > Cloth**, enable cloth on an object that owns
-a triangle mesh. For useful folds, import a subdivided mesh; the built-in plane
-has only four vertices. Adjust gravity, damping, stretch/bend stiffness,
+a triangle mesh. For useful folds, import a subdivided mesh or increase the
+built-in plane's **Subdivisions** in its Properties; the default plane remains
+one quad with four vertices. Adjust gravity, damping, stretch/bend stiffness,
 collision thickness, substeps and solver iterations.
 
 - Enable **Select cloth vertices** to click or box-select vertices in the main
@@ -99,8 +285,8 @@ collision thickness, substeps and solver iterations.
   thickness for fast motion or thin geometry; this is an approximate position-based
   solver, not a guarantee against tunneling under arbitrary motion.
 - Cloth **never simulates live**. In the Cloth modifier settings, click **Bake
-  cloth** to solve all enabled cloth together from frame 0 through the timeline
-  end (including pins, seams and animated colliders). Baking pauses playback and
+  cloth** to solve all enabled cloth together over the selected range (including
+  pins, seams and animated colliders). Baking pauses playback and
   runs the solver on a background worker with a modal progress bar showing
   completed frames. Rendering continues during the bake.
   The popup prevents scene edits until baking finishes. Failed bakes keep the
@@ -111,7 +297,9 @@ collision thickness, substeps and solver iterations.
   **Clear bake** removes all scene cloth bakes and restores source rendering.
   Rebake after editing source geometry, bend, animation, pins, seams or colliders.
   Changes to cloth settings, mesh vertex counts or frame rate reject an outdated
-  bake; frames outside the baked range also require rebaking. Scene edits do not
+  bake. Set **Bake start frame** and disable **Use timeline end** to set a custom
+  inclusive **Bake end frame**. Cloth uses source geometry before the range and
+  holds its last baked deformation after it. Scene edits do not
   silently start a new simulation. The frame-position cache is limited to 256 MiB
   per scene; reduce the timeline length or cloth vertex count if necessary.
   The viewport, camera feeds, shadows, picking and export share the deformation.
@@ -124,6 +312,59 @@ colliders can be skinned or bent. Changing topology requires reselecting groups.
 Limits are 12,000 cloth source vertices per scene, 256 groups
 per modifier, and 200,000 visible collider triangles. Invalid setups are reported
 in the modifier panel rather than partially simulated.
+
+## Particle physics and follow-up effects
+
+Open **Properties > Particles > Types** on a preset spawner. Turn on **Rigid
+Body** for the types that should collide with the scene, such as blocks in a
+burst. Leave it off for smoke or other particles that should use their normal
+motion. Rigid particles use the project's gravity and bounce against visible
+scene geometry without pushing it or colliding with each other. Blocks use box
+colliders and sprites use spheres, sized at birth. Scene collisions replace the
+preset's bounding-box collision for that type; they do not require a bake.
+
+Set **Spawn on destroy** to another preset spawner to play its effect at the
+particle's last position. Leave **Emitting** off on the target if it is only a
+template. A burst plays once; a continuous effect emits for the configured
+**Follow-up emission (seconds)**. For rain, enable **Destroy on scene contact**
+on the rigid raindrop type and select a splash spawner. The splash starts at
+the contact point. Lifetime, animation, and fade deaths can also trigger
+follow-ups, but particle-limit eviction and resets do not.
+
+Follow-ups use the target's preset, not its scene transform, path, or attractor.
+They share the original spawner's particle limit and can chain up to four levels.
+Scene collision is limited to 200,000 visible triangles; hide unused geometry
+if the spawner reports that the limit was exceeded.
+Rigid particles use the scene pose evaluated for each update; jumping directly
+to a time does not replay intermediate poses of animated colliders.
+
+### Terrain debris bursts
+
+1. Select an imported voxel schematic and move the playhead to the impact
+   frame. Open **Properties > Terrain Debris**.
+2. Choose **Box**, **Ellipsoid** (equal extents make a sphere), or **Cylinder**
+   (along the schematic's Y axis). Enable **Edit Bounds in Viewport**, then
+   drag the white center handle to move the area or the colored face handles
+   to resize it. Handles snap to blocks. You can also enter the first and
+   last block coordinates directly, starting at `(0, 0, 0)` at the minimum
+   corner. Curved shapes select blocks whose centers lie inside the outline.
+3. Set the launch speed and click **Create Debris Burst**. At the impact frame,
+   the intact terrain is hidden, the cutout takes its place, and the selected
+   blocks fly up and outward. The source schematic file is not changed.
+
+The effect uses one rigid particle per selected non-air block, up to 256 or the
+project's per-spawner limit, whichever is lower. Debris lasts ten seconds and
+collides with visible terrain, not with other particles. Use an unanimated,
+untiled schematic at the scene root with positive uniform scale. Create one
+burst per schematic instance. Mesh caches,
+embedded models, and blocks without a supported single-block model (including
+liquids) cannot be extracted. The burst and its keyframes are saved with the
+project. To retime it, move the spawner's **Emitting** impact key and both
+terrain **Visible** impact keys together. Select the spawner to adjust its
+launch speed after creation. To reshape an existing burst, select its spawner,
+choose **Edit Bounds in Viewport**, then **Apply Bounds**. This rebuilds both
+the cutout and the particle layout without changing the impact keys; **Cancel**
+leaves the burst as it was.
 
 ## Rigid body physics
 
@@ -152,8 +393,11 @@ scene-wide gravity, speed, substeps per frame, solver iterations and the
 simulation start frame. Before the start frame bodies follow their animation;
 the start frame is the initial state.
 
-Like cloth, rigid bodies **never simulate live**. Click **Bake rigid bodies** to
-solve all enabled bodies together from the start frame to the timeline end.
+Like cloth, rigid bodies **never simulate live**. Click **Bake physics** to
+solve all enabled bodies and ragdolls together with visible fluids. The end frame
+is inclusive and defaults to the timeline end. Disable **Use timeline end** in
+**Rigid Body World** to set it explicitly. Playback holds the last simulated
+frame after the range.
 Playback, scrubbing and export read the saved transforms, which replace the
 object's animation, parenting and constraints; children follow their simulated
 parent. Authored keyframes are never modified. Bakes are saved with the project.
@@ -168,10 +412,34 @@ The displayed copies become separate objects with the same material and
 rigid-body settings. Their starting transforms come from that frame, not
 from copied transform keyframes. The original keeps its animation unless
 the Array moved its first instance (for example, onto a path). Then click
-**Bake rigid bodies** to simulate the new bodies together. If the source
+**Bake physics** to simulate the new bodies together. If the source
 already has a physics bake, free it before applying the Arrays.
 
+### Ragdoll animations
+
+On a rigged model, open **Modifiers → + → Ragdoll**. Set **Bake start frame** to
+the frame where the model should go limp (for example, the impact frame in a
+death animation), then click **Bake physics**. The modifier creates collision
+shapes and limited joints from the model's bone hierarchy. Add a passive rigid
+body to the floor or other scenery you want the model to collide with.
+The bake starts from the evaluated pose on the first frame and leaves your
+keyframes intact. Disable the modifier or free the bake to restore the
+original animation. The bake range is shared with the rest of the physics world.
+To keep hair or other accessory bones out of the simulation, select the root
+bone of that branch and enable **Ragdoll → Exclude from ragdoll** in its
+properties. The entire branch keeps its local animation and follows its parent
+normally. Rebake after changing exclusions, and keep at least two bones included.
+Mine-imator bones with movable bend axes get an extra rigid-body joint at the
+bend pivot. The bake starts at the animated bend and lets it move on the
+enabled axes within the model's bend limits. Rebake existing ragdolls to add
+bend motion.
+
 ### Floating and sinking in fluids
+
+Use **Rigid Body World → Bake physics** from a Fluid Simulation object's
+properties to bake water, with or without rigid bodies. Baked water shows its
+initial state before the start frame and holds the last simulated state after
+the end frame. Free the bake to return to live simulation.
 
 Fluid Simulation objects with **Interact with rigid bodies** enabled (the
 default) are co-simulated during the rigid body bake:
@@ -254,7 +522,7 @@ then type to search).
     Object Info, and **Time**.
   - **Texture**: Noise (with detail, roughness, distortion and a W input for
     animating), Wave, Voronoi, Checker, Gradient, Magic, Brick, White Noise, and
-    Image Texture (the object's material texture).
+    Image Texture.
   - **Color**: Color Ramp (2–4 stops), Mix Color (19 blend modes),
     Invert, Hue/Saturation/Value, Brightness/Contrast, Gamma, and Blackbody.
   - **Vector**: Mapping, Vector Math, and Vector Rotate.
@@ -267,6 +535,12 @@ then type to search).
 - Procedural textures use mesh-local coordinates unless you connect a different
   vector, such as UVs from Texture Coordinate. Rotation inputs (Mapping and
   Vector Rotate) are in degrees; Math trigonometry uses radians.
+- Select an **Image Texture** node and click **Load image...** in the inspector.
+  Each node can use a different image, saved with the graph. Connect **Color**
+  to **Base Color** on the output (or **Alpha** to an opacity input); the node
+  uses mesh UVs by default. Existing nodes that used the object's **Albedo
+  Texture** keep using it until you load an image or click **Clear**.
+  Images can be up to 2048 × 2048, with 4,194,304 image pixels total per graph.
 - The project saves the graph even when you turn **Use Custom Shader** off to
   return to the standard material. Existing opacity, texture alpha, and cutout
   settings still apply while the graph is active. Graphs saved by earlier
@@ -277,6 +551,35 @@ export pipeline; the experimental Veldrid viewport switches to OpenGL for scenes
 with custom shader materials. Refraction is screen-space: it can only show
 what is already on screen, and library thumbnails show transmission as plain
 transparency. The Water preset is a rippled surface, not a fluid simulation.
+
+## Build Mode
+
+Open a project and turn on **Build Mode** above the main viewport (default
+shortcut **B**). The **Block inventory** stays open beside the viewport. Search
+or scroll the list and click a block to assign it to the active hotbar slot.
+Use the **Default state** dropdown to choose a variant. Click a slot, press
+**1–9**, or scroll over the scene to switch slots. You can save blocks across
+nine hotbars; right-click a slot to clear it.
+
+- For beds, use **Bed facing** to choose a direction. The clicked cell is the
+  foot; the head goes one cell in the chosen direction. Removing either half
+  removes the whole bed.
+- **Right-click** to place a block or use a door, trapdoor, fence gate, lever,
+  candle, or campfire. **Shift + right-click** skips the use action. Matching
+  slabs can stack into double slabs.
+- **Left-click** removes blocks. **Middle-click** copies the targeted block and
+  state to your current slot. Hold **Alt** to navigate without editing.
+- Turn on **First person** (default shortcut **F**) and move the pointer into the viewport. Aim with the
+  crosshair and use your normal free-fly movement keys. **Escape** releases the
+  pointer, then exits Build Mode.
+- Click **New structure** and place a block on the ground to start a separate
+  structure. Building supports undo and redo, project saves, and `.nxobject` export.
+
+Build Mode can edit untiled legacy and palette-based schematics, including the
+bundled schematics and compatible world imports, without changing their source
+files. Mesh caches and scenery with embedded models, randomized tiles, or debris
+cutouts aren't editable. Picking targets voxel cells, not the exact shape of partial blocks.
+Not all Minecraft placement rules or block interactions are implemented.
 
 ## Importing Mine-imator objects
 
@@ -330,6 +633,23 @@ Equipment models and special-block/prop models are available as standalone
 objects in the **Equipment** and **Props** spawn categories, with model
 previews and compatible texture variants. Equipment is not automatically
 attached to a character yet.
+Standing and wall banners in **Blocks** preview and spawn the bundled banner
+props in the block's dye color, rather than using resource-pack block geometry.
+
+OptiFine-style connected textures work on repeated **Blocks**, imported schematics,
+and world terrain when you select a resource pack with CTM rules. Standard (`ctm`)
+rules pick from 47 tiles; compact (`ctm_compact`) rules combine quadrants from five
+tiles to keep borders around exposed edges. Horizontal and vertical strips, weighted
+`random` variation, and `repeat` grids are supported. Tiles can be numbered, named,
+or referenced by path. For replacement rules, `<default>` and `<skip>` keep the
+original face texture. Repeat grids and random variation use coordinates within the
+imported selection or repeated block object. Overlay methods are not supported.
+
+Terrain connects neighboring faces by block or texture within each imported selection.
+Connections don't span separate objects, and the world importer's tiled preview may
+show seams that aren't in the final import. Schematics are rebuilt from block data
+when CTM rules are active, rather than using a meshcache sidecar. Standalone meshcache
+files don't contain the block data needed to connect textures.
 
 ## Contributing
 

@@ -241,7 +241,7 @@ public class MineImatorLoader
                     {
                         itemObject = MiObjectFeatureMapper.Create(timeline, template, miObject, _gl);
                     }
-                    catch (InvalidDataException ex) when (timeline.Type == "particle_spawner")
+                    catch (InvalidDataException ex) when (timeline.Type is "particle_spawner" or "particles")
                     {
                         MiObjectFeatureMapper.Report($"MIObject particle '{timeline.Name}' could not be imported: {ex.Message}", warning);
                     }
@@ -338,6 +338,7 @@ public class MineImatorLoader
                     ApplyTimelineTransform(obj, timeline);
                 ImportTimelineKeyframes(obj, timeline, resourceDict, miObject.DirectoryPath);
                 templateDict.TryGetValue(timeline.Temp ?? "", out var template);
+                obj.TagColor = ParseTimelineTagColor(timeline);
                 MiObjectFeatureMapper.Apply(obj, timeline, sceneObjectsByTimelineId, warning);
                 MiObjectFeatureMapper.ApplyNativeChannels(obj, timeline, template, resourceInfoById,
                     miObject.DirectoryPath, sceneObjectsByTimelineId, warning);
@@ -362,6 +363,47 @@ public class MineImatorLoader
             foreach (var child in obj.Children)
                 RefreshInheritedBends(child);
         }
+    }
+
+    // Mine-imator's nine timeline tag accents as (hue, saturation, value) on its 0-255 scale.
+    private static readonly (int H, int S, int V)[] TagAccentHsv =
+    [
+        (0, 194, 209), (18, 250, 206), (28, 248, 204), (71, 250, 151), (71, 182, 123),
+        (128, 243, 132), (170, 141, 215), (199, 196, 193), (237, 188, 223)
+    ];
+
+    /// <summary>
+    /// Reads a timeline's label colour tag: either a "#RRGGBB" "color" value or
+    /// Mine-imator's "color_tag" accent index. Returns 0xRRGGBB, or null when untagged.
+    /// </summary>
+    internal static uint? ParseTimelineTagColor(MiTimeline timeline)
+    {
+        var extra = timeline.ExtraValues;
+        if (extra.TryGetValue("color", out var color) && color.ValueKind == JsonValueKind.String)
+        {
+            string text = color.GetString()!.Trim().TrimStart('#');
+            if (text.Length == 6 && uint.TryParse(text, System.Globalization.NumberStyles.HexNumber,
+                    System.Globalization.CultureInfo.InvariantCulture, out uint rgb))
+                return rgb;
+        }
+
+        if (extra.TryGetValue("color_tag", out var tag) && tag.ValueKind == JsonValueKind.Number &&
+            tag.TryGetInt32(out int index) && index >= 0 && index < TagAccentHsv.Length)
+        {
+            var (h, s, v) = TagAccentHsv[index];
+            float hue = h / 255f * 6f, sat = s / 255f, val = v / 255f;
+            int sector = (int)MathF.Floor(hue) % 6;
+            float f = hue - MathF.Floor(hue);
+            float p = val * (1f - sat), q = val * (1f - sat * f), t = val * (1f - sat * (1f - f));
+            (float r, float g, float b) = sector switch
+            {
+                0 => (val, t, p), 1 => (q, val, p), 2 => (p, val, t),
+                3 => (p, q, val), 4 => (t, p, val), _ => (val, p, q)
+            };
+            return ((uint)MathF.Round(r * 255f) << 16) | ((uint)MathF.Round(g * 255f) << 8) | (uint)MathF.Round(b * 255f);
+        }
+
+        return null;
     }
 
     /// <summary>Loads a .mimodel file.</summary>
@@ -1236,12 +1278,7 @@ public class MineImatorLoader
 
         uint tex = _gl.GenTexture();
         _gl.BindTexture(GLEnum.Texture2D, tex);
-        unsafe
-        {
-            fixed (byte* p = rgbaPixels)
-                _gl.TexImage2D(GLEnum.Texture2D, 0, (int)GLEnum.Rgba, (uint)width, (uint)height,
-                    0, GLEnum.Rgba, GLEnum.UnsignedByte, p);
-        }
+        graphics.VeldridTextureAssets.Upload(_gl, tex, rgbaPixels, (uint)width, (uint)height);
 
         _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)GLEnum.Nearest);
         _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)GLEnum.Nearest);
@@ -1954,12 +1991,7 @@ public class MineImatorLoader
 
             uint tex = cached != 0 ? cached : _gl.GenTexture();
             _gl.BindTexture(GLEnum.Texture2D, tex);
-            unsafe
-            {
-                fixed (byte* p = pixels)
-                    _gl.TexImage2D(GLEnum.Texture2D, 0, (int)GLEnum.Rgba, (uint)width, (uint)height,
-                        0, GLEnum.Rgba, GLEnum.UnsignedByte, p);
-            }
+            graphics.VeldridTextureAssets.Upload(_gl, tex, pixels, (uint)width, (uint)height, linear: flipVertically);
 
             _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)(flipVertically ? GLEnum.Linear : GLEnum.Nearest));
             _gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)(flipVertically ? GLEnum.Linear : GLEnum.Nearest));
@@ -3807,7 +3839,7 @@ public class MiModel
     [JsonPropertyName("texture")] public string Texture { get; set; }
     [JsonPropertyName("texture_material")] public string TextureMaterial { get; set; }
     [JsonPropertyName("texture_normal")] public string TextureNormal { get; set; }
-    [JsonPropertyName("texture_size")] public int[] TextureSize { get; set; }
+    [JsonPropertyName("texture_size")] [JsonConverter(typeof(LenientIntArrayConverter))] public int[] TextureSize { get; set; }
     [JsonPropertyName("textures")] public Dictionary<string, string> Textures { get; set; }
     [JsonPropertyName("parts")] public List<MiPart> Parts { get; set; }
     [JsonPropertyName("player_skin")] [JsonConverter(typeof(MiNullableBoolConverter))] public bool? PlayerSkin { get; set; }
@@ -3835,6 +3867,49 @@ public class MiModel
     }
 }
 
+/// <summary>Reads integer arrays but accepts decimal values (e.g. 2.66667) by rounding them.</summary>
+public sealed class LenientIntArrayConverter : JsonConverter<int[]?>
+{
+    public override int[]? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.Null)
+            return null;
+        if (reader.TokenType != JsonTokenType.StartArray)
+        {
+            reader.Skip();
+            return null;
+        }
+
+        var values = new List<int>();
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            if (reader.TokenType == JsonTokenType.Number)
+                values.Add((int)Math.Round(reader.GetDouble(), MidpointRounding.AwayFromZero));
+            else if (reader.TokenType == JsonTokenType.String &&
+                     double.TryParse(reader.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+                values.Add((int)Math.Round(parsed, MidpointRounding.AwayFromZero));
+            else
+                reader.Skip();
+        }
+
+        return values.ToArray();
+    }
+
+    public override void Write(Utf8JsonWriter writer, int[]? value, JsonSerializerOptions options)
+    {
+        if (value == null)
+        {
+            writer.WriteNullValue();
+            return;
+        }
+
+        writer.WriteStartArray();
+        foreach (int v in value)
+            writer.WriteNumberValue(v);
+        writer.WriteEndArray();
+    }
+}
+
 public class MiPart
 {
     [JsonPropertyName("name")] public string Name { get; set; }
@@ -3843,7 +3918,7 @@ public class MiPart
     [JsonPropertyName("texture")] public string Texture { get; set; }
     [JsonPropertyName("texture_material")] public string TextureMaterial { get; set; }
     [JsonPropertyName("texture_normal")] public string TextureNormal { get; set; }
-    [JsonPropertyName("texture_size")] public int[] TextureSize { get; set; }
+    [JsonPropertyName("texture_size")] [JsonConverter(typeof(LenientIntArrayConverter))] public int[] TextureSize { get; set; }
 
     [JsonPropertyName("texture_scroll_speed")]
     [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.AllowNamedFloatingPointLiterals)]
@@ -3916,7 +3991,7 @@ public class MiShape
     [JsonPropertyName("texture")] public string Texture { get; set; }
     [JsonPropertyName("texture_material")] public string TextureMaterial { get; set; }
     [JsonPropertyName("texture_normal")] public string TextureNormal { get; set; }
-    [JsonPropertyName("texture_size")] public int[]? TextureSize { get; set; }
+    [JsonPropertyName("texture_size")] [JsonConverter(typeof(LenientIntArrayConverter))] public int[]? TextureSize { get; set; }
 
     [JsonPropertyName("texture_scroll_speed")]
     [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.AllowNamedFloatingPointLiterals)]
@@ -4077,6 +4152,7 @@ public class MiTimeline
     [JsonPropertyName("texture_blur")] [JsonConverter(typeof(MiNullableBoolConverter))] public bool? TextureBlur { get; set; }
     [JsonPropertyName("texture_filtering")] [JsonConverter(typeof(MiNullableBoolConverter))] public bool? TextureFiltering { get; set; }
     [JsonPropertyName("shadows")] [JsonConverter(typeof(MiNullableBoolConverter))] public bool? Shadows { get; set; }
+    [JsonPropertyName("realistic_falloff")] [JsonConverter(typeof(MiNullableBoolConverter))] public bool? RealisticFalloff { get; set; }
     [JsonPropertyName("depth_ignore")] [JsonConverter(typeof(MiNullableBoolConverter))] public bool? DepthIgnore { get; set; }
     [JsonPropertyName("ssao")] [JsonConverter(typeof(MiNullableBoolConverter))] public bool? Ssao { get; set; }
     [JsonPropertyName("fog")] [JsonConverter(typeof(MiNullableBoolConverter))] public bool? Fog { get; set; }

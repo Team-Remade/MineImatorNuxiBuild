@@ -61,7 +61,11 @@ internal static class SceneObjectFingerprint
         ulong wiggle = WiggleConfiguration.AuthoredHash(obj);
         hash.Add(unchecked((int)wiggle));
         hash.Add(unchecked((int)(wiggle >> 32)));
-        if (obj is BoneSceneObject bakedBone) hash.Add(bakedBone.WiggleBake?.Id);
+        if (obj is BoneSceneObject bakedBone)
+        {
+            hash.Add(bakedBone.WiggleBake?.Id);
+            hash.Add(bakedBone.ExcludeFromRagdoll);
+        }
         hash.Add(0x4e4f4445); // Node boundary, independent of names and hierarchy depth.
         hash.Add(obj.ObjectId);
         hash.Add(obj.LibrarySourceId);
@@ -144,6 +148,12 @@ internal static class SceneObjectFingerprint
                 hash.Add(body.LinearDamping); hash.Add(body.AngularDamping); hash.Add(body.Deactivation);
                 hash.Add(body.ContinuousCollision); hash.Add(body.CollisionCollections); hash.Add(body.IncludeChildren);
             }
+            if (modifier.Type == SceneModifierType.Ragdoll && modifier.RagdollBakes is { } ragdoll)
+                foreach (var (key, bake) in ragdoll)
+                {
+                    hash.Add(key);
+                    hash.Add(bake.Id);
+                }
             if (modifier.Type == SceneModifierType.Cloth)
             {
                 var cloth = modifier.Cloth;
@@ -241,6 +251,7 @@ internal static class SceneObjectFingerprint
         hash.Add(obj.InheritPose);
         hash.Add(obj.ScaleResize);
         hash.Add(obj.LockBend);
+        hash.Add(obj.TagColor.HasValue ? (long)obj.TagColor.Value : -1L);
         hash.Add(obj is MiBoneSceneObject ? obj.LockBend > 0f : obj.LockToBentHalf);
         hash.Add(obj.InheritPivotOffset);
         hash.Add(obj.PivotOffsetInheritsModelOrigin);
@@ -256,6 +267,7 @@ internal static class SceneObjectFingerprint
         hash.Add(obj.IncludeInFog);
         hash.Add(obj.AffectedByWind);
         hash.Add(obj.TerrainAffectedByWind);
+        hash.Add(obj.WaterAffectedByWind);
         hash.Add(obj.RenderInHighQuality);
         hash.Add(obj.RenderInLowQuality);
         hash.Add(obj.RenderDepthOffset);
@@ -266,17 +278,42 @@ internal static class SceneObjectFingerprint
         hash.Add(obj.GetEffectiveTileX());
         hash.Add(obj.GetEffectiveTileY());
         hash.Add(obj.GetEffectiveTileZ());
+        hash.Add(obj.SceneryRandomize);
+        hash.Add(obj.BuildCells?.Length ?? -1);
+        if (obj.BuildCells is { } cells)
+            foreach (var cell in cells)
+            {
+                hash.Add(cell.X);
+                hash.Add(cell.Y);
+                hash.Add(cell.Z);
+                hash.Add(cell.State);
+            }
+        hash.Add(obj.SceneryCutout != null);
+        if (obj.SceneryCutout is { } cutout)
+        {
+            hash.Add(cutout.MinX);
+            hash.Add(cutout.MinY);
+            hash.Add(cutout.MinZ);
+            hash.Add(cutout.MaxX);
+            hash.Add(cutout.MaxY);
+            hash.Add(cutout.MaxZ);
+            hash.Add((int)cutout.Shape);
+            hash.Add(obj.DebrisSpawnerId);
+        }
 
         if (obj.SpawnCategory == "Primitives" && obj.ObjectType == "Plane")
         {
             var orientation = PlaneOrientation.XY;
+            int subdivisions = Math.Clamp(obj.PrimitivePlaneSubdivisions, 1, 256);
             for (int i = 0; i < obj.Visuals.Count; i++)
             {
                 if (obj.Visuals[i] is not PlaneMesh plane) continue;
                 orientation = plane.Orientation;
+                subdivisions = plane.Subdivisions;
                 break;
             }
             hash.Add(orientation);
+            hash.Add(subdivisions);
             hash.Add(obj.PrimitivePlaneFaceCamera);
         }
         if (obj.SpawnCategory == "Primitives" && obj.ObjectType == "Cube")
@@ -364,6 +401,7 @@ internal static class SceneObjectFingerprint
                     hash.Add(node.Id); hash.Add((int)node.Kind);
                     hash.Add(node.X); hash.Add(node.Y);
                     hash.Add(node.A); hash.Add(node.B); hash.Add(node.C); hash.Add(node.D);
+                    hash.Add(node.Image?.Name); hash.Add(node.Image?.Png); hash.Add(node.OwnImageOnly);
                 }
                 hash.Add(graph.Links.AsSpan().Length);
                 foreach (var link in graph.Links.AsSpan())
@@ -375,6 +413,11 @@ internal static class SceneObjectFingerprint
             hash.Add(material.Metallic);
             hash.Add(material.Roughness);
             hash.Add(material.PbrEnabled);
+            hash.Add(material.Reflection);
+            hash.Add(material.Ior);
+            hash.Add(material.Transmission);
+            hash.Add(material.Specular);
+            hash.Add(material.RefractionDepth);
             hash.Add(material.NormalStrength);
             hash.Add(material.OcclusionStrength);
             hash.Add(material.HeightScale);
@@ -461,6 +504,7 @@ internal static class SceneObjectFingerprint
             hash.Add(particle.Seed);
             hash.Add(particle.Freeze);
             hash.Add(particle.AttractorObjectId);
+            hash.Add(particle.SpawnRegionPathObjectId);
             hash.Add(particle.AttractorForce);
             hash.Add(particle.ParticleLibraryEntryId);
             hash.Add(particle.ParticleLibraryDisplayName);
@@ -570,6 +614,8 @@ internal static class SceneObjectFingerprint
                 hash.Add(effect.HeatDistort.Strength);
                 hash.Add(effect.HeatDistort.Speed);
                 hash.Add(effect.HeatDistort.Scale);
+                foreach (var control in VhsSettings.Controls)
+                    hash.Add(effect.Vhs.GetValue(control.Key));
                 foreach (var control in CinematicBarsSettings.Controls)
                     hash.Add(effect.CinematicBars.GetValue(control.Key));
                 foreach (var control in OutlineSettings.Controls)
@@ -605,6 +651,7 @@ internal static class SceneObjectFingerprint
                 hash.Add(effect.FilmGrain.Strength);
                 hash.Add(effect.FilmGrain.Saturation);
                 hash.Add(effect.FilmGrain.Size);
+                hash.Add(effect.MotionBlur.ShutterAngle);
             }
         }
 
@@ -616,7 +663,11 @@ internal static class SceneObjectFingerprint
             hash.Add(light.LightRange);
             hash.Add(light.LightIndirectEnergy);
             hash.Add(light.LightSpecular);
+            hash.Add(light.LightSize);
+            hash.Add(light.LightFadeSize);
+            hash.Add(light.LightRealisticFalloff);
             hash.Add(light.LightShadowEnabled);
+            hash.Add(light.FillLightShadowEnabled);
             hash.Add(light.Type);
             hash.Add(light.LightSpotAngle);
             hash.Add(light.LightSpotBlend);

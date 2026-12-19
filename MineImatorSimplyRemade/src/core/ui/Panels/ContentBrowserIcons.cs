@@ -30,22 +30,7 @@ internal static class ContentBrowserIcons
     {
         try
         {
-            SvgLoader.SvgImage image = SvgLoader.LoadEmbedded(resourceName, size);
-            uint texture = gl.GenTexture();
-            gl.BindTexture(GLEnum.Texture2D, texture);
-            fixed (byte* pixels = image.Data)
-            {
-                gl.TexImage2D(GLEnum.Texture2D, 0, InternalFormat.Rgba8,
-                    (uint)image.Width, (uint)image.Height, 0,
-                    PixelFormat.Rgba, GLEnum.UnsignedByte, pixels);
-            }
-
-            gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMinFilter, (int)TextureMinFilter.Linear);
-            gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureMagFilter, (int)TextureMagFilter.Linear);
-            gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapS, (int)TextureWrapMode.ClampToEdge);
-            gl.TexParameter(GLEnum.Texture2D, GLEnum.TextureWrapT, (int)TextureWrapMode.ClampToEdge);
-            gl.BindTexture(GLEnum.Texture2D, 0);
-            return texture;
+            return SvgLoader.LoadTexture(gl, resourceName, size);
         }
         catch (Exception ex)
         {

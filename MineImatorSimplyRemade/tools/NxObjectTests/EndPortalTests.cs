@@ -8,6 +8,7 @@ using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
+using MineImatorSimplyRemade.core.window;
 using Silk.NET.OpenGL;
 using Shader = MineImatorSimplyRemade.core.mdl.Shader;
 
@@ -15,22 +16,15 @@ internal static partial class Program
 {
     private static unsafe void EndPortalGraphics(bool testVeldrid)
     {
-        using var glfw = Silk.NET.GLFW.Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintBool.Visible, false);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(Silk.NET.GLFW.WindowHintOpenGlProfile.OpenGlProfile, Silk.NET.GLFW.OpenGlProfile.Core);
-        var window = glfw.CreateWindow(128, 128, "End portal regression", null, null);
-        Check(window != null, "OpenGL context");
+        var glContext = SdlGlContext.TryCreate("End portal regression", 128, 128);
+        Check(glContext != null, "OpenGL context");
         float previousTime = Mesh.EffectTime;
         try
         {
-            glfw.MakeContextCurrent(window);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var gl = glContext!.CreateGL();
             using var fixture = new Fixture();
             const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
-            string version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.3");
+            string version = Path.Combine(ParticleDataRoot(), "minecraft", "versions", "26.4");
             typeof(BlockRegistry).GetProperty(nameof(BlockRegistry.VersionRoot))!.SetValue(null, version);
             var blocks = (List<string>)typeof(BlockRegistry).GetField("_blocks", flags)!.GetValue(null)!;
             var parse = typeof(BlockRegistry).GetMethod("ParseBlockstate", flags,
@@ -216,7 +210,7 @@ internal static partial class Program
 
             if (testVeldrid)
             {
-                using var device = Veldrid.GraphicsDevice.CreateD3D11(new Veldrid.GraphicsDeviceOptions(
+                using var device = Veldrid.GraphicsDevice.CreateVulkan(new Veldrid.GraphicsDeviceOptions(
                     debug: false, swapchainDepthFormat: null, syncToVerticalBlank: false,
                     resourceBindingModel: Veldrid.ResourceBindingModel.Improved,
                     preferDepthRangeZeroToOne: true, preferStandardClipSpaceYDirection: true));
@@ -250,8 +244,7 @@ internal static partial class Program
         finally
         {
             Mesh.EffectTime = previousTime;
-            glfw.DestroyWindow(window);
-            glfw.Terminate();
+            glContext!.Dispose();
         }
     }
 }
