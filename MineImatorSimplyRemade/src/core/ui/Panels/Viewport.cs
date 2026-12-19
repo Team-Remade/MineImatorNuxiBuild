@@ -583,6 +583,7 @@ public partial class Viewport : UiPanel
     /// both objects are created so the bench button can trigger it.
     /// </summary>
     public SpawnMenu? SpawnMenu { get; set; }
+    public ContentBrowser? ContentDrawer { get; set; }
 
     /// <summary>
     /// OpenGL texture handle for the bench icon displayed as a button in the
@@ -2496,10 +2497,14 @@ public partial class Viewport : UiPanel
     // Height of the top bar (camera dropdown + bench button row) in pixels.
     private static float TopBarHeight => 28f * UiTheme.Scale;
 
+    internal static bool ShouldStopFreeFly(bool rightMouseDown, bool buildFirstPerson, bool inputBlocked) =>
+        inputBlocked || (!buildFirstPerson && !rightMouseDown);
+
     public override unsafe void Render()
     {
-        if (!ImGui.IsMouseDown(ImGuiMouseButton.Right) || ImGui.GetIO().AppFocusLost ||
-            ImGui.GetIO().WantTextInput || Keybinds.IsCapturing)
+        var io = ImGui.GetIO();
+        if (ShouldStopFreeFly(ImGui.IsMouseDown(ImGuiMouseButton.Right), _buildFirstPerson,
+                io.AppFocusLost || io.WantTextInput || Keybinds.IsCapturing))
             _input.StopFreeFly();
         if (PreviewViewport is { IsVisible: false } preview)
             preview.StopFreeFly();
@@ -2511,8 +2516,14 @@ public partial class Viewport : UiPanel
         // and title bar all behave normally when docked.
         ImGui.PushStyleVar(ImGuiStyleVar.WindowBorderSize, 0);
 
-        ImGui.Begin(Localization.Label("text.common.viewport", "Viewport"));
+        bool viewportExpanded = ImGui.Begin(Localization.Label("text.common.viewport", "Viewport"));
         ImGui.PopStyleVar(); // pop WindowBorderSize — done before widgets
+        if (!viewportExpanded)
+        {
+            _input.StopFreeFly();
+            ImGui.End();
+            return;
+        }
 
         var totalSize = ImGui.GetContentRegionAvail();
 
@@ -2520,6 +2531,7 @@ public partial class Viewport : UiPanel
         // panel has a real size.
         if (totalSize.X < 16 || totalSize.Y < 16)
         {
+            _input.StopFreeFly();
             ImGui.End();
             return;
         }
@@ -3166,6 +3178,21 @@ public partial class Viewport : UiPanel
             size,
             new Vector2(0, 1),
             new Vector2(1, 0));
+
+        if (!IsPreviewViewport && !_buildMode && !transformToolbarHovered &&
+            Gizmo?.Editing != true && _placeObject == null && _placeObjectOnSurface == null &&
+            ContentDrawer is { } contentBrowser)
+        {
+            ContentBrowser.RenderAssetDropTarget(imageMin, imageSize, contentBrowser.CanSpawnAsset,
+                (asset, screenPoint) =>
+                {
+                    Camera preparedCamera = BuildPreparedCamera(activeCamera, activeCamObj);
+                    ExecuteViewportPick(w, h, preparedCamera.GetViewMatrix(),
+                        preparedCamera.GetProjectionMatrix((float)w / h), SceneObjects, imageMin, imageSize,
+                        screenPoint, false, renderedWithVeldrid ? nativeScene : null,
+                        placeOnSurface: (position, normal) => contentBrowser.SpawnDroppedAsset(asset, position, normal));
+                });
+        }
 
         if (UseNuxTRenderer)
             DrawNuxTStatusOverlay(this, imageMin);

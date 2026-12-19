@@ -103,6 +103,24 @@ public partial class SpawnMenu : UiPanel
         }, existingObject);
     }
 
+    public SceneObject? SpawnAtSurface(Func<SceneObject?> spawn, vec3 position, vec3 normal, bool alignSchematic = false)
+    {
+        if (Viewport == null) return null;
+
+        var obj = spawn();
+        if (obj == null) return null;
+
+        vec3 placement = alignSchematic
+            ? obj.SchematicDimensions is { } dimensions
+                ? CalculateSchematicPlacementPosition(position, normal, dimensions)
+                : obj.SchematicPlacementBoundsMin is { } boundsMin && obj.SchematicPlacementBoundsMax is { } boundsMax
+                    ? CalculateSchematicPlacementPositionFromBounds(position, normal, boundsMin, boundsMax)
+                    : position
+            : position;
+        CompletePlacement(obj, placement);
+        return obj;
+    }
+
     private void CompletePlacement(SceneObject obj, vec3 position)
     {
         obj.SetLocalPosition(position);

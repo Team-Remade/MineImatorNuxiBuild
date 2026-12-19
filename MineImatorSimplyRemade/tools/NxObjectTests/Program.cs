@@ -27,6 +27,20 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         SelectionManager.Initialize();
+        if (args.Contains("--content-drawer-drag", StringComparer.Ordinal))
+        {
+            try
+            {
+                ContentDrawerDragDrop();
+                Console.WriteLine("PASS Content drawer drag-and-drop delivery, outside release and unsupported assets");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
         if (args.Contains("--sdl-input", StringComparer.Ordinal))
         {
             try
@@ -655,6 +669,7 @@ internal static partial class Program
         }
         (string Name, Action<Fixture> Run)[] tests =
         [
+            ("Content drawer drag-and-drop delivery, outside release and unsupported assets", _ => ContentDrawerDragDrop()),
             ("Math column-vector transforms, OpenGL projection depth and GPU layouts", MathTypesConventions),
             ("Creative range signed scale, expanded effect values and persistence", CreativeRangeProperties),
             ("Meshcache current Zstandard geometry, byte planes, materials and validation", MeshCacheCurrent),
@@ -717,6 +732,7 @@ internal static partial class Program
             ("Backup retention, changed limits and project isolation", BackupRetention),
             ("Backup failed capture/write preserves saves, rotation and retry interval", BackupFailures),
             ("Schematic placement, legacy carpets and door metadata", SchematicPlacementRegression),
+            ("Build Mode first-person flight persists without right mouse and stops when blocked", BuildModeFreeFlyRelease),
             ("Build Mode grid alignment, picking and state interactions", BuildModeGridRegression),
             ("Build Mode side inventory assigns blocks to the active slot", BuildModeInventoryControls),
             ("Build Mode edits a bundled legacy schematic", BuildModeBundledSchematic),

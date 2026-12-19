@@ -169,6 +169,30 @@ internal static partial class Program
                     var original = (SceneObject)Get("_preview")!;
                     Check(original.Children.Count == 1, "Streamed tile installs in the importer");
 
+                    var renderer = (PreviewRenderer)Get("_renderer")!;
+                    var importerCamera = (Camera)Get("_camera")!;
+                    importerCamera.Target = new vec3(0.5f, 0.5f, 0.5f);
+                    importerCamera.Pitch = 0.5f;
+                    importerCamera.Yaw = 0.7f;
+                    importerCamera.Distance = 4f;
+                    Set("_viewportSize", new System.Numerics.Vector2(64, 64));
+                    var previousLighting = Mesh.SceneUBO;
+                    using var freshLighting = new SceneUniformBuffer(gl);
+                    Mesh.SceneUBO = freshLighting;
+                    try
+                    {
+                        typeof(WorldImporter).GetMethod("RenderTerrainPreview", fields)!.Invoke(importer, [0d]);
+                        byte[] previewPixels = Read(renderer.ColorTexture);
+                        int redPixels = 0;
+                        for (int i = 0; i < previewPixels.Length; i += 4)
+                            if (previewPixels[i] > 70 && previewPixels[i] > previewPixels[i + 1] * 1.5f &&
+                                previewPixels[i] > previewPixels[i + 2] * 1.2f)
+                                redPixels++;
+                        Check(redPixels > 20, $"Streamed red stone is visible with fresh scene lighting ({redPixels} pixels)");
+                        Check(ReferenceEquals(Mesh.SceneUBO, freshLighting), "World importer preview restores scene lighting");
+                    }
+                    finally { Mesh.SceneUBO = previousLighting; }
+
                     var importerFilter = (WorldBlockFilter)Get("_blockFilter")!;
                     importerFilter.Enabled = true;
                     importerFilter.FilteredBlocks.Add("stone");

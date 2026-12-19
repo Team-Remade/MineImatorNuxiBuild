@@ -13,6 +13,16 @@ using Silk.NET.OpenGL;
 
 internal static partial class Program
 {
+    private static void BuildModeFreeFlyRelease(Fixture fixture)
+    {
+        Check(!Viewport.ShouldStopFreeFly(false, true, false),
+            "Releasing the right mouse button stopped first-person Build Mode");
+        Check(Viewport.ShouldStopFreeFly(false, false, false),
+            "Releasing the right mouse button did not stop normal camera flight");
+        Check(Viewport.ShouldStopFreeFly(true, true, true),
+            "Blocked input did not stop first-person camera capture");
+    }
+
     private static unsafe void BuildModeInventoryControls(Fixture fixture)
     {
         const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;

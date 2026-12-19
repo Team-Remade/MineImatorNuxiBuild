@@ -1,5 +1,6 @@
 using System.Numerics;
 using Hexa.NET.ImGui;
+using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.project;
 using NativeFileDialogSharp;
 using Silk.NET.OpenGL;
@@ -9,6 +10,9 @@ namespace MineImatorSimplyRemade.core.ui.Panels;
 
 public class ContentBrowser : UiPanel
 {
+    private const string AssetDragPayloadType = "CONTENT_DRAWER_ASSET";
+    private static ProjectAssetEntry? _draggedAsset;
+
     public SpawnMenu? SpawnMenu { get; set; }
     public Timeline?  Timeline  { get; set; }
     public Action? ImportResourcePackRequested { get; set; }
@@ -61,10 +65,6 @@ public class ContentBrowser : UiPanel
         RenderToolbar();
         ImGui.Separator();
 
-        ImGui.SetNextItemWidth(-1);
-        ImGui.InputTextWithHint("##assetSearch", Localization.T("text.panel.content_browser.search_assets"), ref _search, 128);
-        ImGui.Separator();
-
         var assets = projectManager.GetProjectAssets();
         BuildVisibleAssetIndexList(assets);
 
@@ -106,8 +106,21 @@ public class ContentBrowser : UiPanel
 
     private void RenderToolbar()
     {
-        if (ImGui.Button(Localization.Label("text.common.import_asset", "Import Asset"), new Vector2(-1, 0)))
+        float buttonSize = ImGui.GetFrameHeight();
+        var style = ImGui.GetStyle();
+        ImGui.SetNextItemWidth(Math.Max(1f, ImGui.GetContentRegionAvail().X - buttonSize - style.ItemSpacing.X));
+        ImGui.InputTextWithHint("##assetSearch", Localization.T("text.panel.content_browser.search_assets"), ref _search, 128);
+        ImGui.SameLine();
+
+        Vector4 accent = style.Colors[(int)ImGuiCol.Button];
+        ImGui.PushStyleColor(ImGuiCol.Button, accent with { W = 1f });
+        ImGui.PushStyleColor(ImGuiCol.ButtonHovered, style.Colors[(int)ImGuiCol.ButtonHovered] with { W = 1f });
+        ImGui.PushStyleColor(ImGuiCol.ButtonActive, style.Colors[(int)ImGuiCol.ButtonActive] with { W = 1f });
+        if (ImGui.Button("+", new Vector2(buttonSize)))
             ImGui.OpenPopup("##importAssetPopup");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Localization.T("text.common.import_asset"));
+        ImGui.PopStyleColor(3);
 
         if (ImGui.BeginPopup("##importAssetPopup"))
         {
@@ -131,6 +144,57 @@ public class ContentBrowser : UiPanel
             ImGui.EndPopup();
         }
     }
+
+    internal static ProjectAssetEntry? DraggedAsset => _draggedAsset;
+
+    internal static unsafe void RenderAssetDragSource(ProjectAssetEntry asset, bool canSpawn)
+    {
+        if (!canSpawn || !ImGui.BeginDragDropSource())
+            return;
+
+        _draggedAsset = asset;
+        byte dummy = 1;
+        ImGui.SetDragDropPayload(AssetDragPayloadType, &dummy, 1);
+        ImGui.TextUnformatted(asset.DisplayName);
+        ImGui.EndDragDropSource();
+    }
+
+    internal static unsafe bool RenderAssetDropTarget(Vector2 imageMin, Vector2 imageSize,
+        Func<ProjectAssetEntry, bool> canAccept, Action<ProjectAssetEntry, Vector2> onDrop)
+    {
+        if (!ImGui.BeginDragDropTarget())
+            return false;
+
+        try
+        {
+            var payload = ImGui.AcceptDragDropPayload(AssetDragPayloadType,
+                ImGuiDragDropFlags.AcceptBeforeDelivery | ImGuiDragDropFlags.AcceptNoDrawDefaultRect);
+            ProjectAssetEntry? asset = _draggedAsset;
+            if (payload.Handle == null || asset == null || !canAccept(asset))
+                return false;
+
+            var drawList = ImGui.GetWindowDrawList();
+            drawList.AddRect(imageMin, imageMin + imageSize,
+                ImGui.GetColorU32(ImGuiCol.DragDropTarget), 3f * UiTheme.Scale, ImDrawFlags.None, 2f * UiTheme.Scale);
+
+            Vector2 mouse = ImGui.GetMousePos();
+            if (!ImGui.IsDelivery(payload) || !ContainsPoint(imageMin, imageSize, mouse))
+                return false;
+
+            _draggedAsset = null;
+            onDrop(asset, mouse);
+            return true;
+        }
+        finally
+        {
+            ImGui.EndDragDropTarget();
+        }
+    }
+
+    internal static bool ContainsPoint(Vector2 rectMin, Vector2 rectSize, Vector2 point) =>
+        rectSize.X > 0f && rectSize.Y > 0f &&
+        point.X >= rectMin.X && point.Y >= rectMin.Y &&
+        point.X < rectMin.X + rectSize.X && point.Y < rectMin.Y + rectSize.Y;
 
     private void BuildVisibleAssetIndexList(IReadOnlyList<ProjectAssetEntry> assets)
     {
@@ -274,9 +338,12 @@ public class ContentBrowser : UiPanel
         ImGui.SetCursorPos(tilePosition);
         ImGui.InvisibleButton($"##asset{assetIndex}", tileSize);
         bool hovered = ImGui.IsItemHovered();
-        if (ImGui.IsItemClicked(ImGuiMouseButton.Left))
+        bool clicked = ImGui.IsItemClicked(ImGuiMouseButton.Left);
+        bool doubleClicked = hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left);
+        RenderAssetDragSource(asset, CanSpawnAsset(asset));
+        if (clicked)
             _selectedAssetIndex = assetIndex;
-        if (hovered && ImGui.IsMouseDoubleClicked(ImGuiMouseButton.Left))
+        if (doubleClicked)
         {
             _selectedAssetIndex = assetIndex;
             SpawnSelectedAsset();
@@ -529,22 +596,46 @@ public class ContentBrowser : UiPanel
 
     private bool CanSpawnSelectedAsset()
     {
-        var projectManager = ProjectManager.Instance;
-        var assets = projectManager.GetProjectAssets();
-
+        var assets = ProjectManager.Instance.GetProjectAssets();
         if (_selectedAssetIndex < 0 || _selectedAssetIndex >= assets.Count)
             return false;
 
-        var selected = assets[_selectedAssetIndex];
-        string fullPath = projectManager.GetAssetFullPath(selected);
-        if (!File.Exists(fullPath) || SpawnMenu == null)
+        return CanSpawnAsset(assets[_selectedAssetIndex]);
+    }
+
+    internal bool CanSpawnAsset(ProjectAssetEntry asset)
+    {
+        var projectManager = ProjectManager.Instance;
+        if (SpawnMenu == null || !projectManager.HasProject ||
+            !projectManager.GetProjectAssets().Any(candidate => ReferenceEquals(candidate, asset)))
             return false;
 
-        if (selected.AssetType == ProjectAssetType.Model)
+        string fullPath = projectManager.GetAssetFullPath(asset);
+        if (!File.Exists(fullPath))
+            return false;
+
+        if (asset.AssetType is ProjectAssetType.Model or ProjectAssetType.Image)
             return true;
 
         string ext = Path.GetExtension(fullPath).ToLowerInvariant();
         return ext is ".schematic" or ".schem" or ".meshcache";
+    }
+
+    internal void SpawnDroppedAsset(ProjectAssetEntry asset, vec3 position, vec3 normal)
+    {
+        if (!CanSpawnAsset(asset) || SpawnMenu == null)
+            return;
+
+        string fullPath = ProjectManager.Instance.GetAssetFullPath(asset);
+        string ext = Path.GetExtension(fullPath).ToLowerInvariant();
+        bool schematic = ext is ".schematic" or ".schem" or ".meshcache";
+        SpawnMenu.SpawnAtSurface(() => asset.AssetType switch
+        {
+            ProjectAssetType.Image => SpawnMenu.SpawnPrimitiveObject("Plane",
+                Path.GetFileNameWithoutExtension(asset.DisplayName), texturePath: fullPath),
+            _ when schematic => SpawnMenu.SpawnSchematicFromPathInteractive(fullPath),
+            _ => SpawnMenu.SpawnCustomModelFromPath(fullPath)
+        }, position, normal, schematic);
     }
 
     private bool CanAddSelectedAssetToTimeline()
@@ -577,6 +668,13 @@ public class ContentBrowser : UiPanel
         if (ext is ".schematic" or ".schem" or ".meshcache")
         {
             SpawnMenu?.SpawnWithCursor(() => SpawnMenu.SpawnSchematicFromPathInteractive(fullPath));
+            return;
+        }
+
+        if (selected.AssetType == ProjectAssetType.Image)
+        {
+            SpawnMenu?.SpawnWithCursor(() => SpawnMenu.SpawnPrimitiveObject("Plane",
+                Path.GetFileNameWithoutExtension(selected.DisplayName), texturePath: fullPath));
             return;
         }
 

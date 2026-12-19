@@ -549,26 +549,7 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
 
     private unsafe void RenderPreview()
     {
-        RebasePreviewOrigin();
-        _renderer.Resize((int)_viewportSize.X, (int)_viewportSize.Y);
-        double previousDelta = Mesh.DeltaTime, previousSpeed = Mesh.AnimatedTextureSpeedScale;
-        bool previousAdvance = Mesh.AdvanceAnimatedTextures;
-        double? previousTimelineTime = Mesh.AnimatedTextureTimelineTimeSeconds;
-        try
-        {
-            Mesh.DeltaTime = ImGui.GetIO().DeltaTime;
-            Mesh.AnimatedTextureTimelineTimeSeconds = null;
-            Mesh.AdvanceAnimatedTextures = true;
-            Mesh.AnimatedTextureSpeedScale = 1;
-            _renderer.Render(Array.Empty<Mesh>(), "world", 0, sceneRoot: _preview, camera: _camera);
-        }
-        finally
-        {
-            Mesh.DeltaTime = previousDelta;
-            Mesh.AdvanceAnimatedTextures = previousAdvance;
-            Mesh.AnimatedTextureSpeedScale = previousSpeed;
-            Mesh.AnimatedTextureTimelineTimeSeconds = previousTimelineTime;
-        }
+        RenderTerrainPreview(ImGui.GetIO().DeltaTime);
         ImGui.Image(new ImTextureRef(texId: (ulong)_renderer.ColorTexture), _viewportSize,
             new Vector2(0, 1), new Vector2(1, 0));
         Vector2 importPosition = _viewportPosition + new Vector2(Math.Max(0, (_viewportSize.X - 240) * 0.5f),
@@ -634,6 +615,31 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
             ImGui.TextUnformatted(Localization.T("text.panel.world_importer.review_unavailable_blocks_in_settings"));
         ImGui.SetCursorScreenPos(afterImage);
         UpdateStreaming();
+    }
+
+    private void RenderTerrainPreview(double deltaTime)
+    {
+        RebasePreviewOrigin();
+        _renderer.Resize((int)_viewportSize.X, (int)_viewportSize.Y);
+        double previousDelta = Mesh.DeltaTime, previousSpeed = Mesh.AnimatedTextureSpeedScale;
+        bool previousAdvance = Mesh.AdvanceAnimatedTextures;
+        double? previousTimelineTime = Mesh.AnimatedTextureTimelineTimeSeconds;
+        try
+        {
+            Mesh.DeltaTime = deltaTime;
+            Mesh.AnimatedTextureTimelineTimeSeconds = null;
+            Mesh.AdvanceAnimatedTextures = true;
+            Mesh.AnimatedTextureSpeedScale = 1;
+            _renderer.Render(Array.Empty<Mesh>(), "world", 0, sceneRoot: _preview, camera: _camera,
+                isolatedLighting: true);
+        }
+        finally
+        {
+            Mesh.DeltaTime = previousDelta;
+            Mesh.AdvanceAnimatedTextures = previousAdvance;
+            Mesh.AnimatedTextureSpeedScale = previousSpeed;
+            Mesh.AnimatedTextureTimelineTimeSeconds = previousTimelineTime;
+        }
     }
 
     private void DrawSelection(Vector2 position, Vector2 size)
