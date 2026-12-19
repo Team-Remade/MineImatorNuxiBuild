@@ -652,7 +652,31 @@ internal static partial class Program
             viewport.SceneObjects.Remove(redFill);
             viewport.SceneObjects.Remove(blueFill);
             panel.ShadowsEnabled = panel.TransparentShadows = false;
+            viewport.SceneObjects.Remove(floorObj);
+            panel.AmbientOcclusionEnabled = false;
+            var isolatedPlain = Compare("Convex block without AO");
             panel.AmbientOcclusionEnabled = true;
+            var isolatedAmbient = Compare("AO on isolated convex block");
+            int maximumSelfDarkening = 0;
+            int maximumSelfDarkeningPixel = -1;
+            for (int pixel = 0; pixel < isolatedPlain.Length / 4; pixel++)
+            {
+                if (isolatedPlain[pixel * 4 + 3] <= 16)
+                    continue;
+                int darkening = Enumerable.Range(0, 3)
+                    .Max(channel => Math.Max(0, isolatedPlain[pixel * 4 + channel] - isolatedAmbient[pixel * 4 + channel]));
+                if (darkening <= maximumSelfDarkening)
+                    continue;
+                maximumSelfDarkening = darkening;
+                maximumSelfDarkeningPixel = pixel;
+            }
+            Console.WriteLine($"  Isolated convex block maximum AO darkening: {maximumSelfDarkening} channel levels" +
+                (maximumSelfDarkeningPixel < 0 ? string.Empty :
+                    $" at ({maximumSelfDarkeningPixel % width}, {maximumSelfDarkeningPixel / width}), " +
+                    $"{string.Join(',', isolatedPlain[(maximumSelfDarkeningPixel * 4)..(maximumSelfDarkeningPixel * 4 + 4)])} -> " +
+                    $"{string.Join(',', isolatedAmbient[(maximumSelfDarkeningPixel * 4)..(maximumSelfDarkeningPixel * 4 + 4)])}"));
+            Require(maximumSelfDarkening <= 12, "AO leaves exposed convex faces free of a dark edge");
+            viewport.SceneObjects.Add(floorObj);
             var ambient = Compare("AO over opaque participants");
             Require(ComparePixels(plain, ambient, 3).Outliers > 20, "Contact occlusion changes visible pixels");
             caster.IncludeInAmbientOcclusion = false;
