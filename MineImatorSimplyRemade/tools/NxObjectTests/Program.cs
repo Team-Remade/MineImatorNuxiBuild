@@ -27,6 +27,20 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         SelectionManager.Initialize();
+        if (args.Contains("--sdl-input", StringComparer.Ordinal))
+        {
+            try
+            {
+                SdlInputTests();
+                Console.WriteLine("PASS SDL mouse input activates ImGui buttons");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
         // Keep compiled Veldrid material variants out of the developer's cache; reruns reuse this one.
         MineImatorSimplyRemade.core.graphics.VeldridMaterialShaders.CacheDirectory =
             Path.Combine(Path.GetTempPath(), "NxObjectTests", "veldrid-material-cache");

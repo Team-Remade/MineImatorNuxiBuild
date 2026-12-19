@@ -530,7 +530,8 @@ public class Window : IDisposable
         ImGuiContextPtr previous = ImGui.GetCurrentContext();
         ImGui.SetCurrentContext(ImGuiContext);
         ImGuiImplSDL2.SetCurrentContext(ImGuiContext);
-        Hexa.NET.ImGui.Backends.SDL2.SDLEvent backendEvent = Unsafe.As<SDL_Event, Hexa.NET.ImGui.Backends.SDL2.SDLEvent>(ref ev);
+        ref Hexa.NET.ImGui.Backends.SDL2.SDLEvent backendEvent =
+            ref Unsafe.As<SDL_Event, Hexa.NET.ImGui.Backends.SDL2.SDLEvent>(ref ev);
         ImGuiImplSDL2.ProcessEvent(ref backendEvent);
         if (previous != ImGuiContext)
         {
