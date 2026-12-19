@@ -4,6 +4,7 @@ using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.project;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemade.core.world;
 using MineImatorSimplyRemade.gizmo;
 using MineImatorSimplyRemadeNuxi.core;
@@ -906,8 +907,12 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
             !ImGui.IsMouseDown(ImGuiMouseButton.Right) || io.WantTextInput || Keybinds.IsCapturing || !_cameraInitialized)
             StopFlying();
         if (!focused || io.WantTextInput || Keybinds.IsCapturing || !_cameraInitialized) return;
-        IntPtr handle = (IntPtr)ImGui.GetWindowViewport().PlatformHandle;
-        if (handle == IntPtr.Zero) return;
+        IntPtr handle = SdlPlatform.GetWindowFromPlatformHandle((IntPtr)ImGui.GetWindowViewport().PlatformHandle);
+        if (handle == IntPtr.Zero)
+        {
+            StopFlying();
+            return;
+        }
         if (_flightInput.IsFreeFlyActive && _flightWindow != handle) StopFlying();
         _flightWindow = handle;
         _flightInput.ProcessFreeFlyInput(_camera, handle, _viewportPosition, _viewportSize, io.MousePos,

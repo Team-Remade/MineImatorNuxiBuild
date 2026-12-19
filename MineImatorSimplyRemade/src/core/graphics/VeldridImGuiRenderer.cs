@@ -134,7 +134,7 @@ internal sealed unsafe class VeldridImGuiRenderer : IDisposable
             for (int i = 0; i < platform.Viewports.Size; i++)
             {
                 var vp = platform.Viewports[i];
-                IntPtr window = i == 0 ? sdlWindow : SdlPlatform.GetWindowFromId((uint)(nuint)vp.PlatformHandle);
+                IntPtr window = i == 0 ? sdlWindow : SdlPlatform.GetWindowFromPlatformHandle((IntPtr)vp.PlatformHandle);
                 if (window == IntPtr.Zero || vp.DrawData.Handle == null || (vp.Flags & ImGuiViewportFlags.IsMinimized) != 0) continue;
                 var (width, height) = SdlPlatform.GetDrawableSize(window);
                 if (width <= 0 || height <= 0) continue;

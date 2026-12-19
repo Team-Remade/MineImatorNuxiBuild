@@ -231,6 +231,12 @@ public static unsafe class SdlPlatform
 
     public static IntPtr GetWindowFromId(uint id) => _getWindowFromId != null && id != 0 ? _getWindowFromId(id) : IntPtr.Zero;
 
+    public static IntPtr GetWindowFromPlatformHandle(IntPtr platformHandle)
+    {
+        nuint id = (nuint)platformHandle;
+        return id <= uint.MaxValue ? GetWindowFromId((uint)id) : IntPtr.Zero;
+    }
+
     public static SDL_WindowFlags GetWindowFlags(IntPtr window) => Sdl2Native.SDL_GetWindowFlags(window);
 
     public static bool IsWindowVisible(IntPtr window) => (GetWindowFlags(window) & SDL_WindowFlags.Shown) != 0;

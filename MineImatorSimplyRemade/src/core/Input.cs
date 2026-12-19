@@ -462,7 +462,11 @@ public class Input
             return;
         }
 
-        if (sdlWindow == IntPtr.Zero) return;
+        if (sdlWindow == IntPtr.Zero)
+        {
+            StopFreeFly();
+            return;
+        }
         if (!SdlPlatform.HasInputFocus(sdlWindow))
         {
             StopFreeFly();

@@ -20,13 +20,19 @@ internal static partial class Program
         uint windowId = SdlPlatform.GetWindowId(windowHandle);
         Equal(new IntPtr(windowId), window.MainViewportPlatformHandle,
             "ImGui main viewport is registered to the SDL window");
+        Equal(windowHandle, SdlPlatform.GetWindowFromPlatformHandle(window.MainViewportPlatformHandle),
+            "ImGui viewport platform handle resolves to its SDL window");
+        Equal(IntPtr.Zero, SdlPlatform.GetWindowFromPlatformHandle(IntPtr.Zero),
+            "zero ImGui platform handle does not resolve to a window");
+        Equal(IntPtr.Zero, SdlPlatform.GetWindowFromPlatformHandle(new IntPtr((long)uint.MaxValue)),
+            "retired SDL window ID does not resolve to a window");
         SdlPlatform.SetWindowInputFocus(windowHandle);
         Sdl2Native.SDL_WarpMouseInWindow(windowHandle, 80, 45);
         SdlPlatform.PumpEvents();
         Check(SdlPlatform.HasInputFocus(windowHandle), "SDL test window has input focus");
         PushMouseMotion(pushEvent, windowId, 80, 45);
         SdlPlatform.PumpEvents();
-        Check(window.MouseEventCount >= 1, "SDL motion reaches the window handler");
+        Check(window.MouseMotionEventCount >= 1, "SDL motion reaches the window handler");
         window.Render();
         Equal(window.MainViewportPosition + new Vector2(80, 45), window.MousePosition,
             "ImGui receives the SDL mouse position in viewport coordinates");
@@ -35,7 +41,6 @@ internal static partial class Program
 
         PushMouseButton(pushEvent, windowId, 80, 45, down: true);
         SdlPlatform.PumpEvents();
-        Equal(1, window.MouseEventCount, "SDL press reaches the window handler");
         Equal(1, window.MouseDownEventCount, "SDL dispatches the mouse press");
         Equal(SDL_MouseButton.Left, window.LastMouseDownButton, "SDL press carries the left-button ID");
         window.Render();
@@ -49,12 +54,20 @@ internal static partial class Program
 
         PushMouseButton(pushEvent, windowId, 80, 45, down: false);
         SdlPlatform.PumpEvents();
-        Equal(2, window.MouseEventCount, "SDL release reaches the window handler");
         Equal(1, window.MouseUpEventCount, "SDL dispatches the physical mouse release");
         window.Render();
         Check(window.MouseReleased, "ImGui receives the SDL button release");
         Check(window.ButtonHovered, "The test pointer remains over the ImGui button");
         Equal(1, window.Activations, "SDL release activates the ImGui button");
+
+        var input = new MineImatorSimplyRemade.core.Input();
+        var camera = new MineImatorSimplyRemade.core.Camera();
+        input.ProcessFreeFlyInput(camera, windowHandle, Vector2.Zero, new Vector2(320, 200), new Vector2(80, 45),
+            true, false, false, false, false, false, false, false, false, false, false, 0, 1f / 60, true);
+        Check(input.IsFreeFlyActive, "valid SDL window starts free-fly capture");
+        input.ProcessFreeFlyInput(camera, IntPtr.Zero, Vector2.Zero, new Vector2(320, 200), new Vector2(80, 45),
+            false, false, false, false, false, false, false, false, false, false, false, 0, 1f / 60, true);
+        Check(!input.IsFreeFlyActive, "missing SDL window releases free-fly capture");
     }
 
     private static void PushMouseMotion(SdlPushEventDelegate pushEvent, uint windowId, int x, int y)
@@ -89,7 +102,7 @@ internal static partial class Program
     private sealed class InputTestWindow : Window
     {
         public int Activations { get; private set; }
-        public int MouseEventCount { get; private set; }
+        public int MouseMotionEventCount { get; private set; }
         public int MouseDownEventCount { get; private set; }
         public int MouseUpEventCount { get; private set; }
         public uint LastMouseDownWindowId { get; private set; }
@@ -105,7 +118,7 @@ internal static partial class Program
 
         public void ResetMouseEventCounts()
         {
-            MouseEventCount = 0;
+            MouseMotionEventCount = 0;
             MouseDownEventCount = 0;
             MouseUpEventCount = 0;
         }
@@ -136,8 +149,7 @@ internal static partial class Program
 
         protected override void OnSdlEvent(SDL_Event ev)
         {
-            if (ev.type is SDL_EventType.MouseMotion or SDL_EventType.MouseButtonDown or SDL_EventType.MouseButtonUp)
-                MouseEventCount++;
+            if (ev.type == SDL_EventType.MouseMotion) MouseMotionEventCount++;
             if (ev.type == SDL_EventType.MouseButtonDown) MouseDownEventCount++;
             if (ev.type == SDL_EventType.MouseButtonUp) MouseUpEventCount++;
             if (ev.type == SDL_EventType.MouseButtonDown)

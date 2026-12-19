@@ -3,6 +3,7 @@ using GlmSharp;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.project;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -257,7 +258,7 @@ public partial class Viewport
         {
             var pose = (camera.Target, camera.Yaw, camera.Pitch, camera.Roll, camera.Distance);
             captureStarted = !_input.IsFreeFlyActive;
-            _input.ProcessFreeFlyInput(camera, (IntPtr)ImGui.GetWindowViewport().PlatformHandle,
+            _input.ProcessFreeFlyInput(camera, SdlPlatform.GetWindowFromPlatformHandle((IntPtr)ImGui.GetWindowViewport().PlatformHandle),
                 min, size, mouse, captureStarted, false,
                 Keybinds.Down("flyForward"), Keybinds.Down("flyBackward"), Keybinds.Down("flyLeft"),
                 Keybinds.Down("flyRight"), Keybinds.Down("flyUp"), Keybinds.Down("flyDown"),

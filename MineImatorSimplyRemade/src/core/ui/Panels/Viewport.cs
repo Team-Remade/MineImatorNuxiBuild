@@ -11,6 +11,7 @@ using MineImatorSimplyRemade.core.mdl.material.materials;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemade.core.window.windows;
 using MineImatorSimplyRemade.gizmo;
 using MineImatorSimplyRemadeNuxi.core;
@@ -8959,7 +8960,7 @@ public partial class Viewport : UiPanel
         // centralized input handler. The gizmo is shared with the main viewport
         // (see InitPreviewViewport) so hover/drag works here as well.
         var previousCameraPose = (cam.Target, cam.Yaw, cam.Pitch, cam.Roll, cam.Distance);
-        IntPtr inputWindow = (IntPtr)ImGui.GetWindowViewport().PlatformHandle;
+        IntPtr inputWindow = SdlPlatform.GetWindowFromPlatformHandle((IntPtr)ImGui.GetWindowViewport().PlatformHandle);
         _previewInput.ProcessInput(
             cam,
             MainViewport?.Gizmo,
@@ -9317,7 +9318,7 @@ public partial class Viewport : UiPanel
 
         // Process input through the centralized input handler
         var previousCameraPose = (camera.Target, camera.Yaw, camera.Pitch, camera.Roll, camera.Distance);
-        IntPtr inputWindow = (IntPtr)ImGui.GetWindowViewport().PlatformHandle;
+        IntPtr inputWindow = SdlPlatform.GetWindowFromPlatformHandle((IntPtr)ImGui.GetWindowViewport().PlatformHandle);
         _input.ProcessInput(
             camera,
             Gizmo,
