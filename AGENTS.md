@@ -195,6 +195,7 @@ dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --rigid-body
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt-graphics
+dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt-area-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt-optics-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --nuxt-images-graphics
 dotnet run --project .\MineImatorSimplyRemade\tools\NxObjectTests\NxObjectTests.csproj -- --shader-graph
@@ -397,6 +398,8 @@ Coverage and prerequisites:
   surfaces and fog volumes (glow, absorption/tint, ambient and point-light scattering,
   anisotropy, top cutoff, voxel snapping, Path node windows and fog shadows) and
   compares real radiance values (`NuxTShaderGraphTests.cs`).
+- `--nuxt-area-graphics`: OpenGL 4.3; focused Basic-variant area-light footprint,
+  soft-edge and CPU pixel-parity checks without running the long fog-heavy suite.
 - `--nuxt-optics-graphics`: OpenGL 4.3; focused Basic-variant GPU reflection and
   IOR-1 refraction and animated water scenes whose pixels are compared with the CPU path tracer,
   without running the long fog-heavy `--nuxt-graphics` suite.

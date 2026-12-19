@@ -217,6 +217,24 @@ public sealed class LightGizmoRenderer : IDisposable
             vec3 side = vec3.Cross(aim, MathF.Abs(aim.y) < 0.9f ? vec3.UnitY : vec3.UnitX).Normalized * 0.12f;
             draw([origin, tip, tip, tip - aim * 0.25f + side, tip, tip - aim * 0.25f - side], viewProj, guide);
         }
+        else if (light.Type == LightType.Area)
+        {
+            var (position, _, right, up) = LightSceneObject.GetAreaFrame(world);
+            float halfWidth = MathF.Max(0f, light.LightAreaWidth) * 0.5f;
+            float halfHeight = MathF.Max(0f, light.LightAreaHeight) * 0.5f;
+            vec3 aim = LightSceneObject.GetFillAim(world);
+            vec3 end = position + aim * MathF.Max(0f, light.LightRange);
+            vec3 a = position - right * halfWidth - up * halfHeight;
+            vec3 b = position + right * halfWidth - up * halfHeight;
+            vec3 c = position + right * halfWidth + up * halfHeight;
+            vec3 d = position - right * halfWidth + up * halfHeight;
+            vec3 ae = end - right * halfWidth - up * halfHeight;
+            vec3 be = end + right * halfWidth - up * halfHeight;
+            vec3 ce = end + right * halfWidth + up * halfHeight;
+            vec3 de = end - right * halfWidth + up * halfHeight;
+            draw([a, b, b, c, c, d, d, a, ae, be, be, ce, ce, de, de, ae,
+                a, ae, b, be, c, ce, d, de, position, end], viewProj, guide);
+        }
         else // Point light
         {
             // ── Point light range circle ─────────────────────────────────────────

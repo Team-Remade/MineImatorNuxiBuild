@@ -339,6 +339,9 @@ internal static partial class Program
               {"id":"lamp","type":"spot_light","name":"Lamp","shadows":false,
                "default_values":{"LIGHT_RANGE":160,"LIGHT_STRENGTH":2,"LIGHT_SPOT_RADIUS":60,"LIGHT_SPOT_SHARPNESS":0.75},
                "keyframes":{"5":{"LIGHT_COLOR":"#FF8000","LIGHT_SPECULAR_STRENGTH":0.4},"15":{"LIGHT_RANGE":320}}},
+              {"id":"area","type":"area_light","name":"Area","default_values":{"LIGHT_AREA_SIZE_X":32,
+                   "LIGHT_AREA_SIZE_Z":8,"LIGHT_RANGE":64},"keyframes":{"10":{"LIGHT_AREA_SIZE_X":64}}},
+              {"id":"default-area","type":"area_light","name":"Default Area"},
               {"id":"camera","type":"camera","name":"Camera",
                "default_values":{"CAM_FOV":60,"CAM_BLADE_AMOUNT":6,"CAM_CLIP_NEAR":2,
                    "CAM_LIGHT_MANAGEMENT":true,"CAM_TONEMAPPER":4,"CAM_EXPOSURE":2,"CAM_GAMMA":2.4,
@@ -354,7 +357,7 @@ internal static partial class Program
         var warnings = new List<string>();
         var root = new MineImatorLoader().CreateSceneFromMiObject(source, warning: warnings.Add);
         Equal(0, warnings.Count, "Native object channels map without losses");
-        var light = root.Children.OfType<LightSceneObject>().Single();
+        var light = root.Children.OfType<LightSceneObject>().Single(candidate => candidate.Type == LightType.Spot);
         Equal(LightType.Spot, light.Type, "Typed spot light");
         Check(!light.LightShadowEnabled, "Imported light shadow toggle");
         Near(10f, light.LightRange, "Light range in block units");
@@ -362,6 +365,12 @@ internal static partial class Program
         Near(0.2f, light.LightSpecular, "Source specular one corresponds to native half");
         Near(128f / 255, light.LightColor.y, "Light RGB");
         var camera = root.Children.OfType<CameraSceneObject>().Single();
+        var area = root.Children.OfType<LightSceneObject>().Single(candidate => candidate.Name == "Area");
+        Near(4f, area.LightAreaWidth, "The first area-size key converts from 64 source pixels");
+        Near(0.5f, area.LightAreaHeight, "Imported area height converts from 8 source pixels");
+        var defaultArea = root.Children.OfType<LightSceneObject>().Single(candidate => candidate.Name == "Default Area");
+        Near(1f, defaultArea.LightAreaWidth, "Area lights default to 16 source pixels wide");
+        Near(1f, defaultArea.LightAreaHeight, "Area lights default to 16 source pixels high");
         Near(80f, camera.Fov, "First camera pose held");
         CameraDirection(vec3.UnitX);
         var cameraChild = camera.Children.Single();
@@ -381,11 +390,13 @@ internal static partial class Program
         Check(text.TextMeshExtruded && text.TextMeshFaceCamera, "Text geometry options");
         Equal("First caption", text.GetEffectiveTextMeshString(), "Initial caption");
         Equal(0, text.TextMeshHorizontalAlignment, "Text horizontal alignment");
-        var timeline = new Timeline { Viewport = new Viewport() };
-        timeline.Viewport.SceneObjects.Add(root);
+        var viewport = new Viewport();
+        var timeline = new Timeline { Viewport = viewport };
+        viewport.SceneObjects.Add(root);
         timeline.LoadKeyframesForAllObjects(root.GetAllDescendants());
         Seek(15);
         Near(20, light.LightRange, "Actual timeline applies native light tracks");
+        Near(4f, area.LightAreaWidth, "Area dimensions animate from imported source channels");
         Near(60, camera.Fov, "Sparse camera pose returns to source defaults");
         CameraDirection(vec3.UnitZ);
         Near(1, cameraChild.GetWorldMatrixNoPivot().m30, "Camera children retain their source basis after seeking");
@@ -396,6 +407,13 @@ internal static partial class Program
         Equal("First caption", text.GetEffectiveTextMeshString(), "Backward seeking restores text");
         Seek(15);
         Check(!CameraSceneObject.CloneEffect(bloom).Enabled, "Duplicating preserves disabled effects");
+        var areaEntry = ProjectSceneSerializer.SerializeObjectForLibrary(area);
+        var restoredArea = ProjectSceneSerializer.SpawnObjectFromEntry(areaEntry, viewport,
+            new SpawnMenu { Viewport = viewport }) as LightSceneObject;
+        Check(restoredArea is { Type: LightType.Area } && Math.Abs(restoredArea.LightAreaWidth - 4f) < 0.0001f &&
+              Math.Abs(restoredArea.LightAreaHeight - 0.5f) < 0.0001f &&
+              restoredArea.Keyframes.ContainsKey("light.area_width"),
+            "Area light type, dimensions and animation survive project-object serialization");
         var saved = ProjectSceneSerializer.SerializeObjectForLibrary(camera);
         var json = JsonSerializer.Serialize(saved, AppJsonContext.Default.ProjectSceneObjectEntry);
         var restored = JsonSerializer.Deserialize(json, AppJsonContext.Default.ProjectSceneObjectEntry)!;

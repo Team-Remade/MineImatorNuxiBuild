@@ -215,7 +215,12 @@ public readonly record struct NuxTLight(
     bool CastShadows = true,
     bool RealisticFalloff = false);
 
-public readonly record struct NuxTDirectionalLight(Vector3 DirectionToLight, Vector3 Radiance, bool CastShadows = true);
+public readonly record struct NuxTDirectionalLight(Vector3 DirectionToLight, Vector3 Radiance, bool CastShadows = true,
+    Vector3 Position = default, Vector3 Right = default, Vector3 Up = default,
+    float HalfWidth = 0f, float HalfHeight = 0f, float Range = float.MaxValue)
+{
+    public bool IsArea => HalfWidth > 0f && HalfHeight > 0f;
+}
 
 public readonly record struct NuxTRay(Vector3 Origin, Vector3 Direction);
 
@@ -398,7 +403,12 @@ public sealed class NuxTScene
             cancellationToken);
         _directionalLights = Filter(directionalLights ?? [], light => IsFinite(light.DirectionToLight) &&
                                                                       IsFinite(light.Radiance) &&
-                                                                      light.DirectionToLight.LengthSquared() > 1e-12f,
+                                                                      light.DirectionToLight.LengthSquared() > 1e-12f &&
+                                                                      (!light.IsArea || IsFinite(light.Position) &&
+                                                                       IsFinite(light.Right) && IsFinite(light.Up) &&
+                                                                       float.IsFinite(light.HalfWidth) && light.HalfWidth > 0f &&
+                                                                       float.IsFinite(light.HalfHeight) && light.HalfHeight > 0f &&
+                                                                       float.IsFinite(light.Range) && light.Range > 0f),
             cancellationToken);
         EnvironmentColor = IsFinite(environmentColor) ? Vector3.Max(Vector3.Zero, environmentColor) : Vector3.Zero;
         AmbientLight = IsFinite(ambientLight) ? Vector3.Max(Vector3.Zero, ambientLight) : Vector3.Zero;
@@ -604,7 +614,12 @@ public sealed class NuxTScene
             CancellationToken.None);
         _directionalLights = Filter(directionalLights ?? [], light => IsFinite(light.DirectionToLight) &&
                                                                       IsFinite(light.Radiance) &&
-                                                                      light.DirectionToLight.LengthSquared() > 1e-12f,
+                                                                      light.DirectionToLight.LengthSquared() > 1e-12f &&
+                                                                      (!light.IsArea || IsFinite(light.Position) &&
+                                                                       IsFinite(light.Right) && IsFinite(light.Up) &&
+                                                                       float.IsFinite(light.HalfWidth) && light.HalfWidth > 0f &&
+                                                                       float.IsFinite(light.HalfHeight) && light.HalfHeight > 0f &&
+                                                                       float.IsFinite(light.Range) && light.Range > 0f),
             CancellationToken.None);
         EnvironmentColor = IsFinite(environmentColor) ? Vector3.Max(Vector3.Zero, environmentColor) : Vector3.Zero;
         AmbientLight = IsFinite(ambientLight) ? Vector3.Max(Vector3.Zero, ambientLight) : Vector3.Zero;
@@ -935,13 +950,16 @@ public sealed class NuxTScene
         foreach (NuxTDirectionalLight light in _directionalLights)
         {
             Vector3 direction = Vector3.Normalize(light.DirectionToLight);
+            float coverage = GetAreaCoverage(light, position, out float distanceToSource);
+            if (coverage <= 0f)
+                continue;
             float cosine = Math.Max(0f, Vector3.Dot(normal, direction));
             if (cosine <= 0f)
                 continue;
             if (light.CastShadows && IsOccluded(new NuxTRay(position + normal * RayEpsilon, direction),
-                    float.MaxValue, ref random))
+                    light.IsArea ? Math.Max(distanceToSource - RayEpsilon, RayEpsilon) : float.MaxValue, ref random))
                 continue;
-            result += light.Radiance * (cosine / MathF.PI);
+            result += light.Radiance * (cosine * coverage / MathF.PI);
         }
 
         foreach (NuxTLight light in _lights)
@@ -993,6 +1011,29 @@ public sealed class NuxTScene
 
         result += EvaluateEmissiveLighting(position, normal, ref random);
         return result;
+    }
+
+    internal static float GetAreaCoverage(NuxTDirectionalLight light, Vector3 position, out float distanceToSource)
+    {
+        distanceToSource = float.MaxValue;
+        if (!light.IsArea)
+            return 1f;
+
+        Vector3 delta = position - light.Position;
+        Vector3 aim = -Vector3.Normalize(light.DirectionToLight);
+        float depth = Vector3.Dot(delta, aim);
+        if (!float.IsFinite(depth) || depth < 0f || depth >= light.Range)
+            return 0f;
+
+        float edge = Math.Min(light.HalfWidth - MathF.Abs(Vector3.Dot(delta, light.Right)),
+            light.HalfHeight - MathF.Abs(Vector3.Dot(delta, light.Up)));
+        float softness = Math.Max(Math.Min(light.HalfWidth, light.HalfHeight) * 0.08f, 0.0005f);
+        float edgeT = Math.Clamp(edge / softness, 0f, 1f);
+        float coverage = edgeT * edgeT * (3f - 2f * edgeT);
+        float rangeSoftness = Math.Max(Math.Min(light.Range, Math.Min(light.HalfWidth, light.HalfHeight)), 0.001f);
+        float rangeT = Math.Clamp((depth - (light.Range - rangeSoftness)) / rangeSoftness, 0f, 1f);
+        distanceToSource = depth;
+        return coverage * (1f - rangeT * rangeT * (3f - 2f * rangeT));
     }
 
     private Vector3 EvaluateEmissiveLighting(Vector3 position, Vector3 normal, ref NuxTRandom random)

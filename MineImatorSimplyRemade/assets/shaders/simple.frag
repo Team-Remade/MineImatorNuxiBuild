@@ -112,7 +112,7 @@ layout(std140) uniform SceneData {
     int   uMoonFillLightCastsShadows;
     int   uCustomFillLightCount;
     int   uCustomFillShadowCount;
-    vec4  uCustomFillLights[16];
+    vec4  uCustomFillLights[40];
     mat4  uCustomFillShadowMatrices[2];
 };
 
@@ -503,6 +503,27 @@ vec3 customFillShadow(vec3 world, int slot, float bias, bool filterShadow)
 
     vec2 edgeDist = min(proj.xy, vec2(1.0) - proj.xy);
     return shadow * clamp(min(edgeDist.x, edgeDist.y) * 20.0, 0.0, 1.0) / (filterShadow ? 9.0 : 1.0);
+}
+
+float customFillCoverage(int index, vec3 world)
+{
+    int offset = index * 5;
+    if (uCustomFillLights[offset + 1].w < 0.5)
+        return 1.0;
+    vec4 positionWidth = uCustomFillLights[offset + 2];
+    vec4 rightHeight = uCustomFillLights[offset + 3];
+    vec4 upRange = uCustomFillLights[offset + 4];
+    vec3 delta = world - positionWidth.xyz;
+    float depth = dot(delta, -uCustomFillLights[offset].xyz);
+    float range = upRange.w;
+    if (depth < 0.0 || depth >= range)
+        return 0.0;
+    float edge = min(positionWidth.w - abs(dot(delta, rightHeight.xyz)),
+                     rightHeight.w - abs(dot(delta, upRange.xyz)));
+    float softness = max(min(positionWidth.w, rightHeight.w) * 0.08, 0.0005);
+    float coverage = smoothstep(0.0, softness, edge);
+    float rangeSoftness = max(min(range, min(positionWidth.w, rightHeight.w)), 0.001);
+    return coverage * (1.0 - smoothstep(range - rangeSoftness, range, depth));
 }
 
 vec3 samplePointShadowCubeColor(int shadowIndex, vec3 lightToFrag)
@@ -913,9 +934,12 @@ vec3 fogIncidentLight(vec3 world, vec3 rayDirection, float anisotropy)
         fogPhase(dot(safeDirection(uMoonFillLightDir, vec3(0.0, 1.0, 0.0)), rayDirection), anisotropy);
 
     for (int i = 0; i < uCustomFillLightCount; i++) {
-        vec4 direction = uCustomFillLights[2 * i];
+        int offset = 5 * i;
+        vec4 direction = uCustomFillLights[offset];
+        float coverage = customFillCoverage(i, world);
         vec3 visibility = vec3(1.0) - customFillShadow(world, int(direction.w), 0.002, false);
-        lights += uCustomFillLights[2 * i + 1].xyz * visibility * fogPhase(dot(direction.xyz, rayDirection), anisotropy);
+        lights += uCustomFillLights[offset + 1].xyz * coverage * visibility *
+            fogPhase(dot(direction.xyz, rayDirection), anisotropy);
     }
 
     for (int i = 0; i < uPointLightCount && i < FOG_MAX_POINT_LIGHTS; i++) {
@@ -1374,7 +1398,7 @@ void main() {
 
     if (uShadowDebugMode == 1) {
         for (int i = 0; i < uCustomFillLightCount; i++) {
-            vec4 fill = uCustomFillLights[2 * i];
+            vec4 fill = uCustomFillLights[5 * i];
             shadow = max(shadow, customFillShadow(vFragPos, int(fill.w),
                 max(0.0025 * (1.0 - dot(norm, fill.xyz)), 0.0007), true));
         }
@@ -1406,10 +1430,12 @@ void main() {
     }
 
     for (int i = 0; i < uCustomFillLightCount; i++) {
-        vec4 fill = uCustomFillLights[2 * i];
+        int offset = 5 * i;
+        vec4 fill = uCustomFillLights[offset];
         vec3 direction = fill.xyz;
         float bias = max(0.0025 * (1.0 - dot(norm, direction)), 0.0007);
-        vec3 radiance = uCustomFillLights[2 * i + 1].xyz *
+        float coverage = customFillCoverage(i, vFragPos);
+        vec3 radiance = uCustomFillLights[offset + 1].xyz * coverage *
             (vec3(1.0) - customFillShadow(vFragPos, int(fill.w), bias, true));
         if (pbr) {
             vec3 lightDiffuse;

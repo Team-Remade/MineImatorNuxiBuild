@@ -12,7 +12,8 @@ public enum LightType
 {
     Point,
     Spot,
-    Fill
+    Fill,
+    Area
 }
 
 /// <summary>
@@ -26,6 +27,7 @@ public enum LightType
 ///     plus wireframe gizmos: bulb circle, 8-point cone-box outline, axis/edge
 ///     lines, and a world-space range circle at the cone base.
 ///   • <see cref="LightType.Fill"/>   – emits parallel light along local +Z.
+///   • <see cref="LightType.Area"/>   – emits a bounded, rectangular parallel beam along local +Z.
 /// The billboard quads (icon + ray) are rendered by <c>Viewport</c> and bypass
 /// the normal pick/outline passes.  The wireframe gizmos are rendered by
 /// <see cref="MineImatorSimplyRemade.core.ui.LightGizmoRenderer"/>.
@@ -42,6 +44,25 @@ public class LightSceneObject : SceneObject
         vec3 aim = (world * new vec4(vec3.UnitZ, 0f)).xyz;
         float length = aim.Length;
         return float.IsFinite(length) && length > 0.0001f ? aim / length : vec3.UnitZ;
+    }
+
+    internal static (vec3 Position, vec3 DirectionToLight, vec3 Right, vec3 Up) GetAreaFrame(mat4 world)
+    {
+        vec3 aim = GetFillAim(world);
+        vec3 right = (world * new vec4(vec3.UnitX, 0f)).xyz;
+        right -= aim * vec3.Dot(right, aim);
+        if (!float.IsFinite(right.Length) || right.Length < 0.0001f)
+            right = vec3.Cross(aim, MathF.Abs(aim.y) < 0.9f ? vec3.UnitY : vec3.UnitX);
+        right = right.Normalized;
+        vec3 up = vec3.Cross(aim, right).Normalized;
+        vec3 sourceUp = (world * new vec4(vec3.UnitY, 0f)).xyz;
+        if (vec3.Dot(up, sourceUp) < 0f)
+        {
+            right = -right;
+            up = -up;
+        }
+
+        return (new vec3(world.m30, world.m31, world.m32), -aim, right, up);
     }
 
     internal vec3 GetFillRadiance() => vec3.Max(LightColor.xyz, vec3.Zero) * Math.Max(LightEnergy, 0f);
@@ -86,6 +107,16 @@ public class LightSceneObject : SceneObject
     /// (0 – <see cref="LightSpotAngle"/>).
     /// </summary>
     public float LightSpotBlend = 5f;
+
+    /// <summary>Width of an area light's rectangular beam in world units.</summary>
+    public float LightAreaWidth = 1f;
+
+    /// <summary>Height of an area light's rectangular beam in world units.</summary>
+    public float LightAreaHeight = 1f;
+
+    internal bool HasValidAreaDimensions => float.IsFinite(LightAreaWidth) && LightAreaWidth > 0f &&
+                                            float.IsFinite(LightAreaHeight) && LightAreaHeight > 0f &&
+                                            float.IsFinite(LightRange) && LightRange > 0f;
 
     // ── Billboard GPU handles (set by Viewport.InitLightBillboards) ───────────
 

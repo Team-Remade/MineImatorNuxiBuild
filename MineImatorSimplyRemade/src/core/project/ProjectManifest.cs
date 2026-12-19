@@ -788,10 +788,12 @@ public class ProjectSceneObjectEntry
     public bool LightRealisticFalloff { get; set; } = false;
     public bool LightShadowEnabled { get; set; } = true;
     public bool FillLightShadowEnabled { get; set; }
-    // 0 = point, 1 = spot.  Stored as int for forward compatibility.
+    // Stored as int for forward compatibility: point, spot, fill, area.
     public int LightType { get; set; } = 0;
     public float LightSpotAngle { get; set; } = 45f;
     public float LightSpotBlend { get; set; } = 5f;
+    public float LightAreaWidth { get; set; } = 1f;
+    public float LightAreaHeight { get; set; } = 1f;
 
     public Dictionary<string, List<ProjectKeyframeEntry>> Keyframes { get; set; } = new();
 

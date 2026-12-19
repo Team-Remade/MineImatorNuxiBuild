@@ -93,13 +93,15 @@ internal static partial class Program
             }
         }
         bool nuxtImagesOnly = args.Contains("--nuxt-images-graphics", StringComparer.Ordinal);
-        if (nuxtImagesOnly || args.Contains("--nuxt-graphics", StringComparer.Ordinal))
+        bool nuxtAreaOnly = args.Contains("--nuxt-area-graphics", StringComparer.Ordinal);
+        if (nuxtImagesOnly || nuxtAreaOnly || args.Contains("--nuxt-graphics", StringComparer.Ordinal))
         {
             try
             {
-                RunNuxTGraphicsTests(nuxtImagesOnly);
+                RunNuxTGraphicsTests(nuxtImagesOnly, nuxtAreaOnly);
                 Console.WriteLine(nuxtImagesOnly
                     ? "PASS NuxT shader graph node-owned image RGB and alpha"
+                    : nuxtAreaOnly ? "PASS NuxT CPU/GPU area-light footprint and pixel parity"
                     : "PASS NuxT compute tracing, large-scene paging, CPU pixel parity, accumulation and reset");
                 return 0;
             }
@@ -529,7 +531,7 @@ internal static partial class Program
             try
             {
                 LightSpecularGraphics();
-                Console.WriteLine("PASS Point/spot specular pixels, animation, PBR/standard shading and diffuse GI isolation");
+                Console.WriteLine("PASS Point/spot specular and area-light pixels, animation, shadows and persistence");
                 return 0;
             }
             catch (Exception exception)

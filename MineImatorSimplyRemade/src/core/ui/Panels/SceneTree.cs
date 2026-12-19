@@ -1119,7 +1119,9 @@ public partial class SceneTree : UiPanel
                     LightShadowEnabled = light.LightShadowEnabled,
                     FillLightShadowEnabled = light.FillLightShadowEnabled,
                     LightSpotAngle     = light.LightSpotAngle,
-                    LightSpotBlend     = light.LightSpotBlend
+                    LightSpotBlend     = light.LightSpotBlend,
+                    LightAreaWidth     = light.LightAreaWidth,
+                    LightAreaHeight    = light.LightAreaHeight
                 };
                 break;
 

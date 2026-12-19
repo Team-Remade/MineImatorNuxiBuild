@@ -52,6 +52,9 @@ struct DirectionalLight
     vec4 Direction;
     vec4 Radiance;
     vec4 Flags;
+    vec4 PositionWidth;
+    vec4 RightHeight;
+    vec4 Up;
 };
 
 layout(binding = 0) uniform sampler2D uNodeBounds;
@@ -813,6 +816,26 @@ vec3 ShadowTransmittance(vec3 origin, vec3 direction, float maximumDistance)
     return vec3(0.0);
 }
 
+float AreaLightCoverage(DirectionalLight light, vec3 position, out float distanceToSource)
+{
+    distanceToSource = 3.402823e+38;
+    if (light.Flags.y <= 0.5)
+        return 1.0;
+    vec3 delta = position - light.PositionWidth.xyz;
+    vec3 aim = -SafeNormalize(light.Direction.xyz, vec3(0.0, -1.0, 0.0));
+    float depth = dot(delta, aim);
+    float range = light.Flags.z;
+    if (depth < 0.0 || depth >= range)
+        return 0.0;
+    float edge = min(light.PositionWidth.w - abs(dot(delta, light.RightHeight.xyz)),
+        light.RightHeight.w - abs(dot(delta, light.Up.xyz)));
+    float softness = max(min(light.PositionWidth.w, light.RightHeight.w) * 0.08, 0.0005);
+    float coverage = smoothstep(0.0, softness, edge);
+    float rangeSoftness = max(min(range, min(light.PositionWidth.w, light.RightHeight.w)), 0.001);
+    distanceToSource = depth;
+    return coverage * (1.0 - smoothstep(range - rangeSoftness, range, depth));
+}
+
 #if NUXT_VOLUMES
 // In-scattered light from one randomly chosen light, scaled by the light count so the estimate is unbiased.
 vec3 SampleVolumeLight(vec3 position, vec3 rayDirection, float anisotropy)
@@ -827,12 +850,25 @@ vec3 SampleVolumeLight(vec3 position, vec3 rayDirection, float anisotropy)
     bool castsShadows;
     if (index < uDirectionalLightCount)
     {
-        int lightOffset = index * 3;
+        int lightOffset = index * 6;
         vec4 direction = texelFetch(uDirectionalLights, TexelCoordinate(lightOffset, uDirectionalLightsWidth), 0);
         vec4 radiance = texelFetch(uDirectionalLights, TexelCoordinate(lightOffset + 1, uDirectionalLightsWidth), 0);
         vec4 flags = texelFetch(uDirectionalLights, TexelCoordinate(lightOffset + 2, uDirectionalLightsWidth), 0);
+        DirectionalLight light;
+        light.Direction = direction;
+        light.Radiance = radiance;
+        light.Flags = flags;
+        light.PositionWidth = texelFetch(uDirectionalLights, TexelCoordinate(lightOffset + 3, uDirectionalLightsWidth), 0);
+        light.RightHeight = texelFetch(uDirectionalLights, TexelCoordinate(lightOffset + 4, uDirectionalLightsWidth), 0);
+        light.Up = texelFetch(uDirectionalLights, TexelCoordinate(lightOffset + 5, uDirectionalLightsWidth), 0);
         toLight = SafeNormalize(direction.xyz, vec3(0.0, 1.0, 0.0));
-        irradiance = radiance.rgb;
+        float distanceToSource;
+        float coverage = AreaLightCoverage(light, position, distanceToSource);
+        if (coverage <= 0.0)
+            return vec3(0.0);
+        irradiance = radiance.rgb * coverage;
+        if (flags.y > 0.5)
+            maximumDistance = max(distanceToSource - RayEpsilon, RayEpsilon);
         castsShadows = flags.x > 0.5;
     }
     else
@@ -1013,7 +1049,7 @@ vec3 EvaluateDirectLighting(vec3 position, vec3 normal)
     vec3 result = vec3(0.0);
     for (int i = 0; i < uDirectionalLightCount; i++)
     {
-        int lightOffset = i * 3;
+        int lightOffset = i * 6;
         DirectionalLight light;
         light.Direction = texelFetch(uDirectionalLights,
             TexelCoordinate(lightOffset, uDirectionalLightsWidth), 0);
@@ -1021,18 +1057,30 @@ vec3 EvaluateDirectLighting(vec3 position, vec3 normal)
             TexelCoordinate(lightOffset + 1, uDirectionalLightsWidth), 0);
         light.Flags = texelFetch(uDirectionalLights,
             TexelCoordinate(lightOffset + 2, uDirectionalLightsWidth), 0);
+        light.PositionWidth = texelFetch(uDirectionalLights,
+            TexelCoordinate(lightOffset + 3, uDirectionalLightsWidth), 0);
+        light.RightHeight = texelFetch(uDirectionalLights,
+            TexelCoordinate(lightOffset + 4, uDirectionalLightsWidth), 0);
+        light.Up = texelFetch(uDirectionalLights,
+            TexelCoordinate(lightOffset + 5, uDirectionalLightsWidth), 0);
         vec3 direction = SafeNormalize(light.Direction.xyz, vec3(0.0, 1.0, 0.0));
         float cosine = max(0.0, dot(normal, direction));
         if (cosine <= 0.0)
             continue;
+        float distanceToSource;
+        float coverage = AreaLightCoverage(light, position, distanceToSource);
+        if (coverage <= 0.0)
+            continue;
         vec3 shadow = vec3(1.0);
         if (light.Flags.x > 0.5)
         {
-            shadow = ShadowTransmittance(position + normal * RayEpsilon, direction, 3.402823e+38);
+            float maximumDistance = light.Flags.y > 0.5
+                ? max(distanceToSource - RayEpsilon, RayEpsilon) : 3.402823e+38;
+            shadow = ShadowTransmittance(position + normal * RayEpsilon, direction, maximumDistance);
             if (max(shadow.r, max(shadow.g, shadow.b)) <= 0.0)
                 continue;
         }
-        result += light.Radiance.rgb * (cosine / Pi) * shadow;
+        result += light.Radiance.rgb * (cosine * coverage / Pi) * shadow;
     }
     for (int i = 0; i < uPointLightCount; i++)
     {

@@ -12,10 +12,11 @@ public struct FillLightUniforms
 {
     public const int Capacity = 8;
     internal const int ShadowCapacity = 2;
-    private const int MatrixOffset = 16 + Capacity * 32;
+    private const int LightStride = 5;
+    private const int MatrixOffset = 16 + Capacity * LightStride * 16;
     internal const int ByteSize = MatrixOffset + ShadowCapacity * 64;
 
-    [InlineArray(Capacity * 2)]
+    [InlineArray(Capacity * LightStride)]
     private struct LightVectors { private vec4 _first; }
 
     [InlineArray(ShadowCapacity)]
@@ -30,15 +31,22 @@ public struct FillLightUniforms
     internal readonly int Count => _count;
     internal readonly int ShadowCount => _shadowCount;
 
-    internal void Add(vec3 directionToLight, vec3 radiance, bool castsShadows = false)
+    internal void Add(vec3 directionToLight, vec3 radiance, bool castsShadows = false,
+        vec3 areaPosition = default, vec3 areaRight = default, float halfWidth = 0f,
+        vec3 areaUp = default, float halfHeight = 0f, float areaRange = 0f, bool isArea = false)
     {
         float slot = castsShadows && _shadowCount < ShadowCapacity ? ++_shadowCount : 0f;
-        _vectors[_count * 2] = new vec4(directionToLight, slot);
-        _vectors[_count * 2 + 1] = new vec4(radiance, 0f);
+        int offset = _count * LightStride;
+        _vectors[offset] = new vec4(directionToLight, slot);
+        _vectors[offset + 1] = new vec4(radiance, isArea ? 1f : 0f);
+        _vectors[offset + 2] = new vec4(areaPosition, halfWidth);
+        _vectors[offset + 3] = new vec4(areaRight, halfHeight);
+        _vectors[offset + 4] = new vec4(areaUp, areaRange);
         _count++;
     }
 
-    internal readonly vec4 DirectionAndShadowSlot(int index) => _vectors[index * 2];
+    internal readonly vec4 DirectionAndShadowSlot(int index) => _vectors[index * LightStride];
+    internal readonly vec4 LightValue(int index, int field) => _vectors[index * LightStride + field];
     internal void SetShadowMatrix(int slot, mat4 matrix) => _matrices[slot - 1] = matrix;
 }
 
@@ -52,7 +60,7 @@ public struct FillLightUniforms
 /// the original per-mesh uniform behaviour exactly.
 ///
 /// The std140 block stores the matrix and built-in lighting in the first
-/// 192 bytes, followed by the custom fill counts, vec4 direction/color pairs and shadow matrices.
+/// 192 bytes, followed by custom fill counts, five vec4 light records and shadow matrices.
 /// </summary>
 public sealed class SceneUniformBuffer : IDisposable
 {

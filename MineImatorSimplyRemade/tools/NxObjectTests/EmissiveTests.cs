@@ -72,7 +72,7 @@ internal static partial class Program
 
                 (float color, float bounce) Sample(float specular)
                 {
-                    set.Invoke(timeline, [light, "light.specular", specular]);
+                    set.Invoke(timeline, [light, "light.specular", specular, null]);
                     Mesh.PointLights.Clear();
                     collect.Invoke(viewport, [new List<SceneObject> { light }, renderMode,
                         new Dictionary<LightSceneObject, int>(), true, Mesh.PointLights]);
@@ -127,7 +127,7 @@ internal static partial class Program
                     throw new InvalidOperationException("Could not spawn a fill light.");
                 fill.Rotation = new vec3(0f, MathF.PI, 0f);
                 fill.LightColor = new vec4(1f, 0f, 0f, 1f);
-                set.Invoke(timeline, [fill, "light.energy", 0.6f]);
+                set.Invoke(timeline, [fill, "light.energy", 0.6f, null]);
                 Check(!fill.FillLightShadowEnabled, "New fill lights do not cast shadows by default");
                 fill.FillLightShadowEnabled = true;
                 var restored = ProjectSceneSerializer.SpawnObjectFromEntry(
@@ -136,6 +136,25 @@ internal static partial class Program
                       restored.Rotation == fill.Rotation && restored.LightEnergy == fill.LightEnergy,
                     "Fill light type, rotation, color and edited energy survive object serialization");
 
+                var area = spawn.SpawnLightObject("Area Light", "Area Light") ??
+                    throw new InvalidOperationException("Could not spawn an area light.");
+                Check(area.Type == LightType.Area && area.LightAreaWidth == 1f && area.LightAreaHeight == 1f,
+                    "Spawned area lights use the rectangular type and one-unit dimensions");
+                timeline.Viewport = viewport;
+                timeline.AddKeyframeForProperty(area, "light.area_width", 0);
+                area.LightAreaWidth = 3f;
+                timeline.AddKeyframeForProperty(area, "light.area_width", 10);
+                typeof(Timeline).GetField("_currentFrame", flags)!.SetValue(timeline, 5);
+                typeof(Timeline).GetMethod("ApplyKeyframesAtCurrentFrame", flags)!.Invoke(timeline, null);
+                Near(2f, area.LightAreaWidth, "Area width interpolates on its timeline channel");
+                area.LightAreaHeight = 4f;
+                var restoredArea = ProjectSceneSerializer.SpawnObjectFromEntry(
+                    ProjectSceneSerializer.SerializeObjectForLibrary(area), viewport, spawn) as LightSceneObject;
+                Check(restoredArea is { Type: LightType.Area } && Math.Abs(restoredArea.LightAreaWidth - 2f) < 0.0001f &&
+                      Math.Abs(restoredArea.LightAreaHeight - 4f) < 0.0001f &&
+                      restoredArea.Keyframes.ContainsKey("light.area_width"),
+                    "Area light dimensions and animation survive object serialization");
+
                 var collectFill = typeof(Viewport).GetMethod("CollectFillLights", flags)!;
                 var bindFill = typeof(Viewport).GetMethod("BindCustomFillShadowMap", flags)!;
                 Mesh.PointLights.Clear();
@@ -143,7 +162,7 @@ internal static partial class Program
                     new Dictionary<LightSceneObject, int>(), true, Mesh.PointLights]);
                 Equal(0, Mesh.PointLights.Count, "Fill lights do not occupy point light slots");
 
-                vec3 SampleFill(List<SceneObject> lights, bool allowShadows = false)
+                vec3 SampleFill(List<SceneObject> lights, bool allowShadows = false, int pixelX = 32)
                 {
                     var fills = (FillLightUniforms)collectFill.Invoke(viewport, [lights, renderMode, allowShadows])!;
                     object[] args = [lights, fills];
@@ -154,7 +173,7 @@ internal static partial class Program
                     mesh.Render(mat4.Identity, mat4.Identity, mat4.Identity);
                     float* pixel = stackalloc float[4];
                     gl.ReadBuffer(GLEnum.ColorAttachment0);
-                    gl.ReadPixels(32, 32, 1, 1, PixelFormat.Rgba, PixelType.Float, pixel);
+                    gl.ReadPixels(pixelX, 32, 1, 1, PixelFormat.Rgba, PixelType.Float, pixel);
                     return new vec3(pixel[0], pixel[1], pixel[2]);
                 }
 
@@ -176,6 +195,26 @@ internal static partial class Program
                     fill.Rotation = vec3.Zero;
                     Near(0f, SampleFill(fillLights).x, "Rotating a fill away removes its illumination");
                 }
+
+                Mesh.PointLights.Clear();
+                area.Position = new vec3(0f, 0f, 1f);
+                area.Rotation = new vec3(0f, MathF.PI, 0f);
+                area.LightAreaWidth = 0.8f;
+                area.LightAreaHeight = 0.2f;
+                area.LightRange = 3f;
+                area.LightEnergy = 0.6f;
+                area.LightColor = new vec4(1f, 0f, 0f, 1f);
+                mesh.PbrEnabled = false;
+                var areaLights = new List<SceneObject> { area };
+                vec3 areaCenter = SampleFill(areaLights);
+                vec3 unrotatedBeamEdge = SampleFill(areaLights, pixelX: 42);
+                area.Rotation = new vec3(0f, MathF.PI, MathF.PI * 0.5f);
+                vec3 rotatedBeamEdge = SampleFill(areaLights, pixelX: 42);
+                Check(areaCenter.x > 0.05f && unrotatedBeamEdge.x > 0.05f && rotatedBeamEdge.x < 0.002f,
+                    "Rotating a rectangular area beam moves its visible edge while preserving its center");
+                Mesh.PointLights.Clear();
+                collect.Invoke(viewport, [areaLights, renderMode, new Dictionary<LightSceneObject, int>(), true, Mesh.PointLights]);
+                Equal(0, Mesh.PointLights.Count, "Area lights do not occupy point-light slots");
 
                 fill.Rotation = new vec3(0f, MathF.PI, 0f);
                 var blue = new LightSceneObject
@@ -228,6 +267,18 @@ internal static partial class Program
                         Check(rotated.x < 0.002f && rotated.z > 0.1f,
                             $"Rotating one fill moves only its own shadow (transparent={transparent}, RGB={rotated})");
                         blue.Rotation = fill.Rotation;
+
+                        area.Position = new vec3(0f, 0f, 2f);
+                        area.Rotation = new vec3(0f, MathF.PI, 0f);
+                        area.LightAreaWidth = area.LightAreaHeight = 4f;
+                        area.LightRange = 4f;
+                        area.FillLightShadowEnabled = true;
+                        area.LightColor = new vec4(0f, 1f, 0f, 1f);
+                        List<SceneObject> areaShadowScene = [caster, area];
+                        vec3 areaOpen = SampleFill(areaShadowScene);
+                        vec3 areaClosed = SampleFill(areaShadowScene, allowShadows: true);
+                        Check(areaOpen.y > 0.1f && areaClosed.y < 0.002f,
+                            $"Area-light orthographic shadows respect the shadow toggle and bounded atlas (transparent={transparent})");
                     }
                 }
                 finally

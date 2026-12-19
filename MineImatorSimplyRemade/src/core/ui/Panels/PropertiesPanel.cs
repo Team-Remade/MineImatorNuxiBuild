@@ -1462,6 +1462,8 @@ public partial class PropertiesPanel : UiPanel
             LightType = source.LightType,
             LightSpotAngle = source.LightSpotAngle,
             LightSpotBlend = source.LightSpotBlend,
+            LightAreaWidth = source.LightAreaWidth,
+            LightAreaHeight = source.LightAreaHeight,
             Keyframes = source.Keyframes.ToDictionary(
                 pair => pair.Key,
                 pair => pair.Value.Select(k => new ProjectKeyframeEntry
@@ -5642,7 +5644,7 @@ public partial class PropertiesPanel : UiPanel
             {
                 {
                     string[] typeOptions = { Localization.T("text.panel.properties.point"), Localization.T("text.panel.properties.spot"),
-                        Localization.T("text.panel.properties.fill") };
+                        Localization.T("text.panel.properties.fill"), Localization.T("text.panel.properties.area") };
                     int currentType = (int)light.Type;
                     if (ImGui.Combo(Localization.Label("text.panel.properties.type", "Type##lightType"), ref currentType, typeOptions, typeOptions.Length))
                     {
@@ -5695,8 +5697,21 @@ public partial class PropertiesPanel : UiPanel
                     }
                 }
 
+                if (light.Type == LightType.Area)
+                {
+                    float width = light.LightAreaWidth;
+                    if (ImGui.DragFloat(Localization.Label("text.panel.properties.light_area_width", "Area Width##lightAreaWidth"), ref width, 0.05f, 0f, 1000f))
+                        ApplyLightEdit(target => target.LightAreaWidth = Math.Clamp(width, 0f, 10000f), "light.area_width");
+                    RegisterPropertyContext("light.area_width");
+
+                    float height = light.LightAreaHeight;
+                    if (ImGui.DragFloat(Localization.Label("text.panel.properties.light_area_height", "Area Height##lightAreaHeight"), ref height, 0.05f, 0f, 1000f))
+                        ApplyLightEdit(target => target.LightAreaHeight = Math.Clamp(height, 0f, 10000f), "light.area_height");
+                    RegisterPropertyContext("light.area_height");
+                }
+
                 // Indirect Energy
-                if (light.Type != LightType.Fill)
+                if (light.Type is not (LightType.Fill or LightType.Area))
                 {
                     float indirect = light.LightIndirectEnergy;
                     if (InputFloatEditor("Indirect Energy##lightIndirect", ref indirect, 0.05f, 0f, 16f))
@@ -5712,7 +5727,7 @@ public partial class PropertiesPanel : UiPanel
                 }
 
                 // Specular
-                if (light.Type != LightType.Fill)
+                if (light.Type is not (LightType.Fill or LightType.Area))
                 {
                     float specular = light.LightSpecular;
                     if (ImGui.SliderFloat(Localization.Label("text.common.specular", "Specular##lightSpecular"), ref specular, 0f, 1f))
@@ -5728,7 +5743,7 @@ public partial class PropertiesPanel : UiPanel
                 }
 
                 // Size and fade size
-                if (light.Type != LightType.Fill)
+                if (light.Type is not (LightType.Fill or LightType.Area))
                 {
                     float size = light.LightSize;
                     if (ImGui.DragFloat(Localization.Label("text.panel.properties.light_size", "Light Size##lightSize"), ref size, 0.05f, 0f, 1000f))
@@ -5746,7 +5761,7 @@ public partial class PropertiesPanel : UiPanel
                 }
 
                 // Realistic Falloff
-                if (light.Type != LightType.Fill)
+                if (light.Type is not (LightType.Fill or LightType.Area))
                 {
                     bool realistic = light.LightRealisticFalloff;
                     if (ImGui.Checkbox(Localization.Label("text.panel.properties.light_realistic_falloff", "Realistic Falloff##lightRealisticFalloff"), ref realistic))
@@ -5755,11 +5770,11 @@ public partial class PropertiesPanel : UiPanel
                         value => ApplyLightEdit(target => target.LightRealisticFalloff = (bool)value), true);
                 }
 
-                bool isFill = light.Type == LightType.Fill;
+                bool isFill = light.Type is LightType.Fill or LightType.Area;
                 bool shadow = isFill ? light.FillLightShadowEnabled : light.LightShadowEnabled;
                 void SetShadows(bool enabled) => ApplyLightEdit(target =>
                 {
-                    if (target.Type == LightType.Fill)
+                    if (target.Type is LightType.Fill or LightType.Area)
                         target.FillLightShadowEnabled = enabled;
                     else
                         target.LightShadowEnabled = enabled;

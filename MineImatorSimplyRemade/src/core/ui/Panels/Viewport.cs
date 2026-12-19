@@ -4513,7 +4513,7 @@ public partial class Viewport : UiPanel
                     obj.Visuals[i].AddShadowCacheState(ref hash);
             }
 
-            if (includePointLights && obj is LightSceneObject { Type: not LightType.Fill } light)
+            if (includePointLights && obj is LightSceneObject { Type: not (LightType.Fill or LightType.Area) } light)
             {
                 hash.Add(light.LightShadowEnabled);
                 hash.Add(light.Type);
@@ -4797,7 +4797,9 @@ public partial class Viewport : UiPanel
             var hash = new HashCode();
             hash.Add(directionalSignature);
             for (int i = 0; i < fills.Count; i++)
-                if (fills.DirectionAndShadowSlot(i).w > 0) hash.Add(fills.DirectionAndShadowSlot(i));
+                if (fills.DirectionAndShadowSlot(i).w > 0)
+                    for (int field = 0; field < 5; field++)
+                        hash.Add(fills.LightValue(i, field));
             renderer.RecordFillShadows(size, transparent, reuse ? hash.ToHashCode() : null, fills.ShadowCount,
                 matrices => ComputeFillShadowMatrices(SceneObjects, fills, matrices), Visit);
         }
@@ -4827,7 +4829,7 @@ public partial class Viewport : UiPanel
             if (!ShouldRenderInQuality(obj, renderMode))
                 continue;
 
-            if (IsObjectVisible(obj) && obj is LightSceneObject { Type: not LightType.Fill, LightShadowEnabled: true } light)
+            if (IsObjectVisible(obj) && obj is LightSceneObject { Type: not (LightType.Fill or LightType.Area), LightShadowEnabled: true } light)
             {
                 mat4 world = obj.GetWorldMatrix();
                 result.Add((light, new vec3(world.m30, world.m31, world.m32), Math.Max(light.LightRange, 0.5f)));
@@ -5531,7 +5533,7 @@ public partial class Viewport : UiPanel
                 continue;
             }
 
-            if (obj is LightSceneObject { Type: not LightType.Fill } light)
+            if (obj is LightSceneObject { Type: not (LightType.Fill or LightType.Area) } light)
             {
                 mat4 world = obj.GetWorldMatrix();
                 var pos    = new vec3(world.m30, world.m31, world.m32);
@@ -5591,12 +5593,24 @@ public partial class Viewport : UiPanel
                 if (lights.IsFull) break;
                 if (!obj.GetEffectiveVisibility() || !ShouldRenderInQuality(obj, renderMode)) continue;
 
-                if (obj is LightSceneObject { Type: LightType.Fill } light && IsObjectVisible(light))
+                if (obj is LightSceneObject { Type: LightType.Fill or LightType.Area } light && IsObjectVisible(light))
                 {
                     vec3 radiance = light.GetFillRadiance();
-                    if (radiance != vec3.Zero)
-                        lights.Add(-LightSceneObject.GetFillAim(light.GetWorldMatrix()), radiance,
-                            allowShadows && light.FillLightShadowEnabled);
+                    if (radiance == vec3.Zero || light.Type == LightType.Area && !light.HasValidAreaDimensions)
+                        continue;
+
+                    bool castsShadows = allowShadows && light.FillLightShadowEnabled;
+                    if (light.Type == LightType.Area)
+                    {
+                        var (position, direction, right, up) = LightSceneObject.GetAreaFrame(light.GetWorldMatrix());
+                        lights.Add(direction, radiance, castsShadows, position, right,
+                            light.LightAreaWidth * 0.5f, up, light.LightAreaHeight * 0.5f,
+                            Math.Max(light.LightRange, 0f), isArea: true);
+                    }
+                    else
+                    {
+                        lights.Add(-LightSceneObject.GetFillAim(light.GetWorldMatrix()), radiance, castsShadows);
+                    }
                 }
 
                 if (obj.Children.Count > 0)
