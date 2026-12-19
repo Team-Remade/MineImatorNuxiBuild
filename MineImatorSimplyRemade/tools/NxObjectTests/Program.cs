@@ -32,7 +32,7 @@ internal static partial class Program
             try
             {
                 SdlInputTests();
-                Console.WriteLine("PASS SDL mouse input activates ImGui buttons");
+                Console.WriteLine("PASS SDL mouse and wheel input reaches ImGui");
                 return 0;
             }
             catch (Exception exception)

@@ -10,6 +10,24 @@ internal static partial class Program
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int SdlPushEventDelegate(ref SDL_Event ev);
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SdlVersion
+    {
+        public byte Major;
+        public byte Minor;
+        public byte Patch;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void SdlGetVersionDelegate(out SdlVersion version);
+
+    [StructLayout(LayoutKind.Explicit, Size = 56)]
+    private struct SdlPreciseMouseWheelFields
+    {
+        [FieldOffset(28)] public float X;
+        [FieldOffset(32)] public float Y;
+    }
+
     private static void SdlInputTests()
     {
         using var window = new InputTestWindow();
@@ -60,6 +78,47 @@ internal static partial class Program
         Check(window.ButtonHovered, "The test pointer remains over the ImGui button");
         Equal(1, window.Activations, "SDL release activates the ImGui button");
 
+        Sdl2Native.SDL_WarpMouseInWindow(windowHandle, 80, 140);
+        SdlPlatform.PumpEvents();
+        window.Render();
+        window.Render();
+        Check(window.ScrollPanelHovered,
+            $"The test pointer {window.MousePosition} is over the ImGui scroll panel at {window.ScrollPanelPosition} size {window.ScrollPanelSize}");
+        Check(window.ScrollPanelMaxY > 0, "The ImGui scroll panel has scrollable content");
+        Equal(0f, window.ScrollPanelY, "The test scroll panel starts at its top");
+
+        SdlVersion sdlVersion = GetSdlVersion();
+        Console.WriteLine($"SDL runtime {sdlVersion.Major}.{sdlVersion.Minor}.{sdlVersion.Patch}");
+        if (sdlVersion.Major < 2 || sdlVersion.Major == 2 &&
+            (sdlVersion.Minor == 0 && sdlVersion.Patch < 18))
+        {
+            PushIntegerMouseWheel(pushEvent, windowId, 1, -2);
+            SdlPlatform.PumpEvents();
+            Equal(1, window.MouseWheelEventCount, "SDL dispatches the legacy mouse wheel event");
+            Equal(1, window.LastMouseWheelX, "SDL event preserves its legacy horizontal wheel delta");
+            Equal(-2, window.LastMouseWheelY, "SDL event preserves its legacy vertical wheel delta");
+            window.Render();
+            Equal(-2f, window.MouseWheel, "ImGui receives the legacy integer vertical wheel delta");
+            Equal(-1f, window.MouseWheelH, "ImGui receives the legacy integer horizontal wheel delta");
+            window.Render();
+            Check(window.ScrollPanelY > 0,
+                $"Legacy SDL wheel input scrolls the hovered panel (scroll {window.ScrollPanelY}/{window.ScrollPanelMaxY})");
+        }
+        else
+        {
+            PushMouseWheel(pushEvent, windowId, 1, -2, 0.5f, -1.25f);
+            SdlPlatform.PumpEvents();
+            Equal(1, window.MouseWheelEventCount, "SDL dispatches the mouse wheel event");
+            Equal(1, window.LastMouseWheelX, "SDL event preserves its horizontal wheel delta");
+            Equal(-2, window.LastMouseWheelY, "SDL event preserves its vertical wheel delta");
+            window.Render();
+            Equal(-1.25f, window.MouseWheel, "ImGui receives the precise vertical SDL wheel delta");
+            Equal(-0.5f, window.MouseWheelH, "ImGui receives the precise horizontal SDL wheel delta");
+            window.Render();
+            Check(window.ScrollPanelY > 0,
+                $"SDL wheel input scrolls the hovered ImGui panel (hovered {window.ScrollPanelHovered}, pointer {window.MousePosition}, scroll {window.ScrollPanelY}/{window.ScrollPanelMaxY})");
+        }
+
         var input = new MineImatorSimplyRemade.core.Input();
         var camera = new MineImatorSimplyRemade.core.Camera();
         input.ProcessFreeFlyInput(camera, windowHandle, Vector2.Zero, new Vector2(320, 200), new Vector2(80, 45),
@@ -99,12 +158,52 @@ internal static partial class Program
         Equal(1, pushEvent(ref ev), $"SDL accepted mouse button {(down ? "press" : "release")} event");
     }
 
+    private static void PushMouseWheel(SdlPushEventDelegate pushEvent, uint windowId, int x, int y,
+        float preciseX, float preciseY)
+    {
+        SDL_Event ev = default;
+        Unsafe.As<SDL_Event, SDL_MouseWheelEvent>(ref ev) = new SDL_MouseWheelEvent
+        {
+            type = SDL_EventType.MouseWheel,
+            windowID = windowId,
+            x = x,
+            y = y
+        };
+        ref SdlPreciseMouseWheelFields precise = ref Unsafe.As<SDL_Event, SdlPreciseMouseWheelFields>(ref ev);
+        precise.X = preciseX;
+        precise.Y = preciseY;
+        Equal(1, pushEvent(ref ev), "SDL accepted mouse wheel event");
+    }
+
+    private static void PushIntegerMouseWheel(SdlPushEventDelegate pushEvent, uint windowId, int x, int y)
+    {
+        SDL_Event ev = default;
+        Unsafe.As<SDL_Event, SDL_MouseWheelEvent>(ref ev) = new SDL_MouseWheelEvent
+        {
+            type = SDL_EventType.MouseWheel,
+            windowID = windowId,
+            x = x,
+            y = y
+        };
+        Equal(1, pushEvent(ref ev), "SDL accepted legacy integer mouse wheel event");
+    }
+
+    private static SdlVersion GetSdlVersion()
+    {
+        SdlGetVersionDelegate getVersion = Sdl2Native.LoadFunction<SdlGetVersionDelegate>("SDL_GetVersion");
+        getVersion(out SdlVersion version);
+        return version;
+    }
+
     private sealed class InputTestWindow : Window
     {
         public int Activations { get; private set; }
         public int MouseMotionEventCount { get; private set; }
         public int MouseDownEventCount { get; private set; }
         public int MouseUpEventCount { get; private set; }
+        public int MouseWheelEventCount { get; private set; }
+        public int LastMouseWheelX { get; private set; }
+        public int LastMouseWheelY { get; private set; }
         public uint LastMouseDownWindowId { get; private set; }
         public SDL_MouseButton LastMouseDownButton { get; private set; }
         public unsafe IntPtr MainViewportPlatformHandle => (IntPtr)ImGui.GetMainViewport().PlatformHandle;
@@ -115,6 +214,13 @@ internal static partial class Program
         public bool MouseReleased { get; private set; }
         public bool ButtonHovered { get; private set; }
         public bool ButtonActive { get; private set; }
+        public float MouseWheel { get; private set; }
+        public float MouseWheelH { get; private set; }
+        public float ScrollPanelY { get; private set; }
+        public float ScrollPanelMaxY { get; private set; }
+        public bool ScrollPanelHovered { get; private set; }
+        public Vector2 ScrollPanelPosition { get; private set; }
+        public Vector2 ScrollPanelSize { get; private set; }
 
         public void ResetMouseEventCounts()
         {
@@ -137,13 +243,24 @@ internal static partial class Program
             MouseDown = ImGui.IsMouseDown(ImGuiMouseButton.Left);
             MouseClicked = ImGui.IsMouseClicked(ImGuiMouseButton.Left);
             MouseReleased = ImGui.IsMouseReleased(ImGuiMouseButton.Left);
+            var io = ImGui.GetIO();
+            MouseWheel = io.MouseWheel;
+            MouseWheelH = io.MouseWheelH;
             ImGui.SetNextWindowPos(MainViewportPosition + new Vector2(10, 10), ImGuiCond.Always);
-            ImGui.SetNextWindowSize(new Vector2(240, 130), ImGuiCond.Always);
+            ImGui.SetNextWindowSize(new Vector2(240, 190), ImGuiCond.Always);
             ImGui.Begin("SDL input test", ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove |
                                                 ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoSavedSettings);
             if (ImGui.Button("Click target", new Vector2(150, 55))) Activations++;
             ButtonHovered = ImGui.IsItemHovered();
             ButtonActive = ImGui.IsItemActive();
+            ImGui.BeginChild("SDL scroll test", new Vector2(220, 70), ImGuiChildFlags.Borders);
+            for (int i = 0; i < 20; i++) ImGui.Text($"Scroll row {i}");
+            ScrollPanelHovered = ImGui.IsWindowHovered();
+            ScrollPanelPosition = ImGui.GetWindowPos();
+            ScrollPanelSize = ImGui.GetWindowSize();
+            ScrollPanelMaxY = ImGui.GetScrollMaxY();
+            ScrollPanelY = ImGui.GetScrollY();
+            ImGui.EndChild();
             ImGui.End();
         }
 
@@ -152,6 +269,13 @@ internal static partial class Program
             if (ev.type == SDL_EventType.MouseMotion) MouseMotionEventCount++;
             if (ev.type == SDL_EventType.MouseButtonDown) MouseDownEventCount++;
             if (ev.type == SDL_EventType.MouseButtonUp) MouseUpEventCount++;
+            if (ev.type == SDL_EventType.MouseWheel)
+            {
+                MouseWheelEventCount++;
+                SDL_MouseWheelEvent wheel = Unsafe.As<SDL_Event, SDL_MouseWheelEvent>(ref ev);
+                LastMouseWheelX = wheel.x;
+                LastMouseWheelY = wheel.y;
+            }
             if (ev.type == SDL_EventType.MouseButtonDown)
             {
                 LastMouseDownWindowId = Unsafe.As<SDL_Event, SDL_MouseButtonEvent>(ref ev).windowID;

@@ -45,12 +45,21 @@ public static unsafe class SdlPlatform
     private static delegate* unmanaged[Cdecl]<void> _quit;
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct SdlVersion
+    {
+        public byte Major;
+        public byte Minor;
+        public byte Patch;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct SdlRect
     {
         public int X, Y, W, H;
     }
 
     public static bool IsInitialized => _initialized;
+    public static bool SupportsPreciseMouseWheel { get; private set; }
 
     /// <summary>Initializes SDL video and events once per process. Safe to call repeatedly.</summary>
     public static void Initialize()
@@ -67,6 +76,14 @@ public static unsafe class SdlPlatform
         IntPtr library = LoadLibrary();
         T* Export<T>(string name) where T : unmanaged =>
             (T*)(NativeLibrary.TryGetExport(library, name, out IntPtr address) ? address : IntPtr.Zero);
+        var getVersion = (delegate* unmanaged[Cdecl]<SdlVersion*, void>)Export<byte>("SDL_GetVersion");
+        if (getVersion != null)
+        {
+            SdlVersion version;
+            getVersion(&version);
+            SupportsPreciseMouseWheel = version.Major > 2 || version.Major == 2 &&
+                (version.Minor > 0 || version.Minor == 0 && version.Patch >= 18);
+        }
         _getDisplayUsableBounds = (delegate* unmanaged[Cdecl]<int, SdlRect*, int>)Export<byte>("SDL_GetDisplayUsableBounds");
         _getDisplayDpi = (delegate* unmanaged[Cdecl]<int, float*, float*, float*, int>)Export<byte>("SDL_GetDisplayDPI");
         _getGlobalMouseState = (delegate* unmanaged[Cdecl]<int*, int*, uint>)Export<byte>("SDL_GetGlobalMouseState");

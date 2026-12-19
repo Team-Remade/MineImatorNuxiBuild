@@ -16,6 +16,13 @@ namespace MineImatorSimplyRemade.core.window;
 
 public class Window : IDisposable
 {
+    [StructLayout(LayoutKind.Explicit, Size = 56)]
+    private struct SdlPreciseMouseWheelFields
+    {
+        [FieldOffset(28)] public float X;
+        [FieldOffset(32)] public float Y;
+    }
+
     private readonly SdlGlContext _glContext;
     private Sdl2Window? _presentationWindow;
     protected Sdl2Window windowHandle => _presentationWindow ?? _glContext.Window;
@@ -530,6 +537,15 @@ public class Window : IDisposable
         ImGuiContextPtr previous = ImGui.GetCurrentContext();
         ImGui.SetCurrentContext(ImGuiContext);
         ImGuiImplSDL2.SetCurrentContext(ImGuiContext);
+        if (!SdlPlatform.SupportsPreciseMouseWheel && ev.type == SDL_EventType.MouseWheel)
+        {
+            ref SDL_MouseWheelEvent wheel = ref Unsafe.As<SDL_Event, SDL_MouseWheelEvent>(ref ev);
+            int x = wheel.x;
+            int y = wheel.y;
+            ref SdlPreciseMouseWheelFields precise = ref Unsafe.As<SDL_Event, SdlPreciseMouseWheelFields>(ref ev);
+            precise.X = x;
+            precise.Y = y;
+        }
         ref Hexa.NET.ImGui.Backends.SDL2.SDLEvent backendEvent =
             ref Unsafe.As<SDL_Event, Hexa.NET.ImGui.Backends.SDL2.SDLEvent>(ref ev);
         ImGuiImplSDL2.ProcessEvent(ref backendEvent);
