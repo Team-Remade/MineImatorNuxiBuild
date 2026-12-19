@@ -16,7 +16,6 @@ using MineImatorSimplyRemade.gizmo;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
-using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
 using StbImageSharp;
 using Buffer = System.Buffer;
@@ -134,18 +133,6 @@ public partial class Viewport : UiPanel
     /// </summary>
     public PreferencesPanel? PreferencesPanel { get; set; }
 
-    // ── GLFW references (for cursor lock during free-fly) ──────────────────────
-
-    /// <summary>
-    /// The GLFW API instance.  Set by <see cref="MainWindow"/> after construction
-    /// so the viewport can toggle <see cref="CursorModeValue.CursorDisabled"/>.
-    /// </summary>
-    public Glfw? GlfwApi { get; set; }
-
-    /// <summary>
-    /// The native GLFW window handle.  Set alongside <see cref="GlfwApi"/>.
-    /// </summary>
-    public unsafe WindowHandle* GlfwWindow { get; set; }
 
     // ── Ground plane ───────────────────────────────────────────────────────────
 
@@ -477,8 +464,6 @@ public partial class Viewport : UiPanel
         set => _selectedCameraIndex = value;
     }
 
-    public Glfw? GlfwApiPreview { get; set; }
-    public unsafe WindowHandle* GlfwWindowPreview { get; set; }
 
     private uint _previewFbo;
     private uint _previewColorTex;
@@ -8936,7 +8921,7 @@ public partial class Viewport : UiPanel
             return;
         }
         // Allow input to continue while free-fly is active even if the ImGui
-        // window hover state changes (the OS cursor is locked by GLFW so the real
+        // window hover state changes (the OS cursor is locked by SDL so the real
         // cursor never moved — only the internal ImGui position drifts).
         // Also continue while an orbit/pan/gizmo drag is active so the mouse-
         // wrap at the viewport edge can fire and the action keeps going even
@@ -8974,13 +8959,12 @@ public partial class Viewport : UiPanel
         // centralized input handler. The gizmo is shared with the main viewport
         // (see InitPreviewViewport) so hover/drag works here as well.
         var previousCameraPose = (cam.Target, cam.Yaw, cam.Pitch, cam.Roll, cam.Distance);
-        var inputWindow = (WindowHandle*)ImGui.GetWindowViewport().PlatformHandle;
+        IntPtr inputWindow = (IntPtr)ImGui.GetWindowViewport().PlatformHandle;
         _previewInput.ProcessInput(
             cam,
             MainViewport?.Gizmo,
             imageMin,
             imageSize,
-            GlfwApiPreview,
             inputWindow,
             mousePos,
             mouseDown_Left,
@@ -9294,7 +9278,7 @@ public partial class Viewport : UiPanel
         }
         // Allow input to continue while free-fly is active even if the ImGui
         // mouse position has drifted outside the panel (the OS cursor is locked
-        // by GLFW so the real cursor never moved — only the internal position).
+        // so the real cursor never moved — only the internal position).
         // Also continue while an orbit/pan/gizmo drag is active so the mouse-
         // wrap at the viewport edge can fire and the action keeps going even
         // when the cursor has been dragged past the ImGui window boundary.
@@ -9333,13 +9317,12 @@ public partial class Viewport : UiPanel
 
         // Process input through the centralized input handler
         var previousCameraPose = (camera.Target, camera.Yaw, camera.Pitch, camera.Roll, camera.Distance);
-        var inputWindow = (WindowHandle*)ImGui.GetWindowViewport().PlatformHandle;
+        IntPtr inputWindow = (IntPtr)ImGui.GetWindowViewport().PlatformHandle;
         _input.ProcessInput(
             camera,
             Gizmo,
             imageMin,
             imageSize,
-            GlfwApi,
             inputWindow,
             mousePos,
             mouseDown_Left,

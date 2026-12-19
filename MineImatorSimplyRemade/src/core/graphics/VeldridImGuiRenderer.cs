@@ -1,7 +1,8 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Hexa.NET.ImGui;
-using Silk.NET.GLFW;
+using Hexa.NET.ImGui.Backends.SDL2;
+using MineImatorSimplyRemade.core.window;
 using Veldrid;
 using GL = Silk.NET.OpenGL.GL;
 
@@ -103,7 +104,7 @@ internal sealed unsafe class VeldridImGuiRenderer : IDisposable
         if (_ownerContext.Handle == null) return;
         var previous = ImGui.GetCurrentContext();
         ImGui.SetCurrentContext(_ownerContext);
-        Hexa.NET.ImGui.Backends.GLFW.ImGuiImplGLFW.SetCurrentContext(_ownerContext);
+        ImGuiImplSDL2.SetCurrentContext(_ownerContext);
         ImGui.DestroyPlatformWindows();
         var platform = ImGui.GetPlatformIO();
         platform.RendererDestroyWindow = null;
@@ -121,10 +122,10 @@ internal sealed unsafe class VeldridImGuiRenderer : IDisposable
             ImGuiBackendFlags.RendererHasViewports);
         _ownerContext = default;
         ImGui.SetCurrentContext(previous);
-        Hexa.NET.ImGui.Backends.GLFW.ImGuiImplGLFW.SetCurrentContext(previous);
+        ImGuiImplSDL2.SetCurrentContext(previous);
     }
 
-    internal void Present(Glfw glfw, RgbaFloat clear)
+    internal void Present(IntPtr sdlWindow, RgbaFloat clear)
     {
         var platform = ImGui.GetPlatformIO();
         try
@@ -133,16 +134,16 @@ internal sealed unsafe class VeldridImGuiRenderer : IDisposable
             for (int i = 0; i < platform.Viewports.Size; i++)
             {
                 var vp = platform.Viewports[i];
-                var window = (WindowHandle*)vp.PlatformHandle;
-                if (window == null || vp.DrawData.Handle == null || (vp.Flags & ImGuiViewportFlags.IsMinimized) != 0) continue;
-                glfw.GetFramebufferSize(window, out int width, out int height);
+                IntPtr window = i == 0 ? sdlWindow : SdlPlatform.GetWindowFromId((uint)(nuint)vp.PlatformHandle);
+                if (window == IntPtr.Zero || vp.DrawData.Handle == null || (vp.Flags & ImGuiViewportFlags.IsMinimized) != 0) continue;
+                var (width, height) = SdlPlatform.GetDrawableSize(window);
                 if (width <= 0 || height <= 0) continue;
                 Swapchain chain;
                 if (i == 0) chain = _device.MainSwapchain;
                 else if (!_windows.TryGetValue(vp.ID, out chain!))
                 {
                     chain = _device.ResourceFactory.CreateSwapchain(new SwapchainDescription(
-                        VeldridContext.CreateSwapchainSource(glfw, window), (uint)width, (uint)height, null, false));
+                        VeldridContext.CreateSwapchainSource(window), (uint)width, (uint)height, null, false));
                     _windows.Add(vp.ID, chain);
                 }
                 if (chain.Framebuffer.Width != width || chain.Framebuffer.Height != height) chain.Resize((uint)width, (uint)height);

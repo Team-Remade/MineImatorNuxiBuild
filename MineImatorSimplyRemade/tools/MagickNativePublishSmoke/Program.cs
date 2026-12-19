@@ -9,9 +9,8 @@ string[] nativeResourceNames =
 {
     "Assimp64.dll",
     "cimgui.dll",
-    "glfw3.dll",
     "ImGuiImpl.dll",
-    "ImGuiImplGLFW.dll",
+    "ImGuiImplSDL2.dll",
     "nfd.dll",
     "OpenAL32.dll",
     "joltc.dll",

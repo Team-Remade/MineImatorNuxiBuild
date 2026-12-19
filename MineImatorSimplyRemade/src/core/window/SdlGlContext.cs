@@ -34,7 +34,7 @@ public sealed class SdlGlContext : IDisposable
     public static void SetWindowAttributes()
     {
         SdlPlatform.Initialize();
-        // Match the GLFW defaults the renderer was written against: RGBA8, 24-bit depth, 8-bit stencil.
+        // Match the renderer's expected framebuffer: RGBA8, 24-bit depth, 8-bit stencil.
         Sdl2Native.SDL_GL_SetAttribute(SDL_GLAttribute.RedSize, 8);
         Sdl2Native.SDL_GL_SetAttribute(SDL_GLAttribute.GreenSize, 8);
         Sdl2Native.SDL_GL_SetAttribute(SDL_GLAttribute.BlueSize, 8);
@@ -88,11 +88,12 @@ public sealed class SdlGlContext : IDisposable
 
     /// <summary>Creates a window with its own context, or returns null when the version is unavailable.</summary>
     public static SdlGlContext? TryCreate(string title, int width, int height, int major = 3, int minor = 3,
-        bool visible = false, SdlGlContext? share = null, bool resizable = false)
+        bool visible = false, SdlGlContext? share = null, bool resizable = false, bool allowHighDpi = false)
     {
         SetWindowAttributes();
         var flags = SDL_WindowFlags.OpenGL | (visible ? SDL_WindowFlags.Shown : SDL_WindowFlags.Hidden);
         if (resizable) flags |= SDL_WindowFlags.Resizable;
+        if (allowHighDpi) flags |= SDL_WindowFlags.AllowHighDpi;
         Sdl2Window window;
         try
         {

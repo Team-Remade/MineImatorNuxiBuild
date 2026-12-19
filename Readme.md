@@ -68,7 +68,7 @@ trace on that device. Vulkan loads precompiled SPIR-V; Direct3D 11 loads Shader
 Model 5 bytecode. Vulkan prepares only the shader nodes needed by the scene.
 Drivers can still take time to prepare a new graph or fog pipeline on its first
 use. OpenGL is still needed for unsupported raster materials and
-the startup splash; the editor still uses GLFW for windowing and input.
+the startup splash; the editor uses SDL2 for windowing and input.
 
 Open **Properties > Render Settings > NuxT Path Tracer** to adjust samples per
 pixel, maximum bounces, render scale, exposure, and the deterministic sampling

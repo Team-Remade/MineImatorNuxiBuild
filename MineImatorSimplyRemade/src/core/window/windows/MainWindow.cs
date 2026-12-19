@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Numerics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -20,12 +21,13 @@ using MineImatorSimplyRemade.core.startup;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
 using MineImatorSimplyRemade.core.update;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using NativeFileDialogSharp;
-using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
 using StbImageSharp;
+using Veldrid.Sdl2;
 
 namespace MineImatorSimplyRemade.core.window.windows;
 
@@ -103,7 +105,6 @@ public class MainWindow : Window
     private readonly ProjectManager _projectManager = ProjectManager.Instance;
     private readonly ProjectBackupService _projectBackups = new();
     private readonly Queue<string> _droppedFiles = new();
-    private GlfwCallbacks.DropCallback? _fileDropCallback;
     private readonly Dictionary<string, uint> _thumbnailTextures = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Vector2> _thumbnailDimensions = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _homeSplashPool = new();
@@ -231,7 +232,8 @@ public class MainWindow : Window
         "tahomai.ttf"
     ];
 
-    public MainWindow(int width, int height, string title, Glfw glfw, GL? gl = null, bool visible = true) : base(width, height, title, glfw, gl!, visible)
+    public MainWindow(int width, int height, string title, GL? gl = null, bool visible = true,
+        int major = 3, int minor = 3) : base(width, height, title, gl, visible, major, minor)
     {
         _appTitle = title;
         _menubar = new Menubar();
@@ -457,15 +459,6 @@ public class MainWindow : Window
             timeline.KeyframesRetiming += CaptureKeyframeEditBaselines;
         }
 
-        if (viewport != null)
-        {
-            unsafe
-            {
-                viewport.GlfwApi = Glfw;
-                viewport.GlfwWindow = windowHandle;
-            }
-        }
-
         sceneTree?.Initialize();
         propertiesPanel?.Initialize();
         timeline?.Initialize();
@@ -480,7 +473,7 @@ public class MainWindow : Window
                 ProjectManager = _projectManager,
                 PreferencesPanel = preferencesPanel
             };
-            _worldImporter = new WorldImporter(_spawnMenu, gl) { GlfwApi = Glfw };
+            _worldImporter = new WorldImporter(_spawnMenu, gl);
             _spawnMenu.ImportWorldRequested = _worldImporter.Open;
             if (propertiesPanel != null)
                 propertiesPanel.SpawnMenu = _spawnMenu;
@@ -507,11 +500,6 @@ public class MainWindow : Window
                 MainViewport = viewport,
                 OverlaysEnabled = false
             };
-            unsafe
-            {
-                _cameraViewport.GlfwApiPreview = Glfw;
-                _cameraViewport.GlfwWindowPreview = windowHandle;
-            }
             if (VeldridContext.SceneRenderer == null) _cameraViewport.InitPreviewViewport(320, 200);
             viewport.PreviewViewport = _cameraViewport;
         }
@@ -536,7 +524,6 @@ public class MainWindow : Window
 
     protected override void RenderUi()
     {
-        UpdateFileDropCallbacks();
         if (_mainViewport?.IsPhysicsBaking != true) ImportDroppedFiles();
         SyncPreviewViewportPreferenceState();
 
@@ -668,37 +655,29 @@ public class MainWindow : Window
         _dockSpaceRebuildRequested = true;
     }
 
-    public override unsafe void Dispose()
+    public override void Dispose()
     {
-        UpdateFileDropCallbacks(clear: true);
         _droppedFiles.Clear();
         ShutdownWorldImporter();
         ShutdownViewportFramebuffers();
         base.Dispose();
     }
 
-    public unsafe void ShutdownViewportFramebuffers()
+    public void ShutdownViewportFramebuffers()
     {
-        Glfw.MakeContextCurrent(GlContextHandle);
+        GlContext.MakeCurrent();
         _mainViewport?.DisposeFramebufferResources();
         _cameraViewport?.DisposeFramebufferResources();
     }
 
-    protected override unsafe void OnPresentationWindowRestored(WindowHandle* old)
+    protected override void OnPresentationWindowRestored(IntPtr old)
     {
-        if (_mainViewport != null)
-        {
-            _mainViewport.GlfwWindow = windowHandle;
-            _mainViewport.InvalidateNativeThumbnail();
-        }
-        if (_cameraViewport != null && _cameraViewport.GlfwWindowPreview == old)
-            _cameraViewport.GlfwWindowPreview = windowHandle;
-        UpdateFileDropCallbacks();
+        _mainViewport?.InvalidateNativeThumbnail();
     }
 
-    public unsafe void ShutdownWorldImporter()
+    public void ShutdownWorldImporter()
     {
-        Glfw.MakeContextCurrent(GlContextHandle);
+        GlContext.MakeCurrent();
         _worldImporter?.Dispose();
     }
 
@@ -2487,32 +2466,12 @@ public class MainWindow : Window
         ImportAssetFromPath(result.Path);
     }
 
-    private unsafe void UpdateFileDropCallbacks(bool clear = false)
+    protected override unsafe void OnSdlEvent(SDL_Event ev)
     {
-        if (ImGuiContext.Handle == null)
-            return;
-
-        SetContextCurrent();
-        _fileDropCallback ??= OnFilesDropped;
-        // Include detached editor panels, whose GLFW windows are owned by ImGui.
-        var viewports = ImGui.GetPlatformIO().Viewports;
-        for (int i = 0; i < viewports.Size; i++)
-        {
-            var handle = (WindowHandle*)viewports[i].PlatformHandle;
-            if (handle != null)
-                Glfw.SetDropCallback(handle, clear ? null : _fileDropCallback);
-        }
-    }
-
-    private unsafe void OnFilesDropped(WindowHandle* window, int count, nint paths)
-    {
-        // GLFW owns these UTF-8 strings only until this callback returns.
-        for (int i = 0; i < count; i++)
-        {
-            string? path = Marshal.PtrToStringUTF8(((nint*)paths)[i]);
-            if (!string.IsNullOrWhiteSpace(path))
-                _droppedFiles.Enqueue(path);
-        }
+        if (ev.type != SDL_EventType.DropFile) return;
+        SDL_DropEvent drop = Unsafe.As<SDL_Event, SDL_DropEvent>(ref ev);
+        string? path = Marshal.PtrToStringUTF8((IntPtr)drop.file);
+        if (!string.IsNullOrWhiteSpace(path)) _droppedFiles.Enqueue(path);
     }
 
     private void ImportDroppedFiles()
@@ -3359,13 +3318,13 @@ public class MainWindow : Window
         return false;
     }
 
-    private unsafe void CheckAndHandleUnsavedChanges()
+    private void CheckAndHandleUnsavedChanges()
     {
         if (!_projectManager.HasProject || !_projectManager.IsDirty)
         {
             // No unsaved changes, save preferences and proceed with close
             _preferencesPanel?.SavePreferences();
-            Glfw.SetWindowShouldClose(WindowHandle, true);
+            SetCloseRequested(true);
             return;
         }
 
@@ -3373,7 +3332,7 @@ public class MainWindow : Window
         _showUnsavedChangesDialog = true;
     }
 
-    private unsafe void RenderUnsavedChangesDialog()
+    private void RenderUnsavedChangesDialog()
     {
         if (!_showUnsavedChangesDialog)
             return;
@@ -3423,7 +3382,7 @@ public class MainWindow : Window
                 _showUnsavedChangesDialog = false;
                 _handleCloseWithUnsavedChanges = false;
                 _allowWindowClose = false;
-                Glfw.SetWindowShouldClose(WindowHandle, false);
+                SetCloseRequested(false);
             }
 
             if (offset > 0)
@@ -3436,7 +3395,7 @@ public class MainWindow : Window
                 _showUnsavedChangesDialog = false;
                 _handleCloseWithUnsavedChanges = false;
                 _preferencesPanel?.SavePreferences();
-                Glfw.SetWindowShouldClose(WindowHandle, true);
+                SetCloseRequested(true);
             }
             else if (shouldExit)
             {
@@ -3445,7 +3404,7 @@ public class MainWindow : Window
                 _handleCloseWithUnsavedChanges = false;
                 _allowWindowClose = true;
                 _preferencesPanel?.SavePreferences();
-                Glfw.SetWindowShouldClose(WindowHandle, true);
+                SetCloseRequested(true);
             }
 
             ImGui.EndPopup();

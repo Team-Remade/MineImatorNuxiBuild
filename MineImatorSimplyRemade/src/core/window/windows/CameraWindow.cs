@@ -1,17 +1,16 @@
 using System.Numerics;
 using Hexa.NET.ImGui;
-using Hexa.NET.ImGui.Backends.GLFW;
+using Hexa.NET.ImGui.Backends.SDL2;
 using Hexa.NET.ImGui.Backends.OpenGL3;
 using MineImatorSimplyRemade.core.diagnostics;
 using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
-using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
 
 namespace MineImatorSimplyRemade.core.window.windows;
 
 /// <summary>
-/// A standalone GLFW window for the camera viewport.
+/// A standalone SDL window for the camera viewport.
 /// Created when an OpenGL preview is undocked, with a shared GL context so
 /// textures from the main window are accessible.
 ///
@@ -25,15 +24,16 @@ public class CameraWindow : Window
     public Action? RenderingDebugRequested { get; set; }
     public PerformanceMetricsOverlay? MetricsOverlay { get; set; }
 
-    /// <summary>The main window's GLFW handle, used to restore its GL context
+    /// <summary>The main window's SDL context, used to restore its GL context
     /// after this window finishes its ImGui frame.</summary>
     private readonly Window _main;
 
-    public unsafe CameraWindow(Glfw glfw, GL gl, MainWindow main)
-        : this(glfw, gl, (Window)main) { }
+    public CameraWindow(GL gl, MainWindow main)
+        : this(gl, (Window)main) { }
 
-    internal unsafe CameraWindow(Glfw glfw, GL gl, Window main)
-        : base(640, 420, Localization.T("text.common.camera_view"), glfw, gl, main.GlContextHandle)
+    internal CameraWindow(GL gl, Window main)
+        : base(640, 420, Localization.T("text.common.camera_view"), gl, visible: false, shareWith: main.GlContext,
+            allowHighDpi: true)
     {
         _main = main;
     }
@@ -57,21 +57,21 @@ public class CameraWindow : Window
             using var setupScope = FrameProfiler.Shared.Measure(ProfileStage.UiSetup);
             SetWindowTitle(Localization.T("text.common.camera_view"));
             SetContextCurrent();
-            Glfw.MakeContextCurrent(WindowHandle);
+            GlContext.MakeCurrent();
 
             GL.ClearColor(ClearR, ClearG, ClearB, ClearA);
             GL.Clear(ClearBufferMask.ColorBufferBit |
                      ClearBufferMask.DepthBufferBit);
 
             ImGuiImplOpenGL3.NewFrame();
-            ImGuiImplGLFW.NewFrame();
+            ImGuiImplSDL2.NewFrame();
             UpdateDpiScale();
             ImGui.NewFrame();
         }
 
-        Glfw.MakeContextCurrent(_main.GlContextHandle);
+        _main.GlContext.MakeCurrent();
         try { RenderUi(); }
-        finally { Glfw.MakeContextCurrent(WindowHandle); }
+        finally { GlContext.MakeCurrent(); }
 
         {
             using var drawScope = FrameProfiler.Shared.Measure(ProfileStage.ImGuiDraw);
@@ -87,15 +87,15 @@ public class CameraWindow : Window
             using var platformScope = FrameProfiler.Shared.Measure(ProfileStage.PlatformWindows);
             ImGui.UpdatePlatformWindows();
             ImGui.RenderPlatformWindowsDefault();
-            Glfw.MakeContextCurrent(WindowHandle);
+            GlContext.MakeCurrent();
         }
 
         {
             using var swapScope = FrameProfiler.Shared.Measure(ProfileStage.SwapBuffers);
-            Glfw.SwapBuffers(WindowHandle);
+            GlContext.SwapBuffers();
         }
 
-        Glfw.MakeContextCurrent(_main.GlContextHandle);
+        _main.GlContext.MakeCurrent();
     }
 
     protected override unsafe void RenderUi()

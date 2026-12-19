@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core.startup;
 using MineImatorSimplyRemade.core.ui;
-using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
 using StbImageSharp;
 
@@ -22,8 +21,8 @@ public class StartupProgressWindow : Window
     private int _loadingGifFrameIndex;
     private double _loadingGifNextFrameAtSeconds;
 
-    public StartupProgressWindow(int width, int height, string title, Glfw glfw, GL gl = null)
-        : base(width, height, Localization.DisplayText(title), glfw, gl, scaleToMonitor: true)
+    public StartupProgressWindow(int width, int height, string title, GL? gl = null, bool visible = true)
+        : base(width, height, Localization.DisplayText(title), gl, visible, allowHighDpi: true)
     {
     }
 

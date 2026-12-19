@@ -3,8 +3,8 @@ using System.Numerics;
 using System.Reflection;
 using System.Security.Cryptography;
 using Hexa.NET.ImGui;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemade.core.window.windows;
-using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
 using StbImageSharp;
 
@@ -12,16 +12,11 @@ internal static partial class Program
 {
     private static unsafe void StartupLogoGraphics()
     {
-        using var glfw = Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
-        glfw.WindowHint(WindowHintBool.Visible, false);
-        glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
-        glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-        glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
-        var window = new StartupProgressWindow(560, 280, "Startup logo test", glfw);
-        Check(window.WindowHandle != null, "Startup OpenGL context");
-        glfw.MakeContextCurrent(window.WindowHandle);
-        using var gl = GL.GetApi(glfw.GetProcAddress);
+        SdlPlatform.Initialize();
+        var window = new StartupProgressWindow(560, 280, "Startup logo test", visible: false);
+        Check(window.GlContext.Context != IntPtr.Zero, "Startup OpenGL context");
+        window.GlContext.MakeCurrent();
+        using var gl = GL.GetApi(SdlPlatform.GetGlProcAddress);
         window.SetGL(gl);
         var context = ImGui.CreateContext();
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -89,7 +84,7 @@ internal static partial class Program
                 gl.DeleteTexture((uint)frame.GetType().GetProperty("TextureId")!.GetValue(frame)!);
             ImGui.DestroyContext(context);
             window.Dispose();
-            glfw.Terminate();
+            SdlPlatform.Shutdown();
         }
     }
 }

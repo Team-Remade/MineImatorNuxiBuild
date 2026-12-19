@@ -13,14 +13,14 @@ using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
 using PanelViewport = MineImatorSimplyRemade.core.ui.Panels.Viewport;
-using Silk.NET.GLFW;
 using Veldrid;
+using Veldrid.Sdl2;
 using GL = Silk.NET.OpenGL.GL;
 using GLEnum = Silk.NET.OpenGL.GLEnum;
 
 internal static partial class Program
 {
-    private sealed class PresentationWindow(Glfw glfw) : Window(240, 140, "Native presentation regression", glfw, visible: false)
+    private sealed class PresentationWindow() : Window(240, 140, "Native presentation regression", visible: false)
     {
         internal Action? DrawFrame;
         protected override void RenderUi() => DrawFrame!();
@@ -33,28 +33,24 @@ internal static partial class Program
 
     private static unsafe void VeldridPresentationGraphics(Fixture fixture, bool cameraOnly, bool exportOnly = false)
     {
-        using var glfw = Glfw.GetApi();
-        Check(glfw.Init(), "GLFW initialization");
+        SdlPlatform.Initialize();
         int ran = 0;
         try
         {
-            glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
-            glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-            glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
-            using var window = new PresentationWindow(glfw);
-            Check(window.WindowHandle != null, "GL compatibility window");
-            glfw.MakeContextCurrent(window.WindowHandle);
-            using var gl = GL.GetApi(glfw.GetProcAddress);
+            using var window = new PresentationWindow();
+            Check(window.GlContext.Context != IntPtr.Zero, "GL compatibility window");
+            window.GlContext.MakeCurrent();
+            using var gl = GL.GetApi(SdlPlatform.GetGlProcAddress);
             window.SetGL(gl);
             foreach (var backend in new[] { GraphicsBackend.Direct3D11, GraphicsBackend.Vulkan })
             {
                 if (!GraphicsDevice.IsBackendSupported(backend)) continue;
-                glfw.SetWindowSize(window.WindowHandle, 240, 140);
+                SdlPlatform.SetWindowSize(window.WindowHandle.SdlWindowHandle, 240, 140);
                 window.EnableVeldridPresentation(backend);
                 var rendererChoice = new PanelViewport { UseNuxTRenderer = true };
                 Check(PanelViewport.IsNuxTAvailable && rendererChoice.UseNuxTRenderer,
                     "A live Direct3D/Vulkan scene renderer enables NuxT selection");
-                Check(window.WindowHandle != window.GlContextHandle && glfw.GetCurrentContext() == window.GlContextHandle,
+                Check(window.WindowHandle != window.GlContextHandle && SdlGlContext.CurrentContext == window.GlContext.Context,
                     "The visible window is separate from the retained GL context");
                 window.SetupImgui(null);
                 var io = ImGui.GetIO();
@@ -167,7 +163,7 @@ internal static partial class Program
                 }
                 try
                 {
-                    glfw.PollEvents();
+                    SdlPlatform.PumpEvents();
                     if (exportOnly)
                     {
                         VeldridExportOutputs(fixture, viewport, obj);
@@ -190,14 +186,14 @@ internal static partial class Program
                         viewport.Camera.Distance = 1f;
                         viewport.Camera.FovY = MathF.PI / 2f;
                         var fallback = new PanelViewport { MainViewport = viewport, Gl = gl, IsPreviewViewport = true, OverlaysEnabled = false };
-                        using (var cameraWindow = new CameraWindow(glfw, gl, window) { Panel = fallback })
+                        using (var cameraWindow = new CameraWindow(gl, window) { Panel = fallback })
                         {
-                            glfw.MakeContextCurrent(cameraWindow.WindowHandle);
+                        cameraWindow.GlContext.MakeCurrent();
                             cameraWindow.SetupImgui(null);
                             try
                             {
                                 cameraWindow.Render();
-                                Check(fallback.UsesOpenGlScene && glfw.GetCurrentContext() == window.GlContextHandle,
+                                Check(fallback.UsesOpenGlScene && SdlGlContext.CurrentContext == window.GlContext.Context,
                                     "The legacy camera window restores the shared scene context");
                                 var (rgba, width, height, _) = GlTextureBridge.Read(gl, fallback.ColorTexture);
                                 int lo = (int)((height / 4 * width + width * 3 / 8) * 4);
@@ -224,8 +220,8 @@ internal static partial class Program
                     Equal(reads, presenter.LegacyImageReads, "No GL UI reads for native scene, atlas or owned assets");
                     PanelViewport.WritePng(path, [255,0,255,255], 1, 1, bottomUp: false, rgba: true);
                     Equal(asset, MineImatorLoader.Instance.LoadTextureFromFile(path, reload: true), "Reload preserved the GL alias");
-                    glfw.SetWindowSize(window.WindowHandle, 283, 157);
-                    glfw.PollEvents();
+                    SdlPlatform.SetWindowSize(window.WindowHandle.SdlWindowHandle, 283, 157);
+                    SdlPlatform.PumpEvents();
                     showLegacy = true;
                     window.Render();
                     Equal((uint)283, device.MainSwapchain.Framebuffer.Width, "Native swapchain resized");
@@ -341,7 +337,7 @@ internal static partial class Program
                 ran++;
             }
         }
-        finally { glfw.Terminate(); }
+        finally { SdlPlatform.Shutdown(); }
         Check(ran > 0, "A Vulkan or D3D11 presentation backend is required");
     }
 }

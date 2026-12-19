@@ -9,7 +9,6 @@ using MineImatorSimplyRemade.gizmo;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using NativeFileDialogSharp;
-using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
 using StbImageSharp;
 
@@ -34,14 +33,13 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
     private readonly PreviewRenderer _renderer = new(gl, 512) { AutoRotateSpeed = 0, Distance = 2.2f };
     private readonly Camera _camera = new() { Far = 4096 };
     private readonly Input _flightInput = new(24);
-    private WindowHandle* _flightWindow;
+    private IntPtr _flightWindow;
     private vec3 _worldOrigin;
     private bool _cameraInitialized;
     private int? _initialHeight;
     private bool _streamingPaused;
     private bool _restartStreaming;
     private Vector2 _viewportPosition, _viewportSize;
-    public Glfw? GlfwApi { get; set; }
     public bool IsOpen => _open;
     private bool _open;
     private List<MinecraftWorld> _worlds = [];
@@ -907,12 +905,12 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
         if (!focused ||
             !ImGui.IsMouseDown(ImGuiMouseButton.Right) || io.WantTextInput || Keybinds.IsCapturing || !_cameraInitialized)
             StopFlying();
-        if (!focused || io.WantTextInput || Keybinds.IsCapturing || GlfwApi == null || !_cameraInitialized) return;
-        var handle = (WindowHandle*)ImGui.GetWindowViewport().PlatformHandle;
-        if (handle == null) return;
+        if (!focused || io.WantTextInput || Keybinds.IsCapturing || !_cameraInitialized) return;
+        IntPtr handle = (IntPtr)ImGui.GetWindowViewport().PlatformHandle;
+        if (handle == IntPtr.Zero) return;
         if (_flightInput.IsFreeFlyActive && _flightWindow != handle) StopFlying();
         _flightWindow = handle;
-        _flightInput.ProcessFreeFlyInput(_camera, GlfwApi, handle, _viewportPosition, _viewportSize, io.MousePos,
+        _flightInput.ProcessFreeFlyInput(_camera, handle, _viewportPosition, _viewportSize, io.MousePos,
             hovered && ImGui.IsMouseClicked(ImGuiMouseButton.Right), ImGui.IsMouseReleased(ImGuiMouseButton.Right),
             Keybinds.Down("flyForward"), Keybinds.Down("flyBackward"),
             Keybinds.Down("flyLeft"), Keybinds.Down("flyRight"),
@@ -934,7 +932,7 @@ internal sealed unsafe class WorldImporter(SpawnMenu spawnMenu, GL gl) : IDispos
     private void StopFlying()
     {
         _flightInput.StopFreeFly();
-        _flightWindow = null;
+        _flightWindow = IntPtr.Zero;
     }
 
     private void CancelReading()

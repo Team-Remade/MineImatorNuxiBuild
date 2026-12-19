@@ -6,11 +6,12 @@ using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.log;
 using MineImatorSimplyRemade.core.startup;
 using MineImatorSimplyRemade.core.ui;
+using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemade.core.ui.Panels;
 using MineImatorSimplyRemade.core.window.windows;
 using Silk.NET.Core.Native;
-using Silk.NET.GLFW;
 using Silk.NET.OpenGL;
+using Veldrid.Sdl2;
 
 public static class main
 {
@@ -23,7 +24,6 @@ public static class main
     public static string ApplicationLocalDirectoryPath { get; } =
         Path.Combine(LocalPath, ApplicationLocalDirectory);
 
-    private static Glfw Glfw { get; set; }
     private static MainWindow MainWindow { get; set; }
     private static GL _gl;
     private static GL? _startupGl;
@@ -92,14 +92,7 @@ public static class main
             PreferencesPanel.LoadLanguagePreference();
             NativeLibraryBootstrap.Initialize();
 
-            Glfw = Glfw.GetApi();
-            if (!Glfw.Init())
-            {
-                Console.WriteLine("Failed to initialize GLFW");
-                return 1;
-            }
-
-            Glfw.WindowHint(WindowHintBool.OpenGLForwardCompat, OperatingSystem.IsMacOS());
+            SdlPlatform.Initialize();
             var startupWindow = CreateStartupWindow();
             UpdateStartupWindow(startupWindow, new StartupProgressState
             {
@@ -114,38 +107,24 @@ public static class main
             RunFfmpegBootstrap(startupWindow);
 
             // ── Main window ───────────────────────────────────────────────────────
-            Glfw.WindowHint(WindowHintInt.ContextVersionMajor, 4);
-            Glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-            Glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
-
-            var monitor = Glfw.GetPrimaryMonitor();
-            var videoMode = Glfw.GetVideoMode(monitor);
-            var size = new ivec2(videoMode->Width - 200, videoMode->Height - 160);
-
-            MainWindow = new MainWindow(size.x, size.y, "Mine Imator Nuxi", Glfw, visible: false);
-            if (MainWindow.WindowHandle == null)
+            var display = SdlPlatform.GetDisplayUsableBounds(0);
+            var size = new ivec2(Math.Max(1, display.W - 200), Math.Max(1, display.H - 160));
+            try
             {
-                Console.WriteLine("OpenGL 4.3 context unavailable; retrying with OpenGL 3.3.");
-                Glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
-                Glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-                MainWindow = new MainWindow(size.x, size.y, "Mine Imator Nuxi", Glfw, visible: false);
-                if (MainWindow.WindowHandle == null)
-                {
-                    Console.WriteLine("Failed to create an OpenGL 3.3 main window!");
-                    startupWindow?.Dispose();
-                    _startupGl?.Dispose();
-                    _startupGl = null;
-                    Glfw.Terminate();
-                    return 1;
-                }
+                MainWindow = new MainWindow(size.x, size.y, "Mine Imator Nuxi", visible: false, major: 4, minor: 3);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"OpenGL 4.3 context unavailable; retrying with OpenGL 3.3: {ex.Message}");
+                MainWindow = new MainWindow(size.x, size.y, "Mine Imator Nuxi", visible: false, major: 3, minor: 3);
             }
 
             MainWindow.CenterWindow();
             MainWindow.SetClearColor(new vec4(0.3f, 0.4f, 0.5f, 1));
 
-            Glfw.MakeContextCurrent(MainWindow.WindowHandle);
-            Glfw.SwapInterval(0); // Disable GLFW OpenGL VSync blocking to avoid conflicting with the frame limiter
-            _gl = GL.GetApi(Glfw.GetProcAddress);
+            MainWindow.GlContext.MakeCurrent();
+            Sdl2Native.SDL_GL_SetSwapInterval(0); // Avoid OpenGL VSync blocking alongside the frame limiter.
+            _gl = GL.GetApi(SdlPlatform.GetGlProcAddress);
             MainWindow.SetGL(_gl);
             
             foreach (var backend in GetStartupBackends(rendererArgument, OperatingSystem.IsWindows()))
@@ -194,18 +173,15 @@ public static class main
             CameraWindow? legacyCamera = null;
             CameraWindow CreateLegacyCamera()
             {
-                Glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
-                Glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-                Glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
-                var window = new CameraWindow(Glfw, _gl, MainWindow)
+                var window = new CameraWindow(_gl, MainWindow)
                 {
                     Panel = camViewport, RenderingDebugRequested = MainWindow.ToggleRenderingDebug,
                     MetricsOverlay = MainWindow.MetricsOverlay
                 };
                 window.SetClearColor(new vec4(0.1f, 0.1f, 0.1f, 1f));
-                Glfw.MakeContextCurrent(window.WindowHandle);
+                window.GlContext.MakeCurrent();
                 window.SetupImgui(null);
-                Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
+                MainWindow.GlContext.MakeCurrent();
                 if (preferencesPanel != null)
                 {
                     window.UiScale = preferencesPanel.UiScale;
@@ -229,7 +205,7 @@ public static class main
             // ── Main loop ─────────────────────────────────────────────────────────
             var frameTimer = Stopwatch.StartNew();
 
-            while (!Glfw.WindowShouldClose(MainWindow.WindowHandle) || !MainWindow.CanWindowClose())
+            while (!MainWindow.ShouldClose || !MainWindow.CanWindowClose())
             {
                 var profiler = FrameProfiler.Shared;
                 profiler.BeginFrame();
@@ -241,34 +217,32 @@ public static class main
                         using (profiler.Measure(ProfileStage.BackendBegin))
                             VeldridContext.BeginFrame();
                         using (profiler.Measure(ProfileStage.Events))
-                            Glfw.PollEvents();
+                            SdlPlatform.PumpEvents();
 
                         using (profiler.Measure(ProfileStage.MainWindow))
                         {
-                            Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
+                            MainWindow.GlContext.MakeCurrent();
                             MainWindow.Render();
                         }
 
                         if (legacyCamera?.ShouldClose == true)
                         {
                             camViewport?.DockToInlineVisible();
-                            Glfw.SetWindowShouldClose(legacyCamera.WindowHandle, false);
+                            legacyCamera.SetCloseRequested(false);
                         }
                         if (VeldridContext.Presenter == null && camViewport?.Undocked == true)
                         {
                             legacyCamera ??= CreateLegacyCamera();
-                            camViewport.GlfwWindowPreview = legacyCamera.WindowHandle;
-                            if (!Glfw.GetWindowAttrib(legacyCamera.WindowHandle, WindowAttributeGetter.Visible)) legacyCamera.Show();
+                            if (!SdlPlatform.IsWindowVisible(legacyCamera.WindowHandle.SdlWindowHandle)) legacyCamera.Show();
                             using (profiler.Measure(ProfileStage.PreviewWindow))
                             {
                                 legacyCamera.Render();
-                                Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
+                                MainWindow.GlContext.MakeCurrent();
                             }
                         }
-                        else if (legacyCamera != null && Glfw.GetWindowAttrib(legacyCamera.WindowHandle, WindowAttributeGetter.Visible))
+                        else if (legacyCamera != null && SdlPlatform.IsWindowVisible(legacyCamera.WindowHandle.SdlWindowHandle))
                         {
                             legacyCamera.Hide();
-                            if (camViewport != null) camViewport.GlfwWindowPreview = MainWindow.WindowHandle;
                         }
                         using (profiler.Measure(ProfileStage.BackendEnd))
                             VeldridContext.EndFrame();
@@ -296,24 +270,9 @@ public static class main
             if (num == 5) Console.WriteLine("Fish");
 
             Services.Shutdown();
-
-            MainWindow.ShutdownWorldImporter();
-            MainWindow.ShutdownViewportFramebuffers();
-            MainWindow.ShutdownImgui();
-            if (legacyCamera != null)
-            {
-                Glfw.MakeContextCurrent(legacyCamera.WindowHandle);
-                legacyCamera.ShutdownImgui();
-            }
-
-            Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
-            VeldridContext.Dispose();
-
+            legacyCamera?.Dispose();
+            MainWindow.Dispose();
             _gl.Dispose();
-            if (legacyCamera != null) Glfw.DestroyWindow(legacyCamera.WindowHandle);
-            if (MainWindow.GlContextHandle != MainWindow.WindowHandle) Glfw.DestroyWindow(MainWindow.GlContextHandle);
-            Glfw.DestroyWindow(MainWindow.WindowHandle);
-            Glfw.Terminate();
 
             return 0;
         }
@@ -326,9 +285,10 @@ public static class main
         }
         finally
         {
-            if (VeldridContext.IsInitialized && MainWindow?.GlContextHandle != null)
-                Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
+            if (VeldridContext.IsInitialized && MainWindow != null)
+                MainWindow.GlContext.MakeCurrent();
             VeldridContext.Dispose();
+            SdlPlatform.Shutdown();
             Logger.Shutdown();
         }
     }
@@ -380,23 +340,15 @@ public static class main
         };
     }
 
-    private static unsafe StartupProgressWindow? CreateStartupWindow()
+    private static StartupProgressWindow CreateStartupWindow()
     {
-        Glfw.WindowHint(WindowHintInt.ContextVersionMajor, 3);
-        Glfw.WindowHint(WindowHintInt.ContextVersionMinor, 3);
-        Glfw.WindowHint(WindowHintOpenGlProfile.OpenGlProfile, OpenGlProfile.Core);
-
-        var startupWindow = new StartupProgressWindow(560, 280, Localization.T("text.common.preparing_mine_imator_simply_remade"), Glfw);
-        if (startupWindow.WindowHandle == null)
-        {
-            return null;
-        }
+        var startupWindow = new StartupProgressWindow(560, 280, Localization.T("text.common.preparing_mine_imator_simply_remade"));
 
         startupWindow.CenterWindow();
         startupWindow.SetClearColor(new vec4(0.11f, 0.11f, 0.13f, 1f));
 
-        Glfw.MakeContextCurrent(startupWindow.WindowHandle);
-        _startupGl = GL.GetApi(Glfw.GetProcAddress);
+        startupWindow.GlContext.MakeCurrent();
+        _startupGl = GL.GetApi(SdlPlatform.GetGlProcAddress);
         startupWindow.SetGL(_startupGl);
         // No dockable panels in the startup splash - disable ini load/save entirely so
         // this context can never race the main window's context over imgui.ini.
@@ -456,7 +408,7 @@ public static class main
         });
     }
 
-    private static unsafe void UpdateStartupWindow(StartupProgressWindow? startupWindow, StartupProgressState state)
+    private static void UpdateStartupWindow(StartupProgressWindow? startupWindow, StartupProgressState state)
     {
         if (startupWindow == null)
             return;
@@ -469,15 +421,15 @@ public static class main
         startupWindow.ProgressState.Detail = state.Detail;
         startupWindow.ProgressState.Progress = state.Progress;
 
-        Glfw.PollEvents();
+        SdlPlatform.PumpEvents();
 
-        if (!Glfw.WindowShouldClose(startupWindow.WindowHandle))
+        if (!startupWindow.ShouldClose)
         {
-            Glfw.MakeContextCurrent(startupWindow.WindowHandle);
+            startupWindow.GlContext.MakeCurrent();
             startupWindow.Render();
         }
 
-        if (MainWindow?.WindowHandle != null)
-            Glfw.MakeContextCurrent(MainWindow.GlContextHandle);
+        if (MainWindow != null)
+            MainWindow.GlContext.MakeCurrent();
     }
 }

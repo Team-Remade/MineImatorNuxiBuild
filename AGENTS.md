@@ -338,7 +338,7 @@ Coverage and prerequisites:
   depth-of-field focus distances with OpenGL on each supported scene backend. Covers
   alpha masks and hashing, helpers and bones, skinned geometry, combined Array copies,
   viewport edges, ground, point focus and nearest/farthest visible depth.
-- `--veldrid-presentation-graphics`: desktop GLFW/OpenGL plus D3D11 or Vulkan. Presents
+- `--veldrid-presentation-graphics`: desktop SDL2/OpenGL plus D3D11 or Vulkan. Presents
   real main and detached swapchains and checks the same UI draw data on a readable
   target (swapchain images are not portably readable). Covers clipped images, font
   pixels, native scene orientation, same-handle asset reload/resize, dynamic GL images,
@@ -1002,7 +1002,7 @@ lighting, fog and the camera effects listed below) into an offscreen target and
 submits real GPU draw commands. Static, non-deforming mesh buffers persist across
 frames and are invalidated by `Mesh.GeometryVersion`; dynamic geometry stays
 frame-scoped. The editor draws ImGui and presents on the selected device. Its visible
-GLFW window has **no client API**; a separate hidden GL window owns the compatibility
+SDL window has **no client API**; a separate hidden GL window owns the compatibility
 context. Use `WindowHandle` for input, placement, docking and title changes;
 `GlContextHandle` for current-context calls and camera-window resource sharing.
 The startup splash still uses its OpenGL ImGui backend. With native presentation,
@@ -1119,7 +1119,7 @@ How the port works:
   failure restores the original GL window/ImGui backend and logs the exception.
   [Veldrid.ImGui](https://www.nuget.org/packages/Veldrid.ImGui/) renders ImGui.NET draw
   data and uses SDL2 integration. It is not a drop-in backend for this editor's
-  Hexa.NET.ImGui/GLFW contexts and does not implement 3D overlays or selection masks.
+  Hexa.NET.ImGui/SDL2 contexts and does not implement 3D overlays or selection masks.
 - Direct3D cannot compile implicit-derivative lookups (`texture()`) inside divergent loops, so
   `sky.frag` and the directional/point shadow lookups in `simple.frag` use `textureLod(..., 0.0)`
   for their mipmap-less textures. Use explicit levels for lookups inside loops in any shader
@@ -1138,7 +1138,7 @@ RGBA8 before staging, honor mapped row pitch, and reverse rows once when produci
 FFmpeg's top-down RGB24/RGBA bytes. The progress panel uses the native export view.
 Native NuxT composites straight-alpha coverage over the shaded scene after alpha
 resolve and before camera effects. Camera feeds stay raster. Compatibility texture
-aliases, raster shader graphs, screen-space optics, raster fog volumes, and the GLFW
+aliases, raster shader graphs, screen-space optics, raster fog volumes, and the SDL2
 platform backend remain.
 Native presentation is not a claim that the whole editor is GL-free or faster: GL-only
 images still incur transfers. Verify the active backend and transfer counts when testing.

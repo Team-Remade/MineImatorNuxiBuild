@@ -1,8 +1,5 @@
 ﻿using System;
-using System.Diagnostics;
-using System.Runtime.InteropServices;
-using Silk.NET.Core.Contexts;
-using Silk.NET.GLFW;
+using MineImatorSimplyRemade.core.window;
 using Veldrid;
 
 namespace MineImatorSimplyRemade.core.graphics;
@@ -69,14 +66,13 @@ public static class VeldridContext
         }
     }
 
-    public static unsafe GraphicsDevice CreateGraphicsDevice(
-        Glfw glfw,
-        WindowHandle* windowHandle,
+    public static GraphicsDevice CreateGraphicsDevice(
+        IntPtr sdlWindow,
         int width,
         int height,
         GraphicsBackend preferredBackend = GraphicsBackend.Vulkan)
     {
-        var swapchainSource = CreateSwapchainSource(glfw, windowHandle);
+        var swapchainSource = CreateSwapchainSource(sdlWindow);
         var swapchainDesc = new SwapchainDescription(
             swapchainSource,
             (uint)Math.Max(1, width),
@@ -153,37 +149,7 @@ public static class VeldridContext
         ReleaseRetiredScene();
     }
 
-    public static unsafe SwapchainSource CreateSwapchainSource(Glfw glfw, WindowHandle* windowHandle)
-    {
-        var nativeWindow = new GlfwNativeWindow(glfw, windowHandle);
-
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            var hwnd = nativeWindow.Win32?.Hwnd ?? IntPtr.Zero;
-            using var process = Process.GetCurrentProcess();
-            var hinstance = process.MainModule?.BaseAddress
-                ?? throw new InvalidOperationException("Unable to obtain the Win32 module instance.");
-            return SwapchainSource.CreateWin32((nint)hwnd, hinstance);
-        }
-        else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
-        {
-            if (nativeWindow.X11.HasValue)
-            {
-                return SwapchainSource.CreateXlib(nativeWindow.X11.Value.Display, (nint)nativeWindow.X11.Value.Window);
-            }
-            if (nativeWindow.Wayland.HasValue)
-            {
-                return SwapchainSource.CreateWayland(nativeWindow.Wayland.Value.Display, nativeWindow.Wayland.Value.Surface);
-            }
-        }
-        else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-        {
-            var nsWindow = nativeWindow.Cocoa ?? IntPtr.Zero;
-            return SwapchainSource.CreateNSWindow(nsWindow);
-        }
-
-        throw new PlatformNotSupportedException("Unsupported operating system or display server for Veldrid swapchain.");
-    }
+    public static SwapchainSource CreateSwapchainSource(IntPtr sdlWindow) => SdlPlatform.CreateSwapchainSource(sdlWindow);
 
     internal static void DisableSceneRenderer()
     {

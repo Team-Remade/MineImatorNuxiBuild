@@ -15,6 +15,7 @@ public static unsafe class SdlPlatform
     private static bool _initialized;
     private static readonly List<Sdl2Window> Windows = new();
     private static readonly HashSet<Sdl2Window> Destroying = new(ReferenceEqualityComparer.Instance);
+    private static readonly Dictionary<IntPtr, SDL_WindowFlags> WindowFlags = new();
     private static readonly Dictionary<uint, Action<SDL_Event>> EventTargets = new();
     private static readonly List<Action<SDL_Event>> GlobalTargets = new();
 
@@ -31,9 +32,11 @@ public static unsafe class SdlPlatform
     private static delegate* unmanaged[Cdecl]<IntPtr, void> _freeSurface;
     private static delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void> _setWindowIcon;
     private static delegate* unmanaged[Cdecl]<IntPtr, int> _setWindowInputFocus;
+    private static delegate* unmanaged[Cdecl]<IntPtr, void> _restoreWindow;
     private static delegate* unmanaged[Cdecl]<uint, IntPtr> _getWindowFromId;
     private static delegate* unmanaged[Cdecl]<uint, int, byte> _eventState;
     private static delegate* unmanaged[Cdecl]<IntPtr, int*, int*, void> _glGetDrawableSize;
+    private static delegate* unmanaged[Cdecl]<IntPtr, int*, int*, void> _getWindowSizeInPixels;
     private static delegate* unmanaged[Cdecl]<IntPtr> _glGetCurrentWindow;
     private static delegate* unmanaged[Cdecl]<int*, int*, uint> _getRelativeMouseState;
     private static delegate* unmanaged[Cdecl]<byte*> _getClipboardText;
@@ -77,9 +80,11 @@ public static unsafe class SdlPlatform
         _freeSurface = (delegate* unmanaged[Cdecl]<IntPtr, void>)Export<byte>("SDL_FreeSurface");
         _setWindowIcon = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)Export<byte>("SDL_SetWindowIcon");
         _setWindowInputFocus = (delegate* unmanaged[Cdecl]<IntPtr, int>)Export<byte>("SDL_SetWindowInputFocus");
+        _restoreWindow = (delegate* unmanaged[Cdecl]<IntPtr, void>)Export<byte>("SDL_RestoreWindow");
         _getWindowFromId = (delegate* unmanaged[Cdecl]<uint, IntPtr>)Export<byte>("SDL_GetWindowFromID");
         _eventState = (delegate* unmanaged[Cdecl]<uint, int, byte>)Export<byte>("SDL_EventState");
         _glGetDrawableSize = (delegate* unmanaged[Cdecl]<IntPtr, int*, int*, void>)Export<byte>("SDL_GL_GetDrawableSize");
+        _getWindowSizeInPixels = (delegate* unmanaged[Cdecl]<IntPtr, int*, int*, void>)Export<byte>("SDL_GetWindowSizeInPixels");
         _glGetCurrentWindow = (delegate* unmanaged[Cdecl]<IntPtr>)Export<byte>("SDL_GL_GetCurrentWindow");
         _getRelativeMouseState = (delegate* unmanaged[Cdecl]<int*, int*, uint>)Export<byte>("SDL_GetRelativeMouseState");
         _getClipboardText = (delegate* unmanaged[Cdecl]<byte*>)Export<byte>("SDL_GetClipboardText");
@@ -119,6 +124,7 @@ public static unsafe class SdlPlatform
         foreach (var window in Windows.ToArray()) DestroyWindow(window);
         Sdl2Events.Unsubscribe(Dispatch);
         EventTargets.Clear();
+        WindowFlags.Clear();
         GlobalTargets.Clear();
         if (_quit != null) _quit();
         _initialized = false;
@@ -146,6 +152,7 @@ public static unsafe class SdlPlatform
         // User close requests never destroy a window; the owner decides from the raw event.
         window.SetCloseRequestedHandler(() => !Destroying.Contains(window));
         Windows.Add(window);
+        WindowFlags[window.SdlWindowHandle] = flags;
         return window;
     }
 
@@ -153,6 +160,7 @@ public static unsafe class SdlPlatform
     {
         if (window == null || !Windows.Remove(window)) return;
         EventTargets.Remove(GetWindowId(window.SdlWindowHandle));
+        WindowFlags.Remove(window.SdlWindowHandle);
         if (!window.Exists) return;
         Destroying.Add(window);
         try { window.Close(); }
@@ -215,7 +223,7 @@ public static unsafe class SdlPlatform
         SDL_Event copy = ev;
         if (windowId != 0 && EventTargets.TryGetValue(windowId, out var target))
             target(copy);
-        else if (windowId == 0)
+        else
             foreach (var global in GlobalTargets.ToArray()) global(copy);
     }
 
@@ -224,6 +232,20 @@ public static unsafe class SdlPlatform
     public static IntPtr GetWindowFromId(uint id) => _getWindowFromId != null && id != 0 ? _getWindowFromId(id) : IntPtr.Zero;
 
     public static SDL_WindowFlags GetWindowFlags(IntPtr window) => Sdl2Native.SDL_GetWindowFlags(window);
+
+    public static bool IsWindowVisible(IntPtr window) => (GetWindowFlags(window) & SDL_WindowFlags.Shown) != 0;
+    public static bool IsWindowMaximized(IntPtr window) => (GetWindowFlags(window) & SDL_WindowFlags.Maximized) != 0;
+
+    public static void ShowWindow(IntPtr window) => Sdl2Native.SDL_ShowWindow(window);
+    public static void HideWindow(IntPtr window) => Sdl2Native.SDL_HideWindow(window);
+    public static void MaximizeWindow(IntPtr window) => Sdl2Native.SDL_MaximizeWindow(window);
+    public static void RestoreWindow(IntPtr window)
+    {
+        if (_restoreWindow != null) _restoreWindow(window);
+    }
+    public static void SetWindowTitle(IntPtr window, string title) => Sdl2Native.SDL_SetWindowTitle(window, title);
+    public static void SetWindowPosition(IntPtr window, int x, int y) => Sdl2Native.SDL_SetWindowPosition(window, x, y);
+    public static void SetWindowSize(IntPtr window, int width, int height) => Sdl2Native.SDL_SetWindowSize(window, width, height);
 
     public static bool HasInputFocus(IntPtr window) =>
         window != IntPtr.Zero && (GetWindowFlags(window) & SDL_WindowFlags.InputFocus) != 0;
@@ -245,10 +267,13 @@ public static unsafe class SdlPlatform
     /// <summary>Pixel size of an OpenGL window's default framebuffer.</summary>
     public static (int Width, int Height) GetDrawableSize(IntPtr window)
     {
-        if (_glGetDrawableSize == null || (GetWindowFlags(window) & SDL_WindowFlags.OpenGL) == 0)
-            return GetWindowSize(window);
         int width, height;
-        _glGetDrawableSize(window, &width, &height);
+        if (WindowFlags.TryGetValue(window, out var flags) && (flags & SDL_WindowFlags.OpenGL) != 0 && _glGetDrawableSize != null)
+            _glGetDrawableSize(window, &width, &height);
+        else if (_getWindowSizeInPixels != null)
+            _getWindowSizeInPixels(window, &width, &height);
+        else
+            return GetWindowSize(window);
         return (width, height);
     }
 

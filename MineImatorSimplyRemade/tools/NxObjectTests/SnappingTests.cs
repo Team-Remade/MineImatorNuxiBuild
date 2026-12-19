@@ -489,7 +489,7 @@ internal static partial class Program
         void Frame(Vector2 mouse, bool down, bool clicked = false, bool released = false,
             bool ctrl = false, bool fine = false, bool overlays = true)
         {
-            input.ProcessInput(camera, gizmo, SnapImageMin, SnapImageSize, null, null, mouse,
+            input.ProcessInput(camera, gizmo, SnapImageMin, SnapImageSize, IntPtr.Zero, mouse,
                 down, false, false, clicked, false, released, false, 0,
                 false, false, false, false, false, false, false, false,
                 false, false, 1f / 60f, true, ctrl, overlays, snapFine: fine);

@@ -6,7 +6,6 @@ using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemadeNuxi.core;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
-using Silk.NET.GLFW;
 
 namespace MineImatorSimplyRemade.core.ui.Panels;
 
@@ -258,7 +257,7 @@ public partial class Viewport
         {
             var pose = (camera.Target, camera.Yaw, camera.Pitch, camera.Roll, camera.Distance);
             captureStarted = !_input.IsFreeFlyActive;
-            _input.ProcessFreeFlyInput(camera, GlfwApi, (WindowHandle*)ImGui.GetWindowViewport().PlatformHandle,
+            _input.ProcessFreeFlyInput(camera, (IntPtr)ImGui.GetWindowViewport().PlatformHandle,
                 min, size, mouse, captureStarted, false,
                 Keybinds.Down("flyForward"), Keybinds.Down("flyBackward"), Keybinds.Down("flyLeft"),
                 Keybinds.Down("flyRight"), Keybinds.Down("flyUp"), Keybinds.Down("flyDown"),
