@@ -8918,6 +8918,20 @@ public partial class Viewport : UiPanel
         ExecuteViewportPick(width, height, view, projection, MainViewport!.SceneObjects, Vector2.Zero, point.Size, point.Offset, point.Ctrl, renderer);
     }
 
+    private const float SpawnedCameraRollSpeed = MathF.PI / 2f;
+
+    private static void ApplySpawnedCameraRoll(Camera camera, CameraSceneObject? sceneObj, bool freeFlyActive,
+        bool keyboardBlocked, float deltaTime)
+    {
+        if (!freeFlyActive || keyboardBlocked || sceneObj == null || !ReferenceEquals(camera, sceneObj.ViewCamera))
+            return;
+
+        float direction = (Keybinds.Down("flyRollRight") ? 1f : 0f) -
+                          (Keybinds.Down("flyRollLeft") ? 1f : 0f);
+        if (direction != 0f && float.IsFinite(deltaTime) && deltaTime > 0f)
+            camera.Roll += direction * SpawnedCameraRollSpeed * deltaTime;
+    }
+
     public unsafe void HandleFreeFlyPublic(Camera cam, CameraSceneObject? sceneObj, bool hovered, Vector2 imageMin, Vector2 imageSize)
     {
         var io = ImGui.GetIO();
@@ -8996,6 +9010,8 @@ public partial class Viewport : UiPanel
             OverlaysEnabled,
             snapFine: io.KeyShift
         );
+
+        ApplySpawnedCameraRoll(cam, sceneObj, _previewInput.IsFreeFlyActive, keyboardBlocked, io.DeltaTime);
 
         // Idle preview frames must not rewrite authored camera transforms.
         if (previousCameraPose != (cam.Target, cam.Yaw, cam.Pitch, cam.Roll, cam.Distance))
@@ -9353,6 +9369,8 @@ public partial class Viewport : UiPanel
             OverlaysEnabled && !_buildMode,
             snapFine: io.KeyShift
         );
+
+        ApplySpawnedCameraRoll(camera, sceneObj, _input.IsFreeFlyActive, keyboardBlocked, io.DeltaTime);
 
         if (previousCameraPose != (camera.Target, camera.Yaw, camera.Pitch, camera.Roll, camera.Distance))
             sceneObj?.SyncTransformFromCamera();

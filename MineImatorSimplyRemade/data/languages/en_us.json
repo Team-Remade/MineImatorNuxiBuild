@@ -572,6 +572,8 @@
     "text.keybinds.fly_down": "Fly Down",
     "text.keybinds.fly_faster": "Fly Faster",
     "text.keybinds.fly_slower": "Fly Slower",
+    "text.keybinds.fly_roll_left": "Roll Left",
+    "text.keybinds.fly_roll_right": "Roll Right",
     "text.keybinds.toggle_gizmo_space": "Toggle Gizmo Space",
     "text.keybinds.toggle_gizmo_position": "Toggle Position Gizmo",
     "text.keybinds.toggle_gizmo_rotation": "Toggle Rotation Gizmo",

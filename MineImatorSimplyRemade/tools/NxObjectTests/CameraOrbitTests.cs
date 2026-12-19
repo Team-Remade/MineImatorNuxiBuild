@@ -136,6 +136,83 @@ internal static partial class Program
         }
     }
 
+    private static unsafe void CameraOrbitRollControls(Fixture fixture)
+    {
+        var previous = ImGui.GetCurrentContext();
+        var context = ImGui.CreateContext();
+        var previousBindings = Keybinds.Overrides;
+        try
+        {
+            Keybinds.LoadOverrides(null);
+            var io = ImGui.GetIO();
+            io.IniFilename = null;
+            io.LogFilename = null;
+            io.DisplaySize = new System.Numerics.Vector2(800, 700);
+            io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures;
+            const float deltaTime = 0.5f;
+            var spawnedCamera = new CameraSceneObject();
+            spawnedCamera.SetLocalPosition(new vec3(10f, 20f, 30f));
+            spawnedCamera.SetLocalRotation(new vec3(.2f, .3f, .4f));
+            spawnedCamera.SyncCameraToTransform();
+            Camera camera = spawnedCamera.ViewCamera;
+            var applyRoll = typeof(Viewport).GetMethod("ApplySpawnedCameraRoll", BindingFlags.Static | BindingFlags.NonPublic)!;
+            void Frame(bool zDown, bool cDown, bool freeFlyActive, Camera activeCamera,
+                CameraSceneObject? sceneObj, bool keyboardBlocked = false)
+            {
+                io.AddKeyEvent(ImGuiKey.Z, zDown);
+                io.AddKeyEvent(ImGuiKey.C, cDown);
+                ImGui.NewFrame();
+                var previousPose = (activeCamera.Target, activeCamera.Yaw, activeCamera.Pitch,
+                    activeCamera.Roll, activeCamera.Distance);
+                applyRoll.Invoke(null, [activeCamera, sceneObj, freeFlyActive, keyboardBlocked, deltaTime]);
+                if (previousPose != (activeCamera.Target, activeCamera.Yaw, activeCamera.Pitch,
+                        activeCamera.Roll, activeCamera.Distance))
+                {
+                    sceneObj?.SyncTransformFromCamera();
+                    sceneObj?.SyncCameraToTransform();
+                }
+                ImGui.Render();
+            }
+
+            float initialRoll = camera.Roll;
+            vec3 initialEye = camera.Position;
+            vec3 initialForward = Forward(camera);
+            Frame(true, false, true, camera, spawnedCamera);
+            Check(Keybinds.Label("flyRollLeft") == "Z" && Keybinds.Label("flyRollRight") == "C",
+                "Z and C are the default flight roll bindings");
+            Near(initialRoll - MathF.PI / 4f, camera.Roll, "Z rolls left");
+            Near(initialEye, camera.Position, "Rolling preserves the spawned-camera eye position");
+            Near(initialForward, Forward(camera), "Rolling preserves the spawned-camera viewing direction");
+
+            Frame(true, false, true, camera, spawnedCamera);
+            Near(initialRoll - MathF.PI / 2f, camera.Roll, "Holding Z continues to roll left");
+            Frame(false, true, true, camera, spawnedCamera);
+            Near(initialRoll - MathF.PI / 4f, camera.Roll, "C rolls right");
+            Frame(true, true, true, camera, spawnedCamera);
+            Near(initialRoll - MathF.PI / 4f, camera.Roll, "Opposing roll controls cancel");
+            Frame(true, false, false, camera, spawnedCamera);
+            Near(initialRoll - MathF.PI / 4f, camera.Roll, "Roll is inactive outside free-fly");
+            Frame(true, false, true, camera, spawnedCamera, keyboardBlocked: true);
+            Near(initialRoll - MathF.PI / 4f, camera.Roll, "Text or focus blocking suppresses roll");
+
+            var workCamera = new Camera { Roll = .25f };
+            Frame(true, false, true, workCamera, null);
+            Near(.25f, workCamera.Roll, "Spawned-camera roll controls do not affect the work camera");
+        }
+        finally
+        {
+            Keybinds.LoadOverrides(previousBindings);
+            ImGui.DestroyContext(context);
+            ImGui.SetCurrentContext(previous);
+        }
+    }
+
+    private static vec3 Forward(Camera camera)
+    {
+        mat4 view = camera.GetViewMatrix();
+        return -new vec3(view.m02, view.m12, view.m22).Normalized;
+    }
+
     private static void CameraOrbitTransforms(Fixture fixture)
     {
         var camera = new CameraSceneObject { PivotOffset = vec3.Zero };

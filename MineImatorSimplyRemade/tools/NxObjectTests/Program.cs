@@ -728,6 +728,7 @@ internal static partial class Program
             ("Camera orbit project/archive/library, duplication, undo and dirty detection", CameraOrbitPersistence),
             ("Camera orbit timeline discovery, read/write, interpolation and seeking", CameraOrbitTimeline),
             ("Camera orbit ImGui enable/disable, show/hide and multi-selection", CameraOrbitControls),
+            ("Camera orbit held flight roll keybinds", CameraOrbitRollControls),
             ("Camera blades defaults, ranges, persistence, duplication and undo", CameraBladePersistence),
             ("Camera blades timeline discovery, interpolation and seeking", CameraBladeTimeline),
             ("Camera blades ImGui controls and multi-selection", CameraBladeControls),

@@ -71,7 +71,9 @@ public static class Keybinds
         new("flyUp", "E", "text.keybinds.fly_up", BindingScope.Flight, Held: true),
         new("flyDown", "Q", "text.keybinds.fly_down", BindingScope.Flight, Held: true),
         new("flyFaster", "Space", "text.keybinds.fly_faster", BindingScope.Flight, Held: true),
-        new("flySlower", "Shift", "text.keybinds.fly_slower", BindingScope.Flight, Held: true)
+        new("flySlower", "Shift", "text.keybinds.fly_slower", BindingScope.Flight, Held: true),
+        new("flyRollLeft", "Z", "text.keybinds.fly_roll_left", BindingScope.Flight, Held: true),
+        new("flyRollRight", "C", "text.keybinds.fly_roll_right", BindingScope.Flight, Held: true)
     ];
     private static readonly Dictionary<string, string> Defaults = Actions.ToDictionary(a => a.Id, a => a.Default, StringComparer.Ordinal);
     private static readonly Dictionary<string, ActionBinding> Definitions = Actions.ToDictionary(a => a.Id, StringComparer.Ordinal);
