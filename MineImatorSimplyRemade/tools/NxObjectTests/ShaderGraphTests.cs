@@ -279,6 +279,40 @@ internal static partial class Program
               ShaderGraph.InputValue(legacyGraph.Nodes[1], 1).X == 8f, "Old saved graph JSON loads and compiles");
     }
 
+    private static void ShaderGraphProjectImages(Fixture fixture) => WithTextureSheetProject(fixture, manager =>
+    {
+        string source = fixture.NewPath(".png");
+        byte[] sourcePixels = [255, 0, 0, 255, 0, 255, 0, 192, 0, 0, 255, 64];
+        _ = MakeGraphImage("project-image.png", sourcePixels, source);
+        var imageAsset = manager.AddAsset(source, ProjectAssetType.Image);
+        manager.AddAsset(source, ProjectAssetType.Sound);
+        manager.Manifest.Assets.Add(new ProjectAssetEntry
+        {
+            AssetType = ProjectAssetType.Image, RelativePath = Path.Combine("images", "missing.png")
+        });
+
+        const BindingFlags statics = BindingFlags.Static | BindingFlags.NonPublic;
+        var listImages = typeof(PropertiesPanel).GetMethod("GetProjectShaderImages", statics)!;
+        var projectImages = (ProjectAssetEntry[])listImages.Invoke(null, [manager])!;
+        Check(projectImages.SequenceEqual([imageAsset]), "The project picker lists existing image assets only");
+
+        byte[] replacementPixels = [8, 16, 24, 255, 32, 40, 48, 255, 56, 64, 72, 255];
+        _ = MakeGraphImage("project-image.png", replacementPixels, source);
+        var node = ShaderGraph.CreateNode(2, ShaderNodeKind.ImageTexture, 0, 0);
+        var import = typeof(PropertiesPanel).GetMethod("ImportProjectShaderImage", statics)!;
+        var selected = (ShaderNode)import.Invoke(null, [manager, imageAsset, node])!;
+        Check(selected.OwnImageOnly && selected.Image != null, "Selecting a project image creates an owned node image");
+        using (var embedded = new ImageMagick.MagickImage(Convert.FromBase64String(selected.Image!.Png)))
+            Check(embedded.ToByteArray(ImageMagick.MagickFormat.Rgba).SequenceEqual(sourcePixels),
+                "The node embeds RGBA pixels from the project copy, not the changed original");
+
+        var graph = new ShaderGraph { Nodes = [..new ShaderGraph().Nodes, selected] };
+        var restored = JsonSerializer.Deserialize(JsonSerializer.Serialize(graph, AppJsonContext.Default.ShaderGraph),
+            AppJsonContext.Default.ShaderGraph)!;
+        Check(restored.Nodes.Single(candidate => candidate.Id == selected.Id).Image == selected.Image,
+            "The selected project image survives graph serialization");
+    });
+
     private static unsafe void ShaderGraphControls(Fixture fixture)
     {
         var previous = ImGui.GetCurrentContext();

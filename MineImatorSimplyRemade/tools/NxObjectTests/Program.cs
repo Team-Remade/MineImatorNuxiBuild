@@ -737,6 +737,7 @@ internal static partial class Program
             ("Enchantment glint MI resource mapping, persistence, packaging, inheritance and duplication", EnchantmentGlintPersistence),
             ("Material color operations persistence, inheritance, undo and timeline", MaterialColorPersistence),
             ("Shader graph links, persistence and duplication", ShaderGraphPersistence),
+            ("Shader graph project image selection embeds current project assets", ShaderGraphProjectImages),
             ("Shader graph fog volume output, path node, output swapping and persistence", ShaderGraphFogVolume),
             ("Shader graph canvas socket interactions", ShaderGraphControls),
             ("Shader graph editor keyboard shortcuts edit nodes, not scene objects", ShaderGraphShortcuts),

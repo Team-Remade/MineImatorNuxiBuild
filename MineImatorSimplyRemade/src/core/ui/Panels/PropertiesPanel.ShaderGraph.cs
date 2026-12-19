@@ -936,6 +936,35 @@ public partial class PropertiesPanel
         Console.Error.WriteLine(message);
     }
 
+    private static ProjectAssetEntry[] GetProjectShaderImages(ProjectManager projectManager)
+    {
+        if (!projectManager.HasProject)
+            return [];
+
+        var images = new List<ProjectAssetEntry>();
+        foreach (var asset in projectManager.GetProjectAssets())
+        {
+            if (asset.AssetType != ProjectAssetType.Image)
+                continue;
+            try
+            {
+                if (File.Exists(projectManager.GetAssetFullPath(asset)))
+                    images.Add(asset);
+            }
+            catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+            }
+        }
+        return [.. images];
+    }
+
+    private static ShaderNode ImportProjectShaderImage(ProjectManager projectManager, ProjectAssetEntry asset, ShaderNode node)
+    {
+        if (asset.AssetType != ProjectAssetType.Image)
+            throw new InvalidOperationException("Only project image assets can be used by an Image Texture node.");
+        return node with { Image = ShaderGraphImage.Import(projectManager.GetAssetFullPath(asset)), OwnImageOnly = true };
+    }
+
     private ShaderGraph DrawShaderNodeInspector(SceneObject obj, ShaderGraph graph)
     {
         var original = graph.Nodes.FirstOrDefault(n => n.Id == _shaderSelected);
@@ -986,6 +1015,40 @@ public partial class PropertiesPanel
                     InvalidOperationException or ImageMagick.MagickException)
                 {
                     ReportShaderImageError($"{Localization.DisplayText("Could not load shader image")}: {ex.Message}");
+                }
+            }
+            var projectManager = ProjectManager.Instance;
+            var projectImages = GetProjectShaderImages(projectManager);
+            if (projectImages.Length == 0)
+                UiText.Disabled(Localization.T("text.shader_graph.no_project_images"));
+            else
+            {
+                if (ImGui.BeginCombo(Localization.Label("text.shader_graph.project_image", "Project Image"),
+                        Localization.T("text.shader_graph.select_project_image")))
+                {
+                    for (int i = 0; i < projectImages.Length; i++)
+                    {
+                        var asset = projectImages[i];
+                        string path = projectManager.GetAssetFullPath(asset);
+                        string label = string.IsNullOrWhiteSpace(asset.DisplayName) ? Path.GetFileName(path) : asset.DisplayName;
+                        ImGui.PushID(i);
+                        if (ImGui.Selectable(label))
+                        {
+                            try
+                            {
+                                edited = ImportProjectShaderImage(projectManager, asset, edited);
+                                changedNode = true;
+                            }
+                            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or
+                                InvalidOperationException or ImageMagick.MagickException)
+                            {
+                                ReportShaderImageError($"{Localization.DisplayText("Could not load shader image")}: {ex.Message}");
+                            }
+                        }
+                        if (ImGui.IsItemHovered()) UiText.Tooltip(path);
+                        ImGui.PopID();
+                    }
+                    ImGui.EndCombo();
                 }
             }
             if (node.Image != null || !node.OwnImageOnly)
