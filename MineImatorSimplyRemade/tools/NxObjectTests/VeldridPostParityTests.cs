@@ -807,13 +807,14 @@ internal static partial class Program
         panel.UseSky = true;
         panel.TransparentBackground = false;
 
-        void Case(string name, int tolerance, double outlierFraction)
+        (byte[] OpenGl, byte[] Veldrid) Case(string name, int tolerance, double outlierFraction, Camera? view = null)
         {
-            byte[] expected = oracle.RenderBackdrop(camera, clear);
-            var environmentState = oracle.Call("PrepareSceneEnvironment", camera)!;
-            renderer.BeginFrame(width, height, camera.GetViewMatrix(), camera.GetProjectionMatrix((float)width / height),
+            Camera activeCamera = view ?? camera;
+            byte[] expected = oracle.RenderBackdrop(activeCamera, clear);
+            var environmentState = oracle.Call("PrepareSceneEnvironment", activeCamera)!;
+            renderer.BeginFrame(width, height, activeCamera.GetViewMatrix(), activeCamera.GetProjectionMatrix((float)width / height),
                 new System.Numerics.Vector4(clear[0], clear[1], clear[2], clear[3]));
-            oracle.Call("DrawVeldridBackdrop", renderer, harness.Processor, camera, environmentState, width, height);
+            oracle.Call("DrawVeldridBackdrop", renderer, harness.Processor, activeCamera, environmentState, width, height);
             renderer.EndFrame(target, harness.Processor, Array.Empty<IVeldridPostEffect>());
             byte[] actual = oracle.Read(target, width, height);
             var flat = new byte[expected.Length];
@@ -827,6 +828,36 @@ internal static partial class Program
             Check(outliers <= outlierFraction * width * height,
                 $"{name}: {outliers} of {width * height} pixels differ from OpenGL by more than {tolerance} levels (max {max}, mean {mean:F3})");
             Console.WriteLine($"  {name}: max {max}, mean {mean:F3}, {differing} differing pixels, {outliers} outliers");
+            return (expected, actual);
+        }
+
+        static int ChangedPixels(byte[] withClouds, byte[] withoutClouds)
+        {
+            int changed = 0;
+            for (int i = 0; i < withClouds.Length; i += 4)
+            {
+                int difference = Math.Max(Math.Abs(withClouds[i] - withoutClouds[i]),
+                    Math.Max(Math.Abs(withClouds[i + 1] - withoutClouds[i + 1]),
+                        Math.Abs(withClouds[i + 2] - withoutClouds[i + 2])));
+                if (difference > 4) changed++;
+            }
+            return changed;
+        }
+
+        void CheckCloudVisibility(string name, Camera cloudCamera)
+        {
+            panel.CloudsVisible = true;
+            var visible = Case($"{name} clouds", 3, 0.01, cloudCamera);
+            panel.CloudsVisible = false;
+            var hidden = Case($"{name} cloud-free sky", 3, 0.01, cloudCamera);
+            panel.CloudsVisible = true;
+            int openGlPixels = ChangedPixels(visible.OpenGl, hidden.OpenGl);
+            int veldridPixels = ChangedPixels(visible.Veldrid, hidden.Veldrid);
+            int minimumPixels = Math.Max(2, (int)(width * height * 0.005));
+            Check(openGlPixels >= minimumPixels,
+                $"{name}: clouds visibly change OpenGL output ({openGlPixels} pixels, expected at least {minimumPixels})");
+            Check(veldridPixels >= minimumPixels,
+                $"{name}: clouds visibly change Veldrid output ({veldridPixels} pixels, expected at least {minimumPixels})");
         }
 
         foreach (float skyTime in new[] { 0f, 5f, 12f })
@@ -835,6 +866,124 @@ internal static partial class Program
             Case($"Procedural sky (time {skyTime})", 3, 0.01);
         }
         panel.SkyTime = 0f;
+
+        bool oldFogEnabled = panel.FogEnabled, oldSkyFog = panel.SkyFog, oldCloudsVisible = panel.CloudsVisible;
+        panel.FogEnabled = true;
+        panel.SkyFog = oldSkyFog;
+        panel.SkyTime = 12f;
+        CheckCloudVisibility("Nearby default-height", new Camera { Target = vec3.Zero, Pitch = -0.5f, Yaw = 40, Distance = 6 });
+        CheckCloudVisibility("Distant default-height", new Camera { Target = vec3.Zero, Pitch = 0.3f, Yaw = 40, Distance = 6 });
+        panel.FogEnabled = oldFogEnabled;
+        panel.SkyFog = oldSkyFog;
+        panel.CloudsVisible = oldCloudsVisible;
+        panel.SkyTime = 0f;
+
+        bool oldFog = panel.FogEnabled;
+        float oldCloudBlockSize = panel.CloudBlockSize;
+        panel.FogEnabled = false;
+        panel.CloudBlockSize = 64f;
+        panel.SkyTime = 12f;
+        var cloudCamera = new Camera { Target = vec3.Zero, Pitch = 1.35f, Yaw = 0.4f, Distance = 60f };
+        using var floor = new PlaneMesh(oracle.Gl, 512f, 512f, PlaneOrientation.XZ)
+        {
+            BlendColor = new vec4(0.75f, 0.1f, 0.75f, 1f),
+            DoubleSided = true,
+            Unlit = true
+        };
+        floor.Upload();
+        var floorObject = new SceneObject { MaterialSettings = new MaterialSettings { DoubleSided = true } };
+        floorObject.SetLocalPosition(new vec3(0f, -0.5f, 0f));
+        floorObject.Visuals.Add(floor);
+        oracle.Viewport.SceneObjects.Add(floorObject);
+        var preview = new PanelViewport
+        {
+            Gl = oracle.Gl,
+            MainViewport = oracle.Viewport,
+            IsPreviewViewport = true,
+            OverlaysEnabled = false
+        };
+        preview.InitPreviewViewport(width, height);
+
+        byte[] RenderGlScene(bool cloudsVisible)
+        {
+            panel.CloudsVisible = cloudsVisible;
+            preview.RenderScenePublic(cloudCamera, null, width, height);
+            return oracle.Read(preview.ColorTexture, width, height);
+        }
+
+        byte[] RenderNativeScene(bool cloudsVisible)
+        {
+            panel.CloudsVisible = cloudsVisible;
+            oracle.Viewport.RenderVeldridScene(renderer, harness.Processor, cloudCamera, null,
+                width, height, System.Numerics.Vector2.Zero, new System.Numerics.Vector2(width, height));
+            uint sceneTexture = (uint)typeof(PanelViewport).GetField("_colorTex",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(oracle.Viewport)!;
+            return oracle.Read(sceneTexture, width, height);
+        }
+
+        static int PixelDifference(byte[] first, byte[] second, int pixel)
+        {
+            int offset = pixel * 4;
+            return Math.Max(Math.Abs(first[offset] - second[offset]),
+                Math.Max(Math.Abs(first[offset + 1] - second[offset + 1]),
+                    Math.Abs(first[offset + 2] - second[offset + 2])));
+        }
+
+        void CheckGroundCloudOrdering(string name, byte[] skyWithClouds, byte[] skyWithoutClouds,
+            byte[] groundWithClouds, byte[] groundWithoutClouds)
+        {
+            int coveredGroundPixels = 0, exposedGroundPixels = 0;
+            int coveredGroundOverdraw = 0, exposedGroundMismatch = 0;
+            for (int pixel = 0; pixel < skyWithClouds.Length / 4; pixel++)
+            {
+                if (PixelDifference(groundWithoutClouds, skyWithoutClouds, pixel) <= 16) continue;
+                if (PixelDifference(skyWithClouds, skyWithoutClouds, pixel) > 8)
+                {
+                    coveredGroundPixels++;
+                    if (PixelDifference(groundWithClouds, skyWithClouds, pixel) > 8)
+                        coveredGroundOverdraw++;
+                }
+                else
+                {
+                    exposedGroundPixels++;
+                    if (PixelDifference(groundWithClouds, groundWithoutClouds, pixel) > 8)
+                        exposedGroundMismatch++;
+                }
+            }
+            Check(coveredGroundPixels > 10,
+                $"{name}: ground lies behind cloud-covered pixels ({coveredGroundPixels} pixels)");
+            Check(exposedGroundPixels > 10,
+                $"{name}: ground remains visible through cloud gaps ({exposedGroundPixels} pixels)");
+            Check(coveredGroundOverdraw <= Math.Max(2, coveredGroundPixels / 10),
+                $"{name}: ground does not overwrite clouds ({coveredGroundOverdraw} of {coveredGroundPixels} pixels)");
+            Check(exposedGroundMismatch <= Math.Max(2, exposedGroundPixels / 10),
+                $"{name}: ground color is preserved through cloud gaps ({exposedGroundMismatch} of {exposedGroundPixels} pixels)");
+        }
+
+        try
+        {
+            panel.CloudsVisible = true;
+            var cloudSky = Case("Cloud-depth baseline", 3, 0.01, cloudCamera);
+            panel.CloudsVisible = false;
+            var clearSky = Case("Cloud-free depth baseline", 3, 0.01, cloudCamera);
+            var glGroundWithClouds = RenderGlScene(true);
+            var glGroundWithoutClouds = RenderGlScene(false);
+            var nativeGroundWithClouds = RenderNativeScene(true);
+            var nativeGroundWithoutClouds = RenderNativeScene(false);
+            CheckGroundCloudOrdering("OpenGL", cloudSky.OpenGl, clearSky.OpenGl,
+                glGroundWithClouds, glGroundWithoutClouds);
+            CheckGroundCloudOrdering("Veldrid", cloudSky.Veldrid, clearSky.Veldrid,
+                nativeGroundWithClouds, nativeGroundWithoutClouds);
+        }
+        finally
+        {
+            preview.DisposeFramebufferResources();
+            oracle.Viewport.SceneObjects.Remove(floorObject);
+            panel.FogEnabled = oldFog;
+            panel.CloudBlockSize = oldCloudBlockSize;
+            panel.CloudsVisible = oldCloudsVisible;
+            panel.SkyTime = 0f;
+        }
 
         oracle.SetField("_environmentTexture", oracle.CreateTexture(environment, 32, 32, true, false));
         foreach (string mode in new[] { "sphere", "box" })

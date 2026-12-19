@@ -26,9 +26,6 @@ uniform vec3 uStarColor;
 uniform float uTime;
 uniform bool uFogEnabled;
 uniform vec3 uFogColor;
-uniform bool uCloudFogEnabled;
-uniform vec3 uObjectFogColor;
-uniform float uFogDistance, uFogFadeSize;
 
 vec4 celestial(sampler2D tex, vec3 ray, vec3 direction, float angularSize, bool atlas, int phase)
 {
@@ -68,7 +65,7 @@ vec4 raycastClouds(vec3 ray, float night, out float hitDistance)
         // Explicit level zero: the cloud texture has no mipmaps, so this matches texture() exactly, and Direct3D
         // cannot compile implicit-derivative lookups inside the divergent march loop below.
         vec4 texel = textureLod(uCloudTex, (world.xz + uCloudOffset) / textureSpan, 0.0);
-        float fade = 1.0 - smoothstep(11520.0, 26880.0, planeDistance);
+        float fade = 1.0 - smoothstep(98304.0, 2097152.0, planeDistance);
         hitDistance = planeDistance;
         return vec4(cloudColorBlend * texel.rgb * mix(0.28, 1.0, 1.0 - night), texel.a * fade);
     }
@@ -100,8 +97,9 @@ vec4 raycastClouds(vec3 ray, float night, out float hitDistance)
             else if (abs(world.y - top) < stepSize * abs(ray.y) + 0.08) normal = vec3(0, 1, 0);
             else normal = normalize(vec3(left - right, 0.0, back - front) + vec3(0.0001));
 
-            float faceLight = normal.y > 0.5 ? 1.0 : (normal.y < -0.5 ? 0.62 : 0.78);
-            float distanceFade = 1.0 - smoothstep(11520.0, 26880.0, distanceAlongRay);
+            float faceLight = normal.y > 0.5 ? 1.0 :
+                (normal.y < -0.5 ? mix(0.52, 0.62, night) : mix(0.82, 0.78, night));
+            float distanceFade = 1.0 - smoothstep(98304.0, 2097152.0, distanceAlongRay);
             vec3 cloud = cloudColorBlend * texel.rgb * faceLight * mix(0.28, 1.0, 1.0 - night);
             float storyFade = uCloudMode == 1
                 ? clamp((top - world.y) / max(top - bottom, 1.0), 0.0, 1.0)
@@ -234,15 +232,11 @@ void main()
 
     float cloudDistance;
     vec4 clouds = raycastClouds(ray, night, cloudDistance);
-    if (uCloudFogEnabled && cloudDistance > 0.0) {
-        float cloudFog = smoothstep(max(uFogDistance - uFogFadeSize, 0.0), max(uFogDistance, 1.0), cloudDistance);
-        clouds.rgb = mix(clouds.rgb, uObjectFogColor, cloudFog);
-    }
-    color = mix(color, clouds.rgb, clouds.a * 0.78);
     if (uFogEnabled) {
         float skyFog = 1.0 - smoothstep(0.0, 0.65, abs(ray.y));
         color = mix(color, uFogColor, skyFog);
     }
+    color = mix(color, clouds.rgb, clouds.a * 0.78);
     gl_FragDepth = 1.0;
     if (cloudDistance > 0.0 && clouds.a > 0.001)
     {

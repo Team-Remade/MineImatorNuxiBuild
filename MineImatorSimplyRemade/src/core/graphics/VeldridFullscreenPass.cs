@@ -552,7 +552,8 @@ public sealed class VeldridFullscreenPass : IDisposable
         var pipeline = _device.ResourceFactory.CreateGraphicsPipeline(new GraphicsPipelineDescription
         {
             BlendState = new BlendStateDescription(RgbaFloat.Black, attachments),
-            DepthStencilState = new DepthStencilStateDescription(depthTest, depthWrite, ComparisonKind.Less),
+            DepthStencilState = new DepthStencilStateDescription(depthTest || depthWrite, depthWrite,
+                depthTest ? ComparisonKind.Less : ComparisonKind.Always),
             RasterizerState = new RasterizerStateDescription(cull, fill,
                 FlipClipY(_device) ? FrontFace.Clockwise : FrontFace.CounterClockwise,
                 depthClipEnabled: _remapClipZ || depthTest || depthWrite, scissorTestEnabled: true),

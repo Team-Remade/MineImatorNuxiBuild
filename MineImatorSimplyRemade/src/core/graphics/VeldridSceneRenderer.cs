@@ -568,14 +568,16 @@ public sealed partial class VeldridSceneRenderer : IDisposable
     }
 
     /// <summary>
-    /// Draws a full-target pass into the scene image ahead of any geometry (sky, background image). Depth is untouched,
-    /// so the scene draws over the result exactly as it does over the OpenGL backdrop.
+    /// Draws a full-target pass into the scene image ahead of any geometry (sky, background image). Optional depth writes
+    /// let the sky's cloud layer occlude farther scene geometry; background images remain depth-neutral.
     /// </summary>
-    public void DrawBackdrop(VeldridFullscreenPass pass, VeldridFullscreenPass.BlendMode blend, DeviceBuffer vertexBuffer, uint vertexCount)
+    public void DrawBackdrop(VeldridFullscreenPass pass, VeldridFullscreenPass.BlendMode blend, DeviceBuffer vertexBuffer,
+        uint vertexCount, bool depthWrite = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_recording) throw new InvalidOperationException("BeginFrame must be called before DrawBackdrop.");
-        pass.Draw(_commands, _target!.Framebuffer, blend, vertexBuffer, vertexCount, writeAuxiliaryAttachments: false);
+        pass.Draw(_commands, _target!.Framebuffer, blend, vertexBuffer, vertexCount, depthWrite: depthWrite,
+            writeAuxiliaryAttachments: false);
         _hasDraws = true;
     }
 

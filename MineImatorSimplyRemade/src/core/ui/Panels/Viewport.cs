@@ -1325,10 +1325,6 @@ public partial class Viewport : UiPanel
         F("uTime", animationSeconds);
         int fogEnabled = Gl.GetUniformLocation(program, "uFogEnabled"); if (fogEnabled >= 0) Gl.Uniform1(fogEnabled, p.FogEnabled && p.SkyFog ? 1 : 0);
         V3("uFogColor", fogColor);
-        int cloudFogEnabled = Gl.GetUniformLocation(program, "uCloudFogEnabled"); if (cloudFogEnabled >= 0) Gl.Uniform1(cloudFogEnabled, p.FogEnabled ? 1 : 0);
-        V3("uObjectFogColor", Mesh.FogColor);
-        F("uFogDistance", Mesh.FogDistance);
-        F("uFogFadeSize", Mesh.FogFadeSize);
         Gl.ActiveTexture(GLEnum.Texture0); Gl.BindTexture(GLEnum.Texture2D, _sunTexture);
         int sun = Gl.GetUniformLocation(program, "uSunTex"); if (sun >= 0) Gl.Uniform1(sun, 0);
         Gl.ActiveTexture(GLEnum.Texture1); Gl.BindTexture(GLEnum.Texture2D, GetMoonTextureForPhase(p.MoonPhase));
@@ -2891,9 +2887,6 @@ public partial class Viewport : UiPanel
 
                 RenderSky(renderCamera, w, h);
                 RenderBackgroundPlane(w, h);
-                // Sky and procedural clouds are background elements, not AO geometry.
-                // Preserve their colour while resetting depth before scene objects draw.
-                Gl.Clear(ClearBufferMask.DepthBufferBit);
 
 
                 // Build frustum for per-frame culling.
@@ -3608,10 +3601,6 @@ public partial class Viewport : UiPanel
                 sky.Set("uTime", animationSeconds);
                 sky.Set("uFogEnabled", p.FogEnabled && p.SkyFog);
                 sky.Set("uFogColor", environment.Fog);
-                sky.Set("uCloudFogEnabled", p.FogEnabled);
-                sky.Set("uObjectFogColor", Mesh.FogColor);
-                sky.Set("uFogDistance", Mesh.FogDistance);
-                sky.Set("uFogFadeSize", Mesh.FogFadeSize);
                 uint moonTexture = GetMoonTextureForPhase(p.MoonPhase);
                 sky.SetTexture("uSunTex", renderer.ImportPersistentTexture("sky.sun", _sunTexture, _skyTextureRevision).TextureView, nearest);
                 sky.SetTexture("uMoonTex", renderer.ImportPersistentTexture($"sky.moon.{moonTexture}", moonTexture, _skyTextureRevision).TextureView, nearest);
@@ -3622,7 +3611,8 @@ public partial class Viewport : UiPanel
                     processor.GetSampler(Veldrid.SamplerFilter.MinLinear_MagLinear_MipPoint,
                         p.SkyMode == "sphere" ? Veldrid.SamplerAddressMode.Wrap : Veldrid.SamplerAddressMode.Clamp,
                         Veldrid.SamplerAddressMode.Clamp));
-                renderer.DrawBackdrop(sky, VeldridFullscreenPass.BlendMode.Opaque, processor.BackdropQuad, 6);
+                renderer.DrawBackdrop(sky, VeldridFullscreenPass.BlendMode.Opaque, processor.BackdropQuad, 6,
+                    depthWrite: true);
             }
         }
 
@@ -8679,7 +8669,6 @@ public partial class Viewport : UiPanel
 
         MainViewport.RenderSkyPublic(renderCamera, w, h);
         MainViewport.RenderBackgroundPlanePublic(w, h);
-        Gl.Clear(ClearBufferMask.DepthBufferBit);
 
 
         using var evaluation = SceneObject.BeginRenderEvaluation();
