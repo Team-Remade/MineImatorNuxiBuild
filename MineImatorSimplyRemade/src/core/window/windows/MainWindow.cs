@@ -924,7 +924,8 @@ public class MainWindow : Window
         float scale = UiTheme.Scale;
         ImDrawListPtr drawList = ImGui.GetWindowDrawList();
         Vector2 splashMin = ImGui.GetCursorScreenPos();
-        float splashWidth = MathF.Max(0f, MathF.Min(ImGui.GetContentRegionAvail().X, 640f * scale));
+        float homeContentWidth = ImGui.GetContentRegionAvail().X;
+        float splashWidth = MathF.Max(0f, MathF.Min(homeContentWidth, 640f * scale));
         Vector2 splashSize = new Vector2(splashWidth, splashWidth * 9f / 16f);
         Vector2 splashMax = splashMin + splashSize;
         uint splashTexture = GetThumbnailTexture(SplashImagePath);
@@ -969,15 +970,31 @@ public class MainWindow : Window
 
         string splashPreview = _homeSplashPlainText == "Splash Screen Placeholder" ? Localization.T("text.window.main.splash_screen_placeholder") : _homeSplashPlainText;
         Vector2 splashTextPos = splashMin + new Vector2(24f, 56f) * scale;
-        Vector2 splashTextSize = ImGui.CalcTextSize(splashPreview);
-        Vector2 splashPanelMin = splashTextPos - new Vector2(10f, 5f) * scale;
-        Vector2 splashPanelMax = splashTextPos + splashTextSize + new Vector2(10f, 5f) * scale;
-        drawList.AddRectFilled(splashPanelMin, splashPanelMax, labelPanelColor, 8f * scale);
+        Vector2 splashTextClipMax = new Vector2(splashMin.X + homeContentWidth, splashMax.Y) - new Vector2(10f, 10f) * scale;
+        float splashTextMaxWidth = splashTextClipMax.X - splashTextPos.X;
+        float splashTextMaxHeight = splashTextClipMax.Y - splashTextPos.Y;
+        IReadOnlyList<SplashTextSegment> splashSegments = _homeSplashPlainText == "Splash Screen Placeholder" || _homeSplashSegments.Count == 0
+            ? new[] { new SplashTextSegment(splashPreview, false, false) }
+            : _homeSplashSegments;
+        List<List<SplashTextSegment>> splashLines = LayoutHomeSplashText(
+            splashSegments,
+            splashTextMaxWidth,
+            splashTextMaxHeight,
+            out Vector2 splashTextSize);
 
-        DrawHomeSplashText(
-            drawList,
-            splashTextPos,
-            ImGui.ColorConvertFloat4ToU32(new Vector4(0.70f, 0.75f, 0.82f, 1f)));
+        if (splashTextSize.X > 0f && splashTextSize.Y > 0f)
+        {
+            Vector2 splashPanelMin = splashTextPos - new Vector2(10f, 5f) * scale;
+            Vector2 splashPanelMax = splashTextPos + splashTextSize + new Vector2(10f, 5f) * scale;
+            drawList.AddRectFilled(splashPanelMin, splashPanelMax, labelPanelColor, 8f * scale);
+            drawList.PushClipRect(splashTextPos, splashTextClipMax, true);
+            DrawHomeSplashText(
+                drawList,
+                splashLines,
+                splashTextPos,
+                ImGui.ColorConvertFloat4ToU32(new Vector4(0.70f, 0.75f, 0.82f, 1f)));
+            drawList.PopClipRect();
+        }
 
         UiText.Disabled(Localization.Format("text.window.main.splash_art_credits", _homeSplashCreditText == "(unassigned)" ? Localization.T("text.window.main.unassigned") : _homeSplashCreditText));
         ImGui.Spacing();
@@ -3201,42 +3218,208 @@ public class MainWindow : Window
         return result;
     }
 
-    private unsafe void DrawHomeSplashText(ImDrawListPtr drawList, Vector2 start, uint textColor)
+    private List<List<SplashTextSegment>> LayoutHomeSplashText(
+        IReadOnlyList<SplashTextSegment> segments,
+        float maxWidth,
+        float maxHeight,
+        out Vector2 size)
     {
-        if (_homeSplashPlainText == "Splash Screen Placeholder")
+        size = Vector2.Zero;
+        float lineHeight = ImGui.GetTextLineHeight();
+        if (maxWidth <= 0f || maxHeight < lineHeight || lineHeight <= 0f)
+            return new List<List<SplashTextSegment>>();
+
+        int maxLines = (int)(maxHeight / lineHeight);
+        if (maxLines < 1)
+            return new List<List<SplashTextSegment>>();
+
+        var lines = new List<List<SplashTextSegment>> { new() };
+        List<SplashTextSegment> currentLine = lines[0];
+        float currentLineWidth = 0f;
+        float maxLineWidth = 0f;
+        bool stopped = false;
+
+        float Measure(string text) => ImGui.CalcTextSize(text).X;
+
+        void TrimTrailingWhitespace()
         {
-            drawList.AddText(start, textColor, Localization.T("text.window.main.splash_screen_placeholder"));
-            return;
-        }
-
-        if (_homeSplashSegments.Count == 0)
-        {
-            drawList.AddText(start, textColor, _homeSplashPlainText);
-            return;
-        }
-
-        Vector2 cursor = start;
-        foreach (var segment in _homeSplashSegments.Where(segment => !string.IsNullOrEmpty(segment.Text)))
-        {
-            bool useItalic = segment.Italic && _homeSplashItalicFontLoaded;
-            Vector2 size = ImGui.CalcTextSize(segment.Text);
-
-            if (useItalic)
-                drawList.AddText(_homeSplashItalicFont, 13f, cursor, textColor, segment.Text);
-            else
-                drawList.AddText(cursor, textColor, segment.Text);
-
-            if (segment.Strikethrough)
+            while (currentLine.Count > 0)
             {
-                float y = cursor.Y + size.Y * 0.52f;
-                drawList.AddLine(
-                    cursor with { Y = y },
-                    new Vector2(cursor.X + size.X, y),
-                    textColor,
-                    1.6f);
+                SplashTextSegment last = currentLine[^1];
+                string trimmed = last.Text.TrimEnd();
+                if (trimmed.Length == last.Text.Length)
+                    break;
+
+                currentLineWidth += Measure(trimmed) - Measure(last.Text);
+                if (trimmed.Length == 0)
+                    currentLine.RemoveAt(currentLine.Count - 1);
+                else
+                    currentLine[^1] = last with { Text = trimmed };
+            }
+        }
+
+        void NextLine()
+        {
+            TrimTrailingWhitespace();
+            maxLineWidth = MathF.Max(maxLineWidth, currentLineWidth);
+            if (lines.Count >= maxLines)
+            {
+                stopped = true;
+                return;
             }
 
-            cursor.X += size.X;
+            currentLine = new List<SplashTextSegment>();
+            lines.Add(currentLine);
+            currentLineWidth = 0f;
+        }
+
+        void Append(string text, SplashTextSegment style)
+        {
+            if (text.Length == 0)
+                return;
+
+            if (currentLine.Count > 0 && currentLine[^1].Strikethrough == style.Strikethrough && currentLine[^1].Italic == style.Italic)
+            {
+                SplashTextSegment previous = currentLine[^1];
+                string combined = previous.Text + text;
+                currentLineWidth += Measure(combined) - Measure(previous.Text);
+                currentLine[^1] = previous with { Text = combined };
+            }
+            else
+            {
+                currentLine.Add(style with { Text = text });
+                currentLineWidth += Measure(text);
+            }
+        }
+
+        void AddToken(string text, SplashTextSegment style, bool whitespace)
+        {
+            if (stopped || text.Length == 0)
+                return;
+
+            float textWidth = Measure(text);
+            if (whitespace)
+            {
+                if (currentLineWidth <= 0f)
+                    return;
+                if (currentLineWidth + textWidth > maxWidth)
+                {
+                    NextLine();
+                    return;
+                }
+
+                Append(text, style);
+                return;
+            }
+
+            if (currentLineWidth > 0f && currentLineWidth + textWidth > maxWidth)
+                NextLine();
+            if (stopped)
+                return;
+
+            if (textWidth <= maxWidth)
+            {
+                Append(text, style);
+                return;
+            }
+
+            foreach (Rune rune in text.EnumerateRunes())
+            {
+                string runeText = rune.ToString();
+                float runeWidth = Measure(runeText);
+                if (currentLineWidth > 0f && currentLineWidth + runeWidth > maxWidth)
+                    NextLine();
+                if (stopped)
+                    return;
+                Append(runeText, style);
+            }
+        }
+
+        var token = new StringBuilder();
+        SplashTextSegment tokenStyle = default;
+        bool tokenWhitespace = false;
+        bool hasToken = false;
+
+        void FlushToken()
+        {
+            if (!hasToken)
+                return;
+            AddToken(token.ToString(), tokenStyle, tokenWhitespace);
+            token.Clear();
+            hasToken = false;
+        }
+
+        foreach (SplashTextSegment segment in segments)
+        {
+            for (int i = 0; i < segment.Text.Length && !stopped; i++)
+            {
+                char character = segment.Text[i];
+                if (character == '\r')
+                    continue;
+                if (character == '\n')
+                {
+                    FlushToken();
+                    if (!stopped)
+                        NextLine();
+                    continue;
+                }
+
+                bool whitespace = char.IsWhiteSpace(character);
+                if (hasToken && (whitespace != tokenWhitespace || segment.Italic != tokenStyle.Italic || segment.Strikethrough != tokenStyle.Strikethrough))
+                    FlushToken();
+                if (!hasToken)
+                {
+                    tokenStyle = segment;
+                    tokenWhitespace = whitespace;
+                    hasToken = true;
+                }
+                token.Append(character);
+            }
+            if (stopped)
+                break;
+        }
+
+        FlushToken();
+        while (lines.Count > 0 && lines[^1].Count == 0)
+            lines.RemoveAt(lines.Count - 1);
+
+        maxLineWidth = MathF.Max(maxLineWidth, currentLineWidth);
+        size = new Vector2(maxLineWidth, lines.Count * lineHeight);
+        return lines;
+    }
+
+    private unsafe void DrawHomeSplashText(
+        ImDrawListPtr drawList,
+        IReadOnlyList<List<SplashTextSegment>> lines,
+        Vector2 start,
+        uint textColor)
+    {
+        float lineHeight = ImGui.GetTextLineHeight();
+        for (int lineIndex = 0; lineIndex < lines.Count; lineIndex++)
+        {
+            Vector2 cursor = start + new Vector2(0f, lineIndex * lineHeight);
+            foreach (SplashTextSegment segment in lines[lineIndex])
+            {
+                bool useItalic = segment.Italic && _homeSplashItalicFontLoaded;
+                Vector2 segmentSize = ImGui.CalcTextSize(segment.Text);
+
+                if (useItalic)
+                    drawList.AddText(_homeSplashItalicFont, 13f, cursor, textColor, segment.Text);
+                else
+                    drawList.AddText(cursor, textColor, segment.Text);
+
+                if (segment.Strikethrough)
+                {
+                    float y = cursor.Y + segmentSize.Y * 0.52f;
+                    drawList.AddLine(
+                        cursor with { Y = y },
+                        new Vector2(cursor.X + segmentSize.X, y),
+                        textColor,
+                        1.6f);
+                }
+
+                cursor.X += segmentSize.X;
+            }
         }
     }
 
