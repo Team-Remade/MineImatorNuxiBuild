@@ -236,7 +236,8 @@ public partial class Viewport
         Vector3 worldUp = Vector3.Normalize(ToNumerics((cameraWorld * new vec4(0f, 1f, 0f, 0f)).xyz));
         var tracerCamera = new NuxTCamera(position, forward, worldUp, camera.FovY)
         {
-            FarClip = activeCameraObject != null ? camera.Far : float.MaxValue
+            NearClip = camera.Near,
+            FarClip = camera.Far
         }.Normalized();
         PropertiesPanel? renderSettings = PropertiesPanel;
         var settings = new NuxTSettings(renderSettings?.NuxTSamples ?? 32,

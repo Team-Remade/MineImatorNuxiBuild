@@ -108,6 +108,7 @@ uniform vec3 uCameraPosition;
 uniform vec3 uCameraForward;
 uniform vec3 uCameraRight;
 uniform vec3 uCameraUp;
+uniform float uCameraNearClip;
 uniform float uCameraFarClip = 3.402823e+38;
 uniform vec3 uEnvironment;
 uniform vec3 uAmbient;
@@ -1250,7 +1251,9 @@ vec3 Trace(vec3 origin, vec3 direction, out bool primaryHit, out float coverage)
     int transparentLayers = 0;
     bool previousDiffuseBounce = false;
     bool previousSpecularBounce = false;
-    float primaryRayLimit = min(uCameraFarClip / dot(direction, uCameraForward), 3.402823e+38);
+    float cameraForwardDepth = dot(direction, uCameraForward);
+    origin += direction * (uCameraNearClip / cameraForwardDepth);
+    float primaryRayLimit = min((uCameraFarClip - uCameraNearClip) / cameraForwardDepth, 3.402823e+38);
 #if NUXT_VOLUMES
     int insideInstance = -1;
     int insideMaterial = -1;

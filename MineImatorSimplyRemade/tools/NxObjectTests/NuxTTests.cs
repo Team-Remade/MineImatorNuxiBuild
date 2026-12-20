@@ -197,6 +197,26 @@ internal static partial class Program
         NuxTAssert(unclippedEdge[11] == 255 && clippedEdge[11] == 0,
             "Off-axis rays clip at camera depth, even after skipping a transparent surface.");
 
+        NuxTTriangle NearPlaneTriangle(float z) => NuxTTriangleAtZ(z,
+            new NuxTMaterial(Vector3.One, Vector3.Zero, Unlit: true)) with
+        {
+            A = new Vector3(-100f, -100f, z),
+            B = new Vector3(100f, -100f, z),
+            C = new Vector3(0f, 100f, z)
+        };
+        var nearClipCamera = backgroundCamera with { VerticalFovRadians = 1.2f, NearClip = 0.9f };
+        var beforeNearPlaneScene = new NuxTScene([NearPlaneTriangle(-0.8f)], Vector3.Zero);
+        byte[] beforeNearPlane = beforeNearPlaneScene.RenderSample(nearClipCamera, 3, 1, 0, 7,
+            new NuxTSettings(1, 0), transparentBackground: true);
+        NuxTAssert(Enumerable.Range(0, 3).All(x => beforeNearPlane[x * 4 + 3] == 0),
+            "Primary hits before the near plane must stay transparent, including off-axis rays whose radial distance exceeds it.");
+        var betweenClipPlanes = nearClipCamera with { FarClip = 1.1f };
+        var insideClipRangeScene = new NuxTScene([NearPlaneTriangle(-1.05f)], Vector3.Zero);
+        byte[] insideClipRange = insideClipRangeScene.RenderSample(betweenClipPlanes, 3, 1, 0, 7,
+            new NuxTSettings(1, 0), transparentBackground: true);
+        NuxTAssert(Enumerable.Range(0, 3).All(x => insideClipRange[x * 4 + 3] == 255),
+            "Primary hits between the clip planes remain visible for off-axis rays beyond the spherical far distance.");
+
         NuxTTriangle emitter = NuxTTriangleAtZ(0f, new NuxTMaterial(Vector3.One, new Vector3(4f, 2f, 1f)));
         var emissiveScene = new NuxTScene([emitter], Vector3.Zero);
         Vector3 emission = emissiveScene.TraceRay(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, 0);
@@ -1246,21 +1266,25 @@ internal static partial class Program
             var camera = new NuxTCamera(new Vector3(0f, 0f, 1f), -Vector3.UnitZ, Vector3.UnitY, 0.1f);
             var settings = new NuxTSettings(Samples: 1, MaxBounces: 1, ResolutionScale: 1f, Seed: 17);
             using var renderer = new NuxTComputeRenderer(gl);
-            void CompareGpuAndCpu(NuxTScene scene, string path, NuxTCamera? customCamera = null)
+            byte[] CompareGpuAndCpu(NuxTScene scene, string path, NuxTCamera? customCamera = null,
+                int width = 1, int height = 1, bool transparentBackground = false)
             {
                 NuxTCamera renderCamera = customCamera ?? camera;
-                NuxTAssert(renderer.Render(scene, renderCamera, 1, 1, settings, completeImmediately: true),
+                NuxTAssert(renderer.Render(scene, renderCamera, width, height, settings,
+                        transparentBackground: transparentBackground, completeImmediately: true),
                     $"GPU {path} scene must render: {renderer.Status}.");
-                byte[] actual = new byte[4];
+                byte[] actual = new byte[width * height * 4];
                 gl.BindTexture(Silk.NET.OpenGL.GLEnum.Texture2D, renderer.OutputTexture);
                 fixed (byte* pointer = actual)
                     gl.GetTexImage(Silk.NET.OpenGL.GLEnum.Texture2D, 0, Silk.NET.OpenGL.GLEnum.Rgba,
                         Silk.NET.OpenGL.GLEnum.UnsignedByte, pointer);
                 gl.BindTexture(Silk.NET.OpenGL.GLEnum.Texture2D, 0);
-                byte[] expected = scene.RenderSample(renderCamera, 1, 1, 0, settings.Seed, settings);
+                byte[] expected = scene.RenderSample(renderCamera, width, height, 0, settings.Seed, settings,
+                    transparentBackground);
                 for (int i = 0; i < actual.Length; i++)
                     NuxTAssert(Math.Abs(actual[i] - expected[i]) <= 1,
                         $"GPU {path} output must match CPU pixels (byte {i}: {actual[i]} vs {expected[i]}).");
+                return actual;
             }
 
             var reflectionScene = new NuxTScene(
@@ -1271,6 +1295,29 @@ internal static partial class Program
             CompareGpuAndCpu(reflectionScene, "reflection");
             CompareGpuAndCpu(reflectionScene, "reflection with primary surface clipped", camera with { FarClip = 0.9f });
             CompareGpuAndCpu(reflectionScene, "reflection with only the primary ray clipped", camera with { FarClip = 1.1f });
+            NuxTTriangle depthPlane = NuxTTriangleAtZ(0f,
+                new NuxTMaterial(Vector3.One, Vector3.Zero, Unlit: true)) with
+            {
+                A = new Vector3(-100f, -100f, 0f),
+                B = new Vector3(100f, -100f, 0f),
+                C = new Vector3(0f, 100f, 0f)
+            };
+            var depthScene = new NuxTScene([depthPlane], Vector3.Zero);
+            var offAxisClipCamera = new NuxTCamera(Vector3.Zero, -Vector3.UnitZ, Vector3.UnitY, 1.2f)
+            {
+                NearClip = 0.9f,
+                FarClip = 1.1f
+            };
+            byte[] clippedNearPlane = CompareGpuAndCpu(depthScene, "foreground clipped by near plane",
+                offAxisClipCamera with { Position = new Vector3(0f, 0f, 1f), NearClip = 1.01f },
+                3, 1, transparentBackground: true);
+            NuxTAssert(Enumerable.Range(0, 3).All(x => clippedNearPlane[x * 4 + 3] == 0),
+                "A primary surface before the near plane must miss and leave the transparent background uncovered.");
+            var offAxisCamera = offAxisClipCamera with { Position = new Vector3(0f, 0f, 1f), NearClip = 0.9f, FarClip = 1.05f };
+            byte[] offAxisVisible = CompareGpuAndCpu(depthScene, "off-axis hit before forward far plane",
+                offAxisCamera, 3, 1, transparentBackground: true);
+            NuxTAssert(Enumerable.Range(0, 3).All(x => offAxisVisible[x * 4 + 3] == 255),
+                "Off-axis rays must retain hits before the forward far plane even when their radial distance is greater.");
             CompareGpuAndCpu(new NuxTScene(
             [
                 NuxTTriangleAtZ(0f, new NuxTMaterial(Vector3.One, Vector3.Zero, Roughness: 0f,

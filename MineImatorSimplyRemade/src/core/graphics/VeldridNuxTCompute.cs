@@ -127,7 +127,7 @@ internal sealed class VeldridNuxTPrograms : IDisposable
 internal sealed unsafe class VeldridNuxTCompute : IDisposable
 {
     // std140 layout of the loose uniforms in nuxt.comp, packed by BuildNuxTShaders.py.
-    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    [StructLayout(LayoutKind.Explicit, Size = 272)]
     internal struct Parameters
     {
         [FieldOffset(0)] public int Width;
@@ -151,18 +151,19 @@ internal sealed unsafe class VeldridNuxTCompute : IDisposable
         [FieldOffset(144)] public Vector3 Forward;
         [FieldOffset(160)] public Vector3 Right;
         [FieldOffset(176)] public Vector3 Up;
-        [FieldOffset(188)] public float Far;
-        [FieldOffset(192)] public Vector3 Environment;
-        [FieldOffset(208)] public Vector3 Ambient;
-        [FieldOffset(220)] public int HasVolumes;
-        [FieldOffset(224)] public int MaxSteps;
-        [FieldOffset(228)] public int LightSamples;
-        [FieldOffset(232)] public int VolumeShadows;
-        [FieldOffset(236)] public float StepSize;
-        [FieldOffset(240)] public int EmitterCount;
-        [FieldOffset(244)] public int EmitterRow;
-        [FieldOffset(248)] public float EmitterWeight;
-        [FieldOffset(252)] public int HdrOutput;
+        [FieldOffset(188)] public float Near;
+        [FieldOffset(192)] public float Far;
+        [FieldOffset(208)] public Vector3 Environment;
+        [FieldOffset(224)] public Vector3 Ambient;
+        [FieldOffset(236)] public int HasVolumes;
+        [FieldOffset(240)] public int MaxSteps;
+        [FieldOffset(244)] public int LightSamples;
+        [FieldOffset(248)] public int VolumeShadows;
+        [FieldOffset(252)] public float StepSize;
+        [FieldOffset(256)] public int EmitterCount;
+        [FieldOffset(260)] public int EmitterRow;
+        [FieldOffset(264)] public float EmitterWeight;
+        [FieldOffset(268)] public int HdrOutput;
     }
 
     private readonly VeldridNuxTPrograms _programs;

@@ -64,6 +64,37 @@ internal static partial class Program
                     byte[] expected = scene.RenderSample(camera, w, h, 0, settings.Seed, settings);
                     Check(ComparePixels(expected, first, 1).Outliers == 0 && ComparePixels(expected, pixels, 1).Outliers == 0,
                         "Textured odd-size multi-tile first and accumulated samples match CPU");
+                    NuxTTriangle DepthPlane(float z) => NuxTTriangleAtZ(z,
+                        new NuxTMaterial(Vector3.One, Vector3.Zero, Unlit: true)) with
+                    {
+                        A = new Vector3(-100f, -100f, z),
+                        B = new Vector3(100f, -100f, z),
+                        C = new Vector3(0f, 100f, z)
+                    };
+                    var depthCamera = new NuxTCamera(Vector3.Zero, -Vector3.UnitZ, Vector3.UnitY, 1.2f)
+                    {
+                        NearClip = 0.9f,
+                        FarClip = 1.05f
+                    };
+                    var depthSettings = settings with { Samples = 1, MaxBounces = 0 };
+                    var foregroundScene = new NuxTScene([DepthPlane(-0.8f)], Vector3.Zero);
+                    Check(tracer.Render(foregroundScene, depthCamera, 3, 1, depthSettings,
+                        transparentBackground: true, completeImmediately: true), tracer.Status);
+                    byte[] foreground = ReadNativeRgba(harness.Device, tracer.NativeOutput!.Target);
+                    byte[] foregroundExpected = foregroundScene.RenderSample(depthCamera, 3, 1, 0,
+                        depthSettings.Seed, depthSettings, transparentBackground: true);
+                    Check(ComparePixels(foregroundExpected, foreground, 1).Outliers == 0 &&
+                          Enumerable.Range(0, 3).All(x => foreground[x * 4 + 3] == 0),
+                        "Near-plane foreground misses match CPU and remain transparent for off-axis primary rays");
+                    var depthScene = new NuxTScene([DepthPlane(-1f)], Vector3.Zero);
+                    Check(tracer.Render(depthScene, depthCamera, 3, 1, depthSettings,
+                        transparentBackground: true, completeImmediately: true), tracer.Status);
+                    byte[] depthPixels = ReadNativeRgba(harness.Device, tracer.NativeOutput.Target);
+                    byte[] depthExpected = depthScene.RenderSample(depthCamera, 3, 1, 0,
+                        depthSettings.Seed, depthSettings, transparentBackground: true);
+                    Check(ComparePixels(depthExpected, depthPixels, 1).Outliers == 0 &&
+                          Enumerable.Range(0, 3).All(x => depthPixels[x * 4 + 3] == 255),
+                        "Off-axis hits before the forward far plane match CPU despite exceeding the spherical distance");
                     NuxTTriangle areaReceiver = NuxTTriangleAtZ(0f,
                         new NuxTMaterial(Vector3.One, Vector3.Zero));
                     var areaLight = new NuxTDirectionalLight(Vector3.UnitZ, new Vector3(2f), false,

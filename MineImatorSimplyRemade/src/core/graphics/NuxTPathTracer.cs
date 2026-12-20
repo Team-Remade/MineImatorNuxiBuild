@@ -292,11 +292,18 @@ internal sealed class NuxTGeometryBuildCache
 
 public readonly record struct NuxTCamera(Vector3 Position, Vector3 Forward, Vector3 Up, float VerticalFovRadians)
 {
+    public float NearClip { get; init; }
     public float FarClip { get; init; } = float.MaxValue;
     public Vector3 Right => Vector3.Normalize(Vector3.Cross(Forward, Up));
 
     internal float PrimaryRayLimit(NuxTRay ray) =>
-        MathF.Min(FarClip / Vector3.Dot(ray.Direction, Forward), float.MaxValue);
+        MathF.Min((FarClip - NearClip) / Vector3.Dot(ray.Direction, Forward), float.MaxValue);
+
+    internal NuxTRay ClipPrimaryRayToNearPlane(NuxTRay ray)
+    {
+        float forwardDepth = Vector3.Dot(ray.Direction, Forward);
+        return ray with { Origin = ray.Origin + ray.Direction * (NearClip / forwardDepth) };
+    }
 
     private static bool IsFinite(Vector3 value) =>
         float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
@@ -801,7 +808,7 @@ public sealed class NuxTScene
             {
                 uint pixelSeed = unchecked((uint)(seed * 747796405 + sampleIndex * 2891336453L + y * 277803737 + x));
                 var random = new NuxTRandom(pixelSeed);
-                NuxTRay ray = CreateCameraRay(camera, width, height, x, y, ref random);
+                NuxTRay ray = camera.ClipPrimaryRayToNearPlane(CreateCameraRay(camera, width, height, x, y, ref random));
                 Vector3 radiance = Trace(ray, settings.MaxBounces, ref random, out bool primaryHit,
                     camera.PrimaryRayLimit(ray));
                 int offset = ((y * width) + x) * 4;

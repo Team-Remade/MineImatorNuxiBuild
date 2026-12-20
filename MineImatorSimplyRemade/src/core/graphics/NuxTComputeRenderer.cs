@@ -1075,7 +1075,8 @@ public sealed class NuxTComputeRenderer : IDisposable
                 Directions = _directionalLightCount,
                 Exposure = settings.Exposure, Fov = camera.VerticalFovRadians, Position = camera.Position,
                 Forward = camera.Forward,
-                Right = camera.Right, Up = camera.Up, Far = camera.FarClip, Environment = scene.EnvironmentColor,
+                Right = camera.Right, Up = camera.Up, Near = camera.NearClip, Far = camera.FarClip,
+                Environment = scene.EnvironmentColor,
                 Ambient = scene.AmbientLight,
                 HasVolumes = _hasVolumes ? 1 : 0, MaxSteps = settings.VolumeMaxSteps,
                 LightSamples = settings.VolumeLightSamples,
@@ -1143,6 +1144,7 @@ public sealed class NuxTComputeRenderer : IDisposable
         SetUniform("uCameraForward", camera.Forward);
         SetUniform("uCameraRight", camera.Right);
         SetUniform("uCameraUp", camera.Up);
+        SetUniform("uCameraNearClip", camera.NearClip);
         SetUniform("uCameraFarClip", camera.FarClip);
         SetUniform("uEnvironment", scene.EnvironmentColor);
         SetUniform("uAmbient", scene.AmbientLight);
