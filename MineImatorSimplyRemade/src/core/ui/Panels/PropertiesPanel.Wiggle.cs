@@ -25,7 +25,7 @@ public partial class PropertiesPanel
             bool changed = ImGui.Checkbox(Localization.T("text.wiggle.enable_scene"), ref enabled);
             changed |= ImGui.SliderInt(Localization.T("text.wiggle.quality"), ref quality, 1, 32);
             changed |= ImGui.SliderInt(Localization.T("text.wiggle.preroll"), ref preroll, 0, 600);
-            changed |= ImGui.DragFloat(Localization.T("text.wiggle.scene_gravity"), ref gravity, 0.1f, -1000, 1000,
+            changed |= PropertyDragFloat(Localization.T("text.wiggle.scene_gravity"), ref gravity, 0.1f, -1000, 1000,
                 "%.2f", ImGuiSliderFlags.AlwaysClamp);
             changed |= ImGui.Checkbox(Localization.T("text.wiggle.loop"), ref loop);
             if (changed)
@@ -70,7 +70,7 @@ public partial class PropertiesPanel
                 if (!bone.EndOffset.HasValue)
                 {
                     Vector3 tail = new(w.TailX * 16, w.TailY * 16, w.TailZ * 16);
-                    if (ImGui.DragFloat3(Localization.T("text.wiggle.tail_offset"), ref tail, 0.1f, -160000, 160000,
+                    if (PropertyDragFloat3(Localization.T("text.wiggle.tail_offset"), ref tail, 0.1f, -160000, 160000,
                         "%.2f", ImGuiSliderFlags.AlwaysClamp))
                     {
                         w = w with { TailX = tail.X / 16, TailY = tail.Y / 16, TailZ = tail.Z / 16 };
@@ -94,7 +94,7 @@ public partial class PropertiesPanel
                 float radius = w.Radius * 16, friction = w.Friction, bounce = w.Bounce;
                 if (collisions || meshCollisions)
                 {
-                    changed |= ImGui.DragFloat(Localization.T("text.wiggle.radius"), ref radius, 0.01f, 0.016f, 16000,
+                    changed |= PropertyDragFloat(Localization.T("text.wiggle.radius"), ref radius, 0.01f, 0.016f, 16000,
                         "%.3f", ImGuiSliderFlags.AlwaysClamp);
                     changed |= ImGui.SliderFloat(Localization.T("text.wiggle.friction"), ref friction, 0, 1);
                     changed |= ImGui.SliderFloat(Localization.T("text.wiggle.bounce"), ref bounce, 0, 1);
@@ -148,9 +148,9 @@ public partial class PropertiesPanel
             float radius = c.Radius * 16;
             Vector3 offset = new(c.OffsetX * 16, c.OffsetY * 16, c.OffsetZ * 16);
             bool changed = ImGui.Checkbox(Localization.T("text.wiggle.enable_collider"), ref enabled);
-            changed |= ImGui.DragFloat(Localization.T("text.wiggle.radius"), ref radius, 0.1f, 0.016f, 160000,
+            changed |= PropertyDragFloat(Localization.T("text.wiggle.radius"), ref radius, 0.1f, 0.016f, 160000,
                 "%.2f", ImGuiSliderFlags.AlwaysClamp);
-            changed |= ImGui.DragFloat3(Localization.T("text.wiggle.collider_offset"), ref offset, 0.1f, -160000, 160000,
+            changed |= PropertyDragFloat3(Localization.T("text.wiggle.collider_offset"), ref offset, 0.1f, -160000, 160000,
                 "%.2f", ImGuiSliderFlags.AlwaysClamp);
             UiText.Wrapped(Localization.T("text.wiggle.collider_help"));
             if (changed)
@@ -207,11 +207,11 @@ public partial class PropertiesPanel
             bool changed = ImGui.Checkbox(Localization.DisplayLabel("Enabled"), ref enabled);
             ImGui.BeginDisabled(!enabled);
             float mass = p.Mass, stiffness = p.Stiffness, damping = p.Damping, gravity = p.Gravity, wind = p.Wind, stretch = p.Stretch;
-            changed |= ImGui.DragFloat(Localization.T("text.wiggle.mass"), ref mass, 0.01f, 0.01f, 1000, "%.2f", ImGuiSliderFlags.AlwaysClamp);
-            changed |= ImGui.DragFloat(Localization.T("text.wiggle.stiffness"), ref stiffness, 1, 0, 10000, "%.1f", ImGuiSliderFlags.AlwaysClamp);
-            changed |= ImGui.DragFloat(Localization.T("text.wiggle.damping"), ref damping, 0.1f, 0, 1000, "%.2f", ImGuiSliderFlags.AlwaysClamp);
-            changed |= ImGui.DragFloat(Localization.T("text.wiggle.gravity"), ref gravity, 0.1f, -100, 100, "%.2f", ImGuiSliderFlags.AlwaysClamp);
-            changed |= ImGui.DragFloat(Localization.T("text.wiggle.wind"), ref wind, 0.1f, -100, 100, "%.2f", ImGuiSliderFlags.AlwaysClamp);
+            changed |= PropertyDragFloat(Localization.T("text.wiggle.mass"), ref mass, 0.01f, 0.01f, 1000, "%.2f", ImGuiSliderFlags.AlwaysClamp);
+            changed |= PropertyDragFloat(Localization.T("text.wiggle.stiffness"), ref stiffness, 1, 0, 10000, "%.1f", ImGuiSliderFlags.AlwaysClamp);
+            changed |= PropertyDragFloat(Localization.T("text.wiggle.damping"), ref damping, 0.1f, 0, 1000, "%.2f", ImGuiSliderFlags.AlwaysClamp);
+            changed |= PropertyDragFloat(Localization.T("text.wiggle.gravity"), ref gravity, 0.1f, -100, 100, "%.2f", ImGuiSliderFlags.AlwaysClamp);
+            changed |= PropertyDragFloat(Localization.T("text.wiggle.wind"), ref wind, 0.1f, -100, 100, "%.2f", ImGuiSliderFlags.AlwaysClamp);
             if (!bend) changed |= ImGui.SliderFloat(Localization.T("text.wiggle.stretch"), ref stretch, 0, 1);
             ImGui.EndDisabled();
             ImGui.EndDisabled();

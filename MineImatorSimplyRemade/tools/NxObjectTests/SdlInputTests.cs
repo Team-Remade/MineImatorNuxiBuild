@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Hexa.NET.ImGui;
+using MineImatorSimplyRemade.core.ui.Panels;
 using MineImatorSimplyRemade.core.window;
 using Veldrid.Sdl2;
 
@@ -119,6 +120,8 @@ internal static partial class Program
                 $"SDL wheel input scrolls the hovered ImGui panel (hovered {window.ScrollPanelHovered}, pointer {window.MousePosition}, scroll {window.ScrollPanelY}/{window.ScrollPanelMaxY})");
         }
 
+        TestPropertyValueDragCapture(window, pushEvent, windowId);
+
         var input = new MineImatorSimplyRemade.core.Input();
         var camera = new MineImatorSimplyRemade.core.Camera();
         input.ProcessFreeFlyInput(camera, windowHandle, Vector2.Zero, new Vector2(320, 200), new Vector2(80, 45),
@@ -130,6 +133,9 @@ internal static partial class Program
     }
 
     private static void PushMouseMotion(SdlPushEventDelegate pushEvent, uint windowId, int x, int y)
+        => PushMouseMotion(pushEvent, windowId, x, y, 0, 0);
+
+    private static void PushMouseMotion(SdlPushEventDelegate pushEvent, uint windowId, int x, int y, int xrel, int yrel)
     {
         SDL_Event ev = default;
         Unsafe.As<SDL_Event, SDL_MouseMotionEvent>(ref ev) = new SDL_MouseMotionEvent
@@ -137,9 +143,71 @@ internal static partial class Program
             type = SDL_EventType.MouseMotion,
             windowID = windowId,
             x = x,
-            y = y
+            y = y,
+            xrel = xrel,
+            yrel = yrel
         };
         Equal(1, pushEvent(ref ev), "SDL accepted mouse motion event");
+    }
+
+    private static void TestPropertyValueDragCapture(InputTestWindow window, SdlPushEventDelegate pushEvent, uint windowId)
+    {
+        Vector2 viewportPosition = window.MainViewportPosition;
+        Vector2 dragLocalPosition = window.PropertyDragPosition - viewportPosition;
+        int x = (int)dragLocalPosition.X;
+        int y = (int)dragLocalPosition.Y;
+        IntPtr handle = window.WindowHandle.SdlWindowHandle;
+
+        SdlPlatform.WarpMouseInWindow(handle, x, y);
+        PushMouseMotion(pushEvent, windowId, x, y);
+        SdlPlatform.PumpEvents();
+        window.Render();
+        Check(window.PropertyDragHovered, "The test pointer is over the wrapped property drag");
+        float initialValue = window.PropertyValue;
+
+        PushMouseButton(pushEvent, windowId, x, y, down: true);
+        SdlPlatform.PumpEvents();
+        window.Render();
+        Check(window.PropertyDragActive, "A property drag becomes active on mouse-down");
+        Check(!window.PropertyValueMouseCaptured, "A click does not capture the pointer before dragging");
+
+        PushMouseMotion(pushEvent, windowId, x + 12, y, 12, 0);
+        SdlPlatform.PumpEvents();
+        window.Render();
+        Check(window.PropertyValueMouseCaptured, "Dragging a property value captures the pointer");
+        Check(window.PropertyValue > initialValue, "The initial motion still adjusts the property value");
+
+        float beforeEdgeMotion = window.PropertyValue;
+        PushMouseMotion(pushEvent, windowId, x + 500, y, 400, 0);
+        SdlPlatform.PumpEvents();
+        window.Render();
+        Check(window.PropertyValueMouseCaptured, "The pointer remains captured during the drag");
+        Check(window.PropertyValue > beforeEdgeMotion, "Relative motion continues adjusting the property beyond the window edge");
+
+        PushMouseButton(pushEvent, windowId, x + 500, y, down: false);
+        SdlPlatform.PumpEvents();
+        window.Render();
+        Check(!window.PropertyValueMouseCaptured, "Releasing the mouse ends property drag capture");
+        SdlPlatform.PumpEvents();
+        window.Render();
+        Equal(viewportPosition + new Vector2(x, y), window.MousePosition,
+            "Property drag release restores the cursor to its original position");
+
+        Vector2 inputLocalPosition = window.TypedInputPosition - viewportPosition;
+        x = (int)inputLocalPosition.X;
+        y = (int)inputLocalPosition.Y;
+        SdlPlatform.WarpMouseInWindow(handle, x, y);
+        PushMouseMotion(pushEvent, windowId, x, y);
+        SdlPlatform.PumpEvents();
+        window.Render();
+        PushMouseButton(pushEvent, windowId, x, y, down: true);
+        SdlPlatform.PumpEvents();
+        window.Render();
+        Check(window.TypedInputActive, "The typed property field accepts focus");
+        Check(!window.PropertyValueMouseCaptured, "Typing into a property does not capture the pointer");
+        PushMouseButton(pushEvent, windowId, x, y, down: false);
+        SdlPlatform.PumpEvents();
+        window.Render();
     }
 
     private static void PushMouseButton(SdlPushEventDelegate pushEvent, uint windowId, int x, int y, bool down)
@@ -221,6 +289,18 @@ internal static partial class Program
         public bool ScrollPanelHovered { get; private set; }
         public Vector2 ScrollPanelPosition { get; private set; }
         public Vector2 ScrollPanelSize { get; private set; }
+        public float PropertyValue { get; private set; } = 1f;
+        public Vector2 PropertyDragPosition { get; private set; }
+        public bool PropertyDragHovered { get; private set; }
+        public bool PropertyDragActive { get; private set; }
+        public Vector2 TypedInputPosition { get; private set; }
+        public bool TypedInputActive { get; private set; }
+        private string _typedText = "1";
+        public bool PropertyValueMouseCaptured => (bool)typeof(Window)
+            .GetField("_propertyValueMouseCaptured", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(this)!;
+        private static readonly System.Reflection.MethodInfo PropertyDragFloat = typeof(PropertiesPanel)
+            .GetMethod("PropertyDragFloat", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
 
         public void ResetMouseEventCounts()
         {
@@ -229,7 +309,7 @@ internal static partial class Program
             MouseUpEventCount = 0;
         }
 
-        public InputTestWindow() : base(320, 200, "SDL input regression", visible: true, resizable: false)
+        public InputTestWindow() : base(320, 300, "SDL input regression", visible: true, resizable: false)
         {
             SetGL(GlContext.CreateGL());
             SetupImgui(null);
@@ -247,12 +327,18 @@ internal static partial class Program
             MouseWheel = io.MouseWheel;
             MouseWheelH = io.MouseWheelH;
             ImGui.SetNextWindowPos(MainViewportPosition + new Vector2(10, 10), ImGuiCond.Always);
-            ImGui.SetNextWindowSize(new Vector2(240, 190), ImGuiCond.Always);
+            ImGui.SetNextWindowSize(new Vector2(240, 260), ImGuiCond.Always);
             ImGui.Begin("SDL input test", ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoMove |
                                                 ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoSavedSettings);
             if (ImGui.Button("Click target", new Vector2(150, 55))) Activations++;
             ButtonHovered = ImGui.IsItemHovered();
             ButtonActive = ImGui.IsItemActive();
+            object?[] dragArgs = ["Property value", PropertyValue, 0.1f, 0f, 100000f, "%.3f", ImGuiSliderFlags.None];
+            PropertyDragFloat.Invoke(null, dragArgs);
+            PropertyValue = (float)dragArgs[1]!;
+            PropertyDragPosition = (ImGui.GetItemRectMin() + ImGui.GetItemRectMax()) * 0.5f;
+            PropertyDragHovered = ImGui.IsItemHovered();
+            PropertyDragActive = ImGui.IsItemActive();
             ImGui.BeginChild("SDL scroll test", new Vector2(220, 70), ImGuiChildFlags.Borders);
             for (int i = 0; i < 20; i++) ImGui.Text($"Scroll row {i}");
             ScrollPanelHovered = ImGui.IsWindowHovered();
@@ -261,6 +347,9 @@ internal static partial class Program
             ScrollPanelMaxY = ImGui.GetScrollMaxY();
             ScrollPanelY = ImGui.GetScrollY();
             ImGui.EndChild();
+            ImGui.InputText("Typed value", ref _typedText, 32);
+            TypedInputPosition = (ImGui.GetItemRectMin() + ImGui.GetItemRectMax()) * 0.5f;
+            TypedInputActive = ImGui.IsItemActive();
             ImGui.End();
         }
 

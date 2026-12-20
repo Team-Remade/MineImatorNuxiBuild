@@ -9,13 +9,13 @@ public partial class PropertiesPanel
     private void RenderPerformanceSettings()
     {
         ImGui.PushID("ProjectPerformance");
-        bool changed = ImGui.DragInt(Localization.Label("text.panel.properties.max_array_instances", "Maximum Array Instances"),
+        bool changed = PropertyDragInt(Localization.Label("text.panel.properties.max_array_instances", "Maximum Array Instances"),
             ref MaxArrayInstances, 1f, 1, SceneModifier.MaxInstances, "%d", ImGuiSliderFlags.AlwaysClamp);
         RegisterProjectPropertyContext(nameof(MaxArrayInstances), 1, SceneModifier.MaxInstances);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip(Localization.T("text.panel.properties.max_array_instances_help"));
 
-        changed |= ImGui.DragInt(Localization.Label("text.panel.properties.max_particles_per_spawner", "Maximum Particles per Spawner"),
+        changed |= PropertyDragInt(Localization.Label("text.panel.properties.max_particles_per_spawner", "Maximum Particles per Spawner"),
             ref MaxParticlesPerSpawner, 10f, 1, ParticlePresetSimulation.SafetyLimit, "%d", ImGuiSliderFlags.AlwaysClamp);
         RegisterProjectPropertyContext(nameof(MaxParticlesPerSpawner), 1, ParticlePresetSimulation.SafetyLimit);
         if (ImGui.IsItemHovered())

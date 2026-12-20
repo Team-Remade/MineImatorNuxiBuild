@@ -766,12 +766,12 @@ public partial class PropertiesPanel
                 if (percent)
                 {
                     float displayed = value * 100f;
-                    changed = ImGui.DragFloat("##value", ref displayed, 0.25f, min * 100f, max * 100f,
+                    changed = PropertyDragFloat("##value", ref displayed, 0.25f, min * 100f, max * 100f,
                         "%.1f%%", ImGuiSliderFlags.AlwaysClamp);
                     value = displayed / 100f;
                 }
                 else
-                    changed = ImGui.DragFloat("##value", ref value, Math.Max(0.005f, (max - min) / 400f), min, max,
+                    changed = PropertyDragFloat("##value", ref value, Math.Max(0.005f, (max - min) / 400f), min, max,
                         "%.3f", ImGuiSliderFlags.AlwaysClamp);
                 WatchControl();
                 ImGui.PopID();
@@ -958,13 +958,13 @@ public partial class PropertiesPanel
                 else if (inputs[i].Type == ShaderSocketType.Vector)
                 {
                     var vector = new Vector3(x, vy, z);
-                    changed = ImGui.DragFloat3("##value", ref vector, 0.01f, inputs[i].Min, inputs[i].Max, "%.2f");
+                    changed = PropertyDragFloat3("##value", ref vector, 0.01f, inputs[i].Min, inputs[i].Max, "%.2f");
                     (x, vy, z) = (vector.X, vector.Y, vector.Z);
                 }
                 else if (inputs[i].Percent)
                 {
                     float percent = x * 100f;
-                    changed = ImGui.DragFloat("##value", ref percent, 0.25f, inputs[i].Min * 100f, inputs[i].Max * 100f,
+                    changed = PropertyDragFloat("##value", ref percent, 0.25f, inputs[i].Min * 100f, inputs[i].Max * 100f,
                         "%.1f%%", ImGuiSliderFlags.AlwaysClamp);
                     x = percent / 100f;
                     (vy, z) = (x, x);
@@ -972,7 +972,7 @@ public partial class PropertiesPanel
                 else
                 {
                     float range = inputs[i].Max - inputs[i].Min;
-                    changed = ImGui.DragFloat("##value", ref x, Math.Max(0.005f, range / 400f), inputs[i].Min,
+                    changed = PropertyDragFloat("##value", ref x, Math.Max(0.005f, range / 400f), inputs[i].Min,
                         inputs[i].Max, "%.2f", ImGuiSliderFlags.AlwaysClamp);
                     (vy, z) = (x, x);
                 }
@@ -1350,7 +1350,7 @@ public partial class PropertiesPanel
         bool Parameter(string name, ref float value, float min, float max, float speed = 0.01f)
         {
             UiText.Disabled(Localization.DisplayText(name));
-            return ImGui.DragFloat("##" + name, ref value, speed, min, max, "%.3f", ImGuiSliderFlags.AlwaysClamp);
+            return PropertyDragFloat("##" + name, ref value, speed, min, max, "%.3f", ImGuiSliderFlags.AlwaysClamp);
         }
         bool changedParameters = false;
         if (node.Kind == ShaderNodeKind.Color)
@@ -1383,7 +1383,7 @@ public partial class PropertiesPanel
                 {
                     float percent = values[p] * 100f;
                     UiText.Disabled(Localization.DisplayText(parameter.Name));
-                    if (ImGui.DragFloat("##" + parameter.Name, ref percent, 0.25f, parameter.Min * 100f, parameter.Max * 100f,
+                    if (PropertyDragFloat("##" + parameter.Name, ref percent, 0.25f, parameter.Min * 100f, parameter.Max * 100f,
                             "%.1f%%", ImGuiSliderFlags.AlwaysClamp))
                     {
                         values[p] = percent / 100f;
@@ -1469,13 +1469,13 @@ public partial class PropertiesPanel
                     else if (socket.Type == ShaderSocketType.Vector)
                     {
                         var vector = new Vector3(x, y, z);
-                        changed = ImGui.DragFloat3("##value", ref vector, 0.01f, socket.Min, socket.Max, "%.3f");
+                        changed = PropertyDragFloat3("##value", ref vector, 0.01f, socket.Min, socket.Max, "%.3f");
                         (x, y, z) = (vector.X, vector.Y, vector.Z);
                     }
                     else if (socket.Percent)
                     {
                         float percent = x * 100f;
-                        changed = ImGui.DragFloat("##value", ref percent, 0.25f, socket.Min * 100f, socket.Max * 100f, "%.1f%%",
+                        changed = PropertyDragFloat("##value", ref percent, 0.25f, socket.Min * 100f, socket.Max * 100f, "%.1f%%",
                             ImGuiSliderFlags.AlwaysClamp);
                         x = percent / 100f;
                         (y, z) = (x, x);
@@ -1484,7 +1484,7 @@ public partial class PropertiesPanel
                     {
                         float range = socket.Max - socket.Min;
                         float speed = range <= 16 ? 0.005f : range >= 1000 ? 0.05f : 0.01f;
-                        changed = ImGui.DragFloat("##value", ref x, speed, socket.Min, socket.Max, "%.3f", ImGuiSliderFlags.AlwaysClamp);
+                        changed = PropertyDragFloat("##value", ref x, speed, socket.Min, socket.Max, "%.3f", ImGuiSliderFlags.AlwaysClamp);
                         (y, z) = (x, x);
                     }
                     if (changed) (edited, changedNode) = (ShaderGraph.WithInputValue(edited, i, x, y, z), true);

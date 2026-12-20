@@ -171,7 +171,7 @@ public partial class PropertiesPanel
                         int segments = modifier.BevelSegments;
                         bool changed = ImGui.Checkbox(Localization.DisplayLabel("Enabled"), ref enabled);
                         RegisterPropertyContext($"{prefix}.enabled");
-                        changed |= ImGui.DragFloat(Localization.Label("text.bevel.width", "Width (Local Units)"),
+                        changed |= PropertyDragFloat(Localization.Label("text.bevel.width", "Width (Local Units)"),
                             ref width, 0.01f, 0.001f, float.MaxValue, "%.3f");
                         RegisterPropertyContext($"{prefix}.width");
                         changed |= ImGui.SliderInt(Localization.Label("text.bevel.segments", "Segments"),
@@ -204,7 +204,7 @@ public partial class PropertiesPanel
                         Vector3 scale = new(modifier.ScaleX, modifier.ScaleY, modifier.ScaleZ);
                         bool changed = ImGui.Checkbox(Localization.DisplayLabel("Enabled"), ref enabled);
                         RegisterPropertyContext($"{prefix}.enabled");
-                        changed |= ImGui.DragInt(Localization.Label("text.modifier.count", "Count (Including Original)"), ref count, 1f, 1, SceneModifier.MaxInstances);
+                        changed |= PropertyDragInt(Localization.Label("text.modifier.count", "Count (Including Original)"), ref count, 1f, 1, SceneModifier.MaxInstances);
                         RegisterPropertyContext($"{prefix}.count");
                         string[] axes = ["X", "Y", "Z"];
                         bool radialEnabled = modifier.RadialEnabled;
@@ -217,7 +217,7 @@ public partial class PropertiesPanel
                             ImGui.BeginDisabled(!radialEnabled);
                             changed |= ImGui.Combo(Localization.Label("text.modifier.radial_axis", "Radial Axis"), ref radialAxis, axes, axes.Length);
                             RegisterPropertyContext($"{prefix}.radial.axis");
-                            changed |= ImGui.DragFloat(Localization.Label("text.modifier.radial_radius", "Radius"), ref radialRadius, 0.1f, 0f, float.MaxValue);
+                            changed |= PropertyDragFloat(Localization.Label("text.modifier.radial_radius", "Radius"), ref radialRadius, 0.1f, 0f, float.MaxValue);
                             RegisterPropertyContext($"{prefix}.radial.radius");
                             ImGui.EndDisabled();
                             UiText.Wrapped(Localization.T("text.modifier.radial_help"));
@@ -226,12 +226,12 @@ public partial class PropertiesPanel
                         ImGui.BeginDisabled(radialEnabled);
                         changed |= ImGui.Combo(Localization.Label("text.modifier.axis", "Axis"), ref axis, axes, axes.Length);
                         RegisterPropertyContext($"{prefix}.axis");
-                        changed |= ImGui.DragFloat(Localization.Label("text.modifier.distance", "Distance Between Copies"), ref distance, 0.1f);
+                        changed |= PropertyDragFloat(Localization.Label("text.modifier.distance", "Distance Between Copies"), ref distance, 0.1f);
                         RegisterPropertyContext($"{prefix}.distance");
                         ImGui.EndDisabled();
-                        changed |= ImGui.DragFloat3(Localization.Label("text.modifier.rotation", "Rotation Per Copy (XYZ)"), ref rotation, 0.5f);
+                        changed |= PropertyDragFloat3(Localization.Label("text.modifier.rotation", "Rotation Per Copy (XYZ)"), ref rotation, 0.5f);
                         RegisterPropertyContext($"{prefix}.rotation.x", $"{prefix}.rotation.y", $"{prefix}.rotation.z");
-                        changed |= ImGui.DragFloat3(Localization.Label("text.modifier.scale", "Scale Multiplier Per Copy (XYZ)"), ref scale, 0.01f);
+                        changed |= PropertyDragFloat3(Localization.Label("text.modifier.scale", "Scale Multiplier Per Copy (XYZ)"), ref scale, 0.01f);
                         RegisterPropertyContext($"{prefix}.scale.x", $"{prefix}.scale.y", $"{prefix}.scale.z");
                         string pathId = modifier.PathObjectId;
                         var selected = paths.FirstOrDefault(path => path.ObjectId == pathId);
@@ -394,24 +394,24 @@ public partial class PropertiesPanel
             changed |= ImGui.Checkbox(Localization.Label("text.shake.bend", "Shake Bend"), ref bend);
             RegisterPropertyContext($"{prefix}.shake.bend.enabled");
         }
-        changed |= ImGui.DragFloat(Localization.Label("text.shake.position_power", "Position Power"), ref positionPower, 0.01f, 0f, 5f, "%.2fx");
+        changed |= PropertyDragFloat(Localization.Label("text.shake.position_power", "Position Power"), ref positionPower, 0.01f, 0f, 5f, "%.2fx");
         RegisterPropertyContext($"{prefix}.shake.position_power");
-        changed |= ImGui.DragFloat(Localization.Label("text.shake.rotation_power", "Rotation Power"), ref rotationPower, 0.01f, 0f, 5f, "%.2fx");
+        changed |= PropertyDragFloat(Localization.Label("text.shake.rotation_power", "Rotation Power"), ref rotationPower, 0.01f, 0f, 5f, "%.2fx");
         RegisterPropertyContext($"{prefix}.shake.rotation_power");
         if (hasBend)
         {
-            changed |= ImGui.DragFloat(Localization.Label("text.shake.bend_power", "Bend Power"), ref bendPower, 0.01f, 0f, 5f, "%.2fx");
+            changed |= PropertyDragFloat(Localization.Label("text.shake.bend_power", "Bend Power"), ref bendPower, 0.01f, 0f, 5f, "%.2fx");
             RegisterPropertyContext($"{prefix}.shake.bend_power");
         }
-        changed |= ImGui.DragFloat(Localization.Label("text.shake.intensity", "Intensity"), ref intensity, 0.1f, 0f, float.MaxValue, "%.1f%%");
+        changed |= PropertyDragFloat(Localization.Label("text.shake.intensity", "Intensity"), ref intensity, 0.1f, 0f, float.MaxValue, "%.1f%%");
         RegisterPropertyContext($"{prefix}.shake.intensity");
-        changed |= ImGui.DragFloat(Localization.Label("text.shake.speed", "Speed"), ref speed, 0.1f, 0f, float.MaxValue, "%.1f%%");
+        changed |= PropertyDragFloat(Localization.Label("text.shake.speed", "Speed"), ref speed, 0.1f, 0f, float.MaxValue, "%.1f%%");
         RegisterPropertyContext($"{prefix}.shake.speed");
-        changed |= ImGui.DragFloat(Localization.Label("text.shake.offset", "Offset"), ref offset, 0.1f);
+        changed |= PropertyDragFloat(Localization.Label("text.shake.offset", "Offset"), ref offset, 0.1f);
         RegisterPropertyContext($"{prefix}.shake.offset");
         changed |= ImGui.Checkbox(Localization.Label("text.shake.automatic", "Automatic Offset"), ref automatic);
         RegisterPropertyContext($"{prefix}.shake.automatic.enabled");
-        changed |= ImGui.DragFloat(Localization.Label("text.shake.influence", "Keyframe Influence"), ref influence, 1f, -100f, 100f, "%.1f%%");
+        changed |= PropertyDragFloat(Localization.Label("text.shake.influence", "Keyframe Influence"), ref influence, 1f, -100f, 100f, "%.1f%%");
         RegisterPropertyContext($"{prefix}.shake.influence");
         if (changed)
         {

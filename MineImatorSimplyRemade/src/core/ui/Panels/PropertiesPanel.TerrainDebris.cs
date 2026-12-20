@@ -44,7 +44,7 @@ public partial class PropertiesPanel
         if (ImGui.Checkbox(Localization.Label("text.terrain_debris.edit_bounds", "Edit Bounds in Viewport"), ref show))
             editor.ShowHandles = show;
         RenderDebrisRegionFields(editor);
-        ImGui.DragFloat(Localization.Label("text.terrain_debris.speed", "Launch speed (blocks/sec)"),
+        PropertyDragFloat(Localization.Label("text.terrain_debris.speed", "Launch speed (blocks/sec)"),
             ref _debrisLaunchSpeed, 0.1f, 0f, 100f, "%.1f", ImGuiSliderFlags.AlwaysClamp);
         if (SpawnMenu != null && Timeline is { } timeline)
         {
@@ -77,7 +77,7 @@ public partial class PropertiesPanel
         if (spawner.TerrainDebrisImpact is { } frame)
             ImGui.TextUnformatted(Localization.Format("text.terrain_debris.impact", frame));
         float speed = debris.Speed;
-        if (ImGui.DragFloat(Localization.Label("text.terrain_debris.speed", "Launch speed (blocks/sec)"),
+        if (PropertyDragFloat(Localization.Label("text.terrain_debris.speed", "Launch speed (blocks/sec)"),
                 ref speed, 0.1f, 0f, 100f, "%.1f", ImGuiSliderFlags.AlwaysClamp) && float.IsFinite(speed))
         {
             spawner.SetPreset((debris with { Speed = speed }).CreatePreset());

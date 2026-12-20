@@ -19,11 +19,11 @@ public partial class PropertiesPanel
             bend = settings.Bend, thickness = settings.Thickness * 16;
         int substeps = settings.Substeps, iterations = settings.Iterations;
         bool collisions = settings.Collisions, self = settings.SelfCollision;
-        changed |= ImGui.DragFloat(Localization.T("text.cloth.gravity"), ref gravity, 0.1f, -1000, 1000, "%.2f", ImGuiSliderFlags.AlwaysClamp);
+        changed |= PropertyDragFloat(Localization.T("text.cloth.gravity"), ref gravity, 0.1f, -1000, 1000, "%.2f", ImGuiSliderFlags.AlwaysClamp);
         changed |= ImGui.SliderFloat(Localization.T("text.cloth.damping"), ref damping, 0, 1);
         changed |= ImGui.SliderFloat(Localization.T("text.cloth.stretch"), ref stretch, 0, 1);
         changed |= ImGui.SliderFloat(Localization.T("text.cloth.bend"), ref bend, 0, 1);
-        changed |= ImGui.DragFloat(Localization.T("text.cloth.thickness"), ref thickness, 0.01f, 0.0016f, 16, "%.3f", ImGuiSliderFlags.AlwaysClamp);
+        changed |= PropertyDragFloat(Localization.T("text.cloth.thickness"), ref thickness, 0.01f, 0.0016f, 16, "%.3f", ImGuiSliderFlags.AlwaysClamp);
         changed |= ImGui.SliderInt(Localization.T("text.cloth.substeps"), ref substeps, 1, 16);
         changed |= ImGui.SliderInt(Localization.T("text.cloth.iterations"), ref iterations, 1, 32);
         changed |= ImGui.Checkbox(Localization.T("text.cloth.collisions"), ref collisions);

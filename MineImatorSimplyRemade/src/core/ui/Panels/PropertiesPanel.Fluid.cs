@@ -21,11 +21,11 @@ public partial class PropertiesPanel
         int seed = settings.Seed;
         changed |= ImGui.InputInt("Seed", ref seed);
         float smoothing = settings.SmoothingRadius;
-        changed |= ImGui.DragFloat("Interaction Radius", ref smoothing, 0.005f, 0.02f, 2f);
+        changed |= PropertyDragFloat("Interaction Radius", ref smoothing, 0.005f, 0.02f, 2f);
         float radius = settings.ParticleRadius;
-        changed |= ImGui.DragFloat("Particle Radius", ref radius, 0.001f, 0.005f, 0.5f);
+        changed |= PropertyDragFloat("Particle Radius", ref radius, 0.001f, 0.005f, 0.5f);
         float gravity = settings.Gravity;
-        changed |= ImGui.DragFloat("Gravity", ref gravity, 0.05f, -100f, 100f);
+        changed |= PropertyDragFloat("Gravity", ref gravity, 0.05f, -100f, 100f);
         float viscosity = settings.Viscosity;
         changed |= ImGui.SliderFloat("Viscosity", ref viscosity, 0f, 1f);
         float pressure = settings.Pressure;
@@ -44,9 +44,9 @@ public partial class PropertiesPanel
         float speed = settings.SimulationSpeed;
         changed |= ImGui.SliderFloat("Simulation Speed", ref speed, 0f, 8f);
         System.Numerics.Vector3 bounds = new(settings.Bounds.x, settings.Bounds.y, settings.Bounds.z);
-        changed |= ImGui.DragFloat3("Bounds", ref bounds, 0.01f, 0.1f, 50f);
+        changed |= PropertyDragFloat3("Bounds", ref bounds, 0.01f, 0.1f, 50f);
         System.Numerics.Vector3 velocity = new(settings.InitialVelocity.x, settings.InitialVelocity.y, settings.InitialVelocity.z);
-        changed |= ImGui.DragFloat3("Initial Velocity", ref velocity, 0.01f, -100f, 100f);
+        changed |= PropertyDragFloat3("Initial Velocity", ref velocity, 0.01f, -100f, 100f);
         int renderMode = (int)settings.RenderMode;
         changed |= ImGui.Combo("Renderer", ref renderMode, ["Particles", "Fluid Surface"], 2);
         int resolution = settings.SurfaceResolution;
@@ -55,7 +55,7 @@ public partial class PropertiesPanel
         if (renderMode == (int)FluidRenderMode.Surface)
         {
             changed |= ImGui.SliderInt("Surface Resolution", ref resolution, 8, 32);
-            changed |= ImGui.DragFloat("Surface Radius", ref surfaceRadius, 0.005f, 0.02f, 2f);
+            changed |= PropertyDragFloat("Surface Radius", ref surfaceRadius, 0.005f, 0.02f, 2f);
             changed |= ImGui.SliderFloat("Surface Threshold", ref threshold, 0.01f, 0.99f);
         }
         bool interaction = settings.RigidBodyInteraction;
@@ -64,11 +64,11 @@ public partial class PropertiesPanel
         changed |= ImGui.Checkbox(Localization.T("text.rigid_body.fluid_enabled"), ref interaction);
         if (interaction)
         {
-            changed |= ImGui.DragFloat(Localization.T("text.rigid_body.fluid_density"), ref density, 10f, 0f, 100000f, "%.0f",
+            changed |= PropertyDragFloat(Localization.T("text.rigid_body.fluid_density"), ref density, 10f, 0f, 100000f, "%.0f",
                 ImGuiSliderFlags.AlwaysClamp);
-            changed |= ImGui.DragFloat(Localization.T("text.rigid_body.fluid_linear_drag"), ref linearDrag, 0.05f, 0f, 10f, "%.2f",
+            changed |= PropertyDragFloat(Localization.T("text.rigid_body.fluid_linear_drag"), ref linearDrag, 0.05f, 0f, 10f, "%.2f",
                 ImGuiSliderFlags.AlwaysClamp);
-            changed |= ImGui.DragFloat(Localization.T("text.rigid_body.fluid_angular_drag"), ref angularDrag, 0.05f, 0f, 10f, "%.2f",
+            changed |= PropertyDragFloat(Localization.T("text.rigid_body.fluid_angular_drag"), ref angularDrag, 0.05f, 0f, 10f, "%.2f",
                 ImGuiSliderFlags.AlwaysClamp);
             UiText.Wrapped(Localization.T("text.rigid_body.fluid_help"));
         }

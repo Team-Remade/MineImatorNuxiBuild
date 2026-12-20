@@ -24,6 +24,7 @@ public static unsafe class SdlPlatform
     private static delegate* unmanaged[Cdecl]<int, float*, float*, float*, int> _getDisplayDpi;
     private static delegate* unmanaged[Cdecl]<int*, int*, uint> _getGlobalMouseState;
     private static delegate* unmanaged[Cdecl]<int, int, int> _warpMouseGlobal;
+    private static delegate* unmanaged[Cdecl]<int, int> _setRelativeMouseMode;
     private static delegate* unmanaged[Cdecl]<IntPtr> _getKeyboardFocus;
     private static delegate* unmanaged[Cdecl]<IntPtr> _getMouseFocus;
     private static delegate* unmanaged[Cdecl]<void> _startTextInput;
@@ -88,6 +89,7 @@ public static unsafe class SdlPlatform
         _getDisplayDpi = (delegate* unmanaged[Cdecl]<int, float*, float*, float*, int>)Export<byte>("SDL_GetDisplayDPI");
         _getGlobalMouseState = (delegate* unmanaged[Cdecl]<int*, int*, uint>)Export<byte>("SDL_GetGlobalMouseState");
         _warpMouseGlobal = (delegate* unmanaged[Cdecl]<int, int, int>)Export<byte>("SDL_WarpMouseGlobal");
+        _setRelativeMouseMode = (delegate* unmanaged[Cdecl]<int, int>)Export<byte>("SDL_SetRelativeMouseMode");
         _getKeyboardFocus = (delegate* unmanaged[Cdecl]<IntPtr>)Export<byte>("SDL_GetKeyboardFocus");
         _getMouseFocus = (delegate* unmanaged[Cdecl]<IntPtr>)Export<byte>("SDL_GetMouseFocus");
         _startTextInput = (delegate* unmanaged[Cdecl]<void>)Export<byte>("SDL_StartTextInput");
@@ -358,6 +360,11 @@ public static unsafe class SdlPlatform
         Sdl2Native.SDL_WarpMouseInWindow(window, screenX - x, screenY - y);
     }
 
+    public static void WarpMouseInWindow(IntPtr window, int x, int y)
+    {
+        if (window != IntPtr.Zero) Sdl2Native.SDL_WarpMouseInWindow(window, x, y);
+    }
+
     /// <summary>Relative motion accumulated since the previous call, used while the cursor is captured.</summary>
     public static (int X, int Y) TakeRelativeMouseMotion()
     {
@@ -366,7 +373,10 @@ public static unsafe class SdlPlatform
         return (x, y);
     }
 
-    public static void SetRelativeMouseMode(bool enabled) => Sdl2Native.SDL_SetRelativeMouseMode(enabled);
+    public static bool TrySetRelativeMouseMode(bool enabled) =>
+        _setRelativeMouseMode != null && _setRelativeMouseMode(enabled ? 1 : 0) == 0;
+
+    public static void SetRelativeMouseMode(bool enabled) => TrySetRelativeMouseMode(enabled);
 
     public static void StartTextInput()
     {

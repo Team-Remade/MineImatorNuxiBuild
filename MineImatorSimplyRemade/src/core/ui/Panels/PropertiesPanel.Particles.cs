@@ -41,7 +41,7 @@ public partial class PropertiesPanel
         }
         RegisterPropertyContext("particle.freeze");
         float speed = spawner.SimulationSpeed;
-        if (ImGui.DragFloat(Localization.Label("text.common.simulation_speed", "Simulation Speed"),
+        if (PropertyDragFloat(Localization.Label("text.common.simulation_speed", "Simulation Speed"),
                 ref speed, 0.01f, 0, 100))
         {
             spawner.SimulationSpeed = speed;
@@ -108,7 +108,7 @@ public partial class PropertiesPanel
             ImGui.EndCombo();
         }
         float force = spawner.AttractorForce;
-        if (ImGui.DragFloat(Localization.Label("text.particles.attractor_force", "Attractor Force"),
+        if (PropertyDragFloat(Localization.Label("text.particles.attractor_force", "Attractor Force"),
                 ref force, 0.01f, 0, 10000))
         {
             spawner.AttractorForce = force;
@@ -200,7 +200,7 @@ public partial class PropertiesPanel
         if (target?.Preset?["particles"] is JsonObject settings && ParticlePreset.Flag(settings, "spawn_constant", true))
         {
             float seconds = ParticlePreset.Number(type, ParticlePreset.DeathDurationKey, 1);
-            if (ImGui.DragFloat(Localization.Label("text.particles.follow_up_duration", "Follow-up emission (seconds)"),
+            if (PropertyDragFloat(Localization.Label("text.particles.follow_up_duration", "Follow-up emission (seconds)"),
                     ref seconds, 0.05f, 0.05f, 10, "%.2f", ImGuiSliderFlags.AlwaysClamp))
             {
                 type[ParticlePreset.DeathDurationKey] = seconds;
@@ -252,7 +252,7 @@ public partial class PropertiesPanel
                         else
                         {
                             float number = array[index]?.GetValue<float>() ?? 0;
-                            if (ImGui.DragFloat("XYZ"[index].ToString(), ref number, 0.1f))
+                            if (PropertyDragFloat("XYZ"[index].ToString(), ref number, 0.1f))
                             {
                                 array[index] = number;
                                 changed = true;
@@ -276,7 +276,7 @@ public partial class PropertiesPanel
                 }
                 else if (value.TryGetValue<float>(out float number))
                 {
-                    if (ImGui.DragFloat(label, ref number, 0.05f)) { obj[key] = number; changed = true; }
+                    if (PropertyDragFloat(label, ref number, 0.05f)) { obj[key] = number; changed = true; }
                 }
                 else if (value.TryGetValue<string>(out string? text))
                 {

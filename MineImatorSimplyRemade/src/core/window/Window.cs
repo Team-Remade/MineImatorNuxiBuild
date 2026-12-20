@@ -16,6 +16,7 @@ namespace MineImatorSimplyRemade.core.window;
 
 public class Window : IDisposable
 {
+    private static Window? _renderingUiWindow;
     [StructLayout(LayoutKind.Explicit, Size = 56)]
     private struct SdlPreciseMouseWheelFields
     {
@@ -34,6 +35,12 @@ public class Window : IDisposable
     private ImageResult? _icon;
     private bool _shouldClose;
     private bool _globalEventsRegistered;
+    private bool _propertyValueDragRequested;
+    private bool _propertyValueMouseCaptured;
+    private bool _propertyDragStartPositionValid;
+    private System.Numerics.Vector2 _propertyDragMousePosition;
+    private System.Numerics.Vector2 _propertyDragStartMousePosition;
+    private System.Numerics.Vector2 _propertyDragRestoreMousePosition;
     private readonly Action<SDL_Event> _windowEventTarget;
     private readonly Action<SDL_Event> _globalEventTarget;
     public int WindowWidth, WindowHeight;
@@ -310,7 +317,17 @@ public class Window : IDisposable
             ImGui.NewFrame();
         }
 
-        RenderUi();
+        _propertyValueDragRequested = false;
+        _renderingUiWindow = this;
+        try
+        {
+            RenderUi();
+        }
+        finally
+        {
+            _renderingUiWindow = null;
+            UpdatePropertyValueMouseCapture();
+        }
 
         using (FrameProfiler.Shared.Measure(ProfileStage.ImGuiDraw))
         {
@@ -349,8 +366,95 @@ public class Window : IDisposable
             _glContext.SwapBuffers();
     }
 
+    internal static void ObservePropertyValueDrag()
+    {
+        Window? window = _renderingUiWindow;
+        if (window == null) return;
+
+        bool mouseDown = ImGui.IsMouseDown(ImGuiMouseButton.Left);
+        bool itemActive = ImGui.IsItemActive();
+        if (!mouseDown)
+        {
+            window._propertyDragStartPositionValid = false;
+            return;
+        }
+
+        if (!itemActive || ImGui.GetIO().WantTextInput)
+        {
+            if (!window._propertyValueMouseCaptured)
+                window._propertyDragStartPositionValid = false;
+            return;
+        }
+
+        if (!window._propertyValueMouseCaptured && !ImGui.IsMouseDragging(ImGuiMouseButton.Left))
+        {
+            if (!window._propertyDragStartPositionValid)
+            {
+                window._propertyDragStartMousePosition = ImGui.GetIO().MousePos;
+                window._propertyDragStartPositionValid = true;
+            }
+            return;
+        }
+
+        if (!ImGui.IsMouseDragging(ImGuiMouseButton.Left)) return;
+
+        if (!window._propertyDragStartPositionValid)
+        {
+            window._propertyDragStartMousePosition = ImGui.GetIO().MousePos;
+            window._propertyDragStartPositionValid = true;
+        }
+        window._propertyValueDragRequested = true;
+    }
+
+    private void UpdatePropertyValueMouseCapture()
+    {
+        if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            _propertyDragStartPositionValid = false;
+
+        bool freeFlyActive = MineImatorSimplyRemade.core.Input.IsAnyFreeFlyActive;
+        bool hasFocus = SdlPlatform.HasInputFocus(windowHandle.SdlWindowHandle);
+        bool captureRequested = _propertyValueDragRequested && ImGui.IsMouseDown(ImGuiMouseButton.Left) &&
+                                !freeFlyActive && hasFocus;
+
+        if (_propertyValueMouseCaptured)
+        {
+            if (!captureRequested)
+                EndPropertyValueMouseCapture(restoreCursor: hasFocus && !freeFlyActive);
+            return;
+        }
+
+        if (!captureRequested) return;
+
+        var io = ImGui.GetIO();
+        _propertyDragMousePosition = io.MousePos;
+        System.Numerics.Vector2 restorePosition = _propertyDragStartPositionValid
+            ? _propertyDragStartMousePosition
+            : io.MousePos;
+        _propertyDragRestoreMousePosition = restorePosition - ImGui.GetMainViewport().Pos;
+        if (!SdlPlatform.TrySetRelativeMouseMode(true)) return;
+
+        SdlPlatform.TakeRelativeMouseMotion();
+        _propertyValueMouseCaptured = true;
+        _propertyDragStartPositionValid = false;
+    }
+
+    private void EndPropertyValueMouseCapture(bool restoreCursor)
+    {
+        if (!_propertyValueMouseCaptured) return;
+
+        _propertyValueMouseCaptured = false;
+        _propertyDragStartPositionValid = false;
+        if (!MineImatorSimplyRemade.core.Input.IsAnyFreeFlyActive && !SdlPlatform.TrySetRelativeMouseMode(false))
+            Console.Error.WriteLine($"[Input] Could not release property-value mouse capture: {SdlPlatform.GetError()}");
+
+        if (restoreCursor && !MineImatorSimplyRemade.core.Input.IsAnyFreeFlyActive)
+            SdlPlatform.WarpMouseInWindow(windowHandle.SdlWindowHandle,
+                (int)_propertyDragRestoreMousePosition.X, (int)_propertyDragRestoreMousePosition.Y);
+    }
+
     private void RestoreOpenGlPresentation()
     {
+        EndPropertyValueMouseCapture(restoreCursor: true);
         Sdl2Window old = windowHandle;
         IntPtr oldHandle = old.SdlWindowHandle;
         bool visible = SdlPlatform.IsWindowVisible(oldHandle);
@@ -388,6 +492,7 @@ public class Window : IDisposable
         if (ImGuiContext.Handle == null)
             return;
 
+        EndPropertyValueMouseCapture(restoreCursor: true);
         if (_presenter == null) _glContext.MakeCurrent();
         ImGui.SetCurrentContext(ImGuiContext);
         ImGuiImplSDL2.SetCurrentContext(ImGuiContext);
@@ -491,6 +596,7 @@ public class Window : IDisposable
         // Switching to this window's own context first (and restoring whatever
         // was current afterward) makes cleanup target the right objects
         // regardless of what the caller forgot to do.
+        EndPropertyValueMouseCapture(restoreCursor: true);
         IntPtr previousContext = SdlGlContext.CurrentContext;
         IntPtr previousWindow = SdlPlatform.CurrentGlWindow;
         _glContext.MakeCurrent();
@@ -515,6 +621,8 @@ public class Window : IDisposable
         {
             SDL_WindowEvent windowEvent = Unsafe.As<SDL_Event, SDL_WindowEvent>(ref ev);
             if (windowEvent.@event == SDL_WindowEventID.Close) _shouldClose = true;
+            else if (windowEvent.@event == SDL_WindowEventID.FocusLost)
+                EndPropertyValueMouseCapture(restoreCursor: false);
             else if (windowEvent.@event is SDL_WindowEventID.Resized or SDL_WindowEventID.SizeChanged)
                 UpdateWindowSize();
         }
@@ -537,6 +645,18 @@ public class Window : IDisposable
         ImGuiContextPtr previous = ImGui.GetCurrentContext();
         ImGui.SetCurrentContext(ImGuiContext);
         ImGuiImplSDL2.SetCurrentContext(ImGuiContext);
+        if (_propertyValueMouseCaptured && ev.type == SDL_EventType.MouseMotion)
+        {
+            SDL_MouseMotionEvent motion = Unsafe.As<SDL_Event, SDL_MouseMotionEvent>(ref ev);
+            _propertyDragMousePosition += new System.Numerics.Vector2(motion.xrel, motion.yrel);
+            ImGui.GetIO().AddMousePosEvent(_propertyDragMousePosition.X, _propertyDragMousePosition.Y);
+            if (previous != ImGuiContext)
+            {
+                ImGui.SetCurrentContext(previous);
+                ImGuiImplSDL2.SetCurrentContext(previous);
+            }
+            return;
+        }
         if (!SdlPlatform.SupportsPreciseMouseWheel && ev.type == SDL_EventType.MouseWheel)
         {
             ref SDL_MouseWheelEvent wheel = ref Unsafe.As<SDL_Event, SDL_MouseWheelEvent>(ref ev);

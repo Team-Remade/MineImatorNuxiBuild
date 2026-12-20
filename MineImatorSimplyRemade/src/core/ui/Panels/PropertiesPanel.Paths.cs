@@ -21,7 +21,7 @@ public partial class PropertiesPanel
             int detail = settings.Detail, shape = (int)settings.Shape;
             bool changed = ImGui.Checkbox(Localization.Label("text.path.closed", "Closed"), ref closed);
             changed |= ImGui.Checkbox(Localization.Label("text.path.smooth", "Smooth"), ref smooth);
-            changed |= ImGui.DragInt(Localization.Label("text.path.detail", "Detail"), ref detail, 0.25f, 1, 64);
+            changed |= PropertyDragInt(Localization.Label("text.path.detail", "Detail"), ref detail, 0.25f, 1, 64);
             string[] shapes = [Localization.T("text.path.none"), Localization.T("text.path.flat"), Localization.T("text.path.tube")];
             changed |= ImGui.Combo(Localization.Label("text.path.shape", "Shape"), ref shape, shapes, shapes.Length);
             settings = settings with { Closed = closed, Smooth = smooth, Detail = detail, Shape = (PathShape)shape };
@@ -31,17 +31,17 @@ public partial class PropertiesPanel
                 bool invert = settings.Invert, smoothSegments = settings.SmoothSegments;
                 bool smoothRing = settings.SmoothRing, mapped = settings.MappedTexture;
                 int sides = settings.Sides;
-                changed |= ImGui.DragFloat(Localization.Label("text.path.radius", "Radius"), ref radius, 0.1f, 0.01f, 16000f);
+                changed |= PropertyDragFloat(Localization.Label("text.path.radius", "Radius"), ref radius, 0.1f, 0.01f, 16000f);
                 changed |= ImGui.Checkbox(Localization.Label("text.path.invert", "Invert"), ref invert);
                 changed |= ImGui.Checkbox(Localization.Label("text.path.smooth_segments", "Smooth Segments"), ref smoothSegments);
                 if (shape == (int)PathShape.Tube)
                 {
                     changed |= ImGui.Checkbox(Localization.Label("text.path.smooth_ring", "Smooth Ring"), ref smoothRing);
-                    changed |= ImGui.DragInt(Localization.Label("text.path.sides", "Tube Sides"), ref sides, 0.25f, 3, 32);
+                    changed |= PropertyDragInt(Localization.Label("text.path.sides", "Tube Sides"), ref sides, 0.25f, 3, 32);
                 }
                 changed |= ImGui.Checkbox(Localization.Label("text.path.mapped", "Fit Texture to Path"), ref mapped);
                 if (!mapped)
-                    changed |= ImGui.DragFloat(Localization.Label("text.path.texture_length", "Texture Length"), ref textureLength, 0.1f, 0.01f, 16000f);
+                    changed |= PropertyDragFloat(Localization.Label("text.path.texture_length", "Texture Length"), ref textureLength, 0.1f, 0.01f, 16000f);
                 settings = settings with { Radius = Math.Clamp(radius, 0.01f, 16000f) / 16f,
                     Invert = invert, SmoothSegments = smoothSegments, SmoothRing = smoothRing, Sides = sides,
                     MappedTexture = mapped, TextureLength = Math.Clamp(textureLength, 0.01f, 16000f) / 16f };
@@ -82,14 +82,14 @@ public partial class PropertiesPanel
         {
             if (!ImGui.CollapsingHeader(Localization.Label("text.path.point", "Path Point"), ImGuiTreeNodeFlags.DefaultOpen)) return;
             float angle = controlPoint.PathPointAngle, scale = controlPoint.PathPointScale;
-            if (ImGui.DragFloat(Localization.Label("text.path.angle", "Point Angle"), ref angle, 0.5f))
+            if (PropertyDragFloat(Localization.Label("text.path.angle", "Point Angle"), ref angle, 0.5f))
             {
                 controlPoint.PathPointAngle = angle;
                 Timeline?.RecordAutoKeyframe(controlPoint, "path_point.angle");
                 ProjectManager.Instance.SetDirty(true);
             }
             RegisterPropertyContext("path_point.angle");
-            if (ImGui.DragFloat(Localization.Label("text.path.scale", "Point Scale"), ref scale, 0.01f, 0f, 100f))
+            if (PropertyDragFloat(Localization.Label("text.path.scale", "Point Scale"), ref scale, 0.01f, 0f, 100f))
             {
                 controlPoint.PathPointScale = Math.Clamp(scale, 0f, 100f);
                 Timeline?.RecordAutoKeyframe(controlPoint, "path_point.scale");
@@ -148,7 +148,7 @@ public partial class PropertiesPanel
             (selected == null || selected.Length <= 0f || !owner.IsFollowingPath))
             UiText.Wrapped(Localization.T("text.path.unavailable"));
         float offset = owner.PathFollowOffset * 16f;
-        if (ImGui.DragFloat(Localization.Label("text.path.offset", "Path Offset"), ref offset, 0.1f))
+        if (PropertyDragFloat(Localization.Label("text.path.offset", "Path Offset"), ref offset, 0.1f))
         {
             try
             {

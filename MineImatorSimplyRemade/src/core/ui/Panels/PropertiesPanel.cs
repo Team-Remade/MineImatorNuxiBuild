@@ -232,6 +232,54 @@ public partial class PropertiesPanel : UiPanel
     public int GetFramerate()        => _framerate;
     public string GetRenderMode() => _renderMode;
 
+    private static bool PropertyDragFloat(string label, ref float value, float speed = 1f, float min = 0f,
+        float max = 0f, string? format = null, ImGuiSliderFlags flags = ImGuiSliderFlags.None)
+    {
+        bool changed = ImGui.DragFloat(label, ref value, speed, min, max, format ?? "%.3f", flags);
+        MineImatorSimplyRemade.core.window.Window.ObservePropertyValueDrag();
+        return changed;
+    }
+
+    private static bool PropertyDragInt(string label, ref int value, float speed = 1f, int min = 0,
+        int max = 0, string? format = null, ImGuiSliderFlags flags = ImGuiSliderFlags.None)
+    {
+        bool changed = ImGui.DragInt(label, ref value, speed, min, max, format ?? "%d", flags);
+        MineImatorSimplyRemade.core.window.Window.ObservePropertyValueDrag();
+        return changed;
+    }
+
+    private static bool PropertyDragFloat2(string label, ref Vector2 value, float speed = 1f, float min = 0f,
+        float max = 0f, string? format = null, ImGuiSliderFlags flags = ImGuiSliderFlags.None)
+    {
+        bool changed = ImGui.DragFloat2(label, ref value, speed, min, max, format ?? "%.3f", flags);
+        MineImatorSimplyRemade.core.window.Window.ObservePropertyValueDrag();
+        return changed;
+    }
+
+    private static unsafe bool PropertyDragFloat2(string label, float* value, float speed = 1f, float min = 0f,
+        float max = 0f, string? format = null, ImGuiSliderFlags flags = ImGuiSliderFlags.None)
+    {
+        bool changed = ImGui.DragFloat2(label, value, speed, min, max, format ?? "%.3f", flags);
+        MineImatorSimplyRemade.core.window.Window.ObservePropertyValueDrag();
+        return changed;
+    }
+
+    private static bool PropertyDragFloat3(string label, ref Vector3 value, float speed = 1f, float min = 0f,
+        float max = 0f, string? format = null, ImGuiSliderFlags flags = ImGuiSliderFlags.None)
+    {
+        bool changed = ImGui.DragFloat3(label, ref value, speed, min, max, format ?? "%.3f", flags);
+        MineImatorSimplyRemade.core.window.Window.ObservePropertyValueDrag();
+        return changed;
+    }
+
+    private static unsafe bool PropertyDragFloat3(string label, float* value, float speed = 1f, float min = 0f,
+        float max = 0f, string? format = null, ImGuiSliderFlags flags = ImGuiSliderFlags.None)
+    {
+        bool changed = ImGui.DragFloat3(label, value, speed, min, max, format ?? "%.3f", flags);
+        MineImatorSimplyRemade.core.window.Window.ObservePropertyValueDrag();
+        return changed;
+    }
+
     private static bool InputFloatEditor(string label, ref float value, float speed, float min, float max, string? format = null)
     {
         if (ImGui.GetIO().WantTextInput)
@@ -259,7 +307,7 @@ public partial class PropertiesPanel : UiPanel
 
         value = SanitizeFloatValue(value, min, max);
 
-        bool changedByDrag = ImGui.DragFloat(
+        bool changedByDrag = PropertyDragFloat(
             Localization.DisplayLabel(label),
             ref value,
             speed,
@@ -300,7 +348,7 @@ public partial class PropertiesPanel : UiPanel
 
         value = SanitizeIntValue(value, min, max);
 
-        bool changedByDrag = ImGui.DragInt(
+        bool changedByDrag = PropertyDragInt(
             Localization.DisplayLabel(label),
             ref value,
             step,
@@ -1963,7 +2011,7 @@ public partial class PropertiesPanel : UiPanel
                                 }
                                 RegisterPropertyContext($"{prefix}.source_rotation_axis.{component}");
                                 float bendOffset = constraint.Offset[axis];
-                                if (ImGui.DragFloat(Localization.DisplayLabel("Offset (degrees)"), ref bendOffset, 0.1f))
+                                if (PropertyDragFloat(Localization.DisplayLabel("Offset (degrees)"), ref bendOffset, 0.1f))
                                 {
                                     vec3 offset = constraint.Offset;
                                     offset[axis] = bendOffset;
@@ -1978,7 +2026,7 @@ public partial class PropertiesPanel : UiPanel
                         if (constraint.Type == CopyConstraintType.RotationToBend)
                         {
                             float multiplier = constraint.RotationMultiplier;
-                            if (ImGui.DragFloat(Localization.DisplayLabel("Rotation Multiplier"), ref multiplier, 0.01f))
+                            if (PropertyDragFloat(Localization.DisplayLabel("Rotation Multiplier"), ref multiplier, 0.01f))
                             {
                                 constraint.RotationMultiplier = multiplier;
                                 Changed("rotation_multiplier");
@@ -1994,7 +2042,7 @@ public partial class PropertiesPanel : UiPanel
                         var offset = new Vector3(constraint.Offset.x, constraint.Offset.y, constraint.Offset.z) * factor;
                         string offsetLabel = constraint.Type == CopyConstraintType.Position ? "Offset (pixels)"
                             : constraint.Type is CopyConstraintType.Rotation or CopyConstraintType.Bend or CopyConstraintType.LookAt ? "Offset (degrees)" : "Offset";
-                        if (ImGui.DragFloat3(Localization.DisplayLabel(offsetLabel), ref offset, 0.1f))
+                        if (PropertyDragFloat3(Localization.DisplayLabel(offsetLabel), ref offset, 0.1f))
                         {
                             constraint.Offset = new vec3(offset.X, offset.Y, offset.Z) / factor;
                             foreach (string axis in new[] { "x", "y", "z" }) Changed($"offset.{axis}");
@@ -2192,7 +2240,7 @@ public partial class PropertiesPanel : UiPanel
                     }
                     RegisterPropertyContext($"constraint.{i}.ik.influence");
                     float poleAngle = ik.PoleAngle;
-                    if (ImGui.DragFloat(Localization.DisplayLabel("Pole Angle"), ref poleAngle, 0.5f, -360f, 360f, Localization.T("text.panel.properties.ik_angle_format")))
+                    if (PropertyDragFloat(Localization.DisplayLabel("Pole Angle"), ref poleAngle, 0.5f, -360f, 360f, Localization.T("text.panel.properties.ik_angle_format")))
                     {
                         ik.PoleAngle = poleAngle;
                         Timeline?.RecordAutoKeyframe(bone, $"constraint.{i}.ik.pole_angle");
@@ -2265,7 +2313,7 @@ public partial class PropertiesPanel : UiPanel
                 if (bone.EndOffset is vec3 end)
                 {
                     var value = new Vector3(end.x, end.y, end.z) * 16f;
-                    if (ImGui.DragFloat3(Localization.DisplayLabel("End Offset"), ref value, 0.1f))
+                    if (PropertyDragFloat3(Localization.DisplayLabel("End Offset"), ref value, 0.1f))
                     {
                         bone.EndOffset = new vec3(value.X, value.Y, value.Z) / 16f;
                         foreach (string axis in new[] { "x", "y", "z" })
@@ -2721,7 +2769,7 @@ public partial class PropertiesPanel : UiPanel
             {
                 skyChanged |= EnvironmentTextureSelector();
                 fixed (float* rotation = SkyRotation)
-                    skyChanged |= ImGui.DragFloat3(Localization.Label("text.panel.properties.sky_rotation", "Sky Rotation (XYZ)"), rotation, 0.25f, -360f, 360f);
+                    skyChanged |= PropertyDragFloat3(Localization.Label("text.panel.properties.sky_rotation", "Sky Rotation (XYZ)"), rotation, 0.25f, -360f, 360f);
                 RegisterBackgroundKeyframeContext(nameof(SkyRotation));
                 if (SkyMode == "box")
                 {
@@ -2781,11 +2829,11 @@ public partial class PropertiesPanel : UiPanel
                 RegisterBackgroundKeyframeContext(nameof(MoonPhase));
                 skyChanged |= InputFloatEditor("Sun Size (degrees)", ref SunSize, 0.1f, 0.1f, 90f);
                 RegisterBackgroundKeyframeContext(nameof(SunSize));
-                fixed (float* value = SunAngle) skyChanged |= ImGui.DragFloat3(Localization.Label("text.panel.properties.sun_angle_xyz", "Sun Angle (XYZ)"), value, 0.25f, -360f, 360f);
+                fixed (float* value = SunAngle) skyChanged |= PropertyDragFloat3(Localization.Label("text.panel.properties.sun_angle_xyz", "Sun Angle (XYZ)"), value, 0.25f, -360f, 360f);
                 RegisterBackgroundKeyframeContext(nameof(SunAngle));
                 skyChanged |= InputFloatEditor("Moon Size (degrees)", ref MoonSize, 0.1f, 0.1f, 90f);
                 RegisterBackgroundKeyframeContext(nameof(MoonSize));
-                fixed (float* value = MoonAngle) skyChanged |= ImGui.DragFloat3(Localization.Label("text.panel.properties.moon_angle_xyz", "Moon Angle (XYZ)"), value, 0.25f, -360f, 360f);
+                fixed (float* value = MoonAngle) skyChanged |= PropertyDragFloat3(Localization.Label("text.panel.properties.moon_angle_xyz", "Moon Angle (XYZ)"), value, 0.25f, -360f, 360f);
                 RegisterBackgroundKeyframeContext(nameof(MoonAngle));
                 skyChanged |= SkyColorEditor("Sun Fill Light", SunFillLightColor);
                 skyChanged |= InputFloatEditor("Sun Fill Strength", ref SunFillLightStrength, 0.01f, 0f, 5f);
@@ -2819,7 +2867,7 @@ public partial class PropertiesPanel : UiPanel
                 }
                 skyChanged |= InputFloatEditor("Cloud Speed", ref CloudSpeed, 1f, -10000f, 10000f, "%.0f px/s");
                 RegisterBackgroundKeyframeContext(nameof(CloudSpeed));
-                fixed (float* value = CloudOffset) skyChanged |= ImGui.DragFloat2(Localization.Label("text.panel.properties.cloud_offset", "Cloud Offset"), value, 1f, -100000f, 100000f, "%.0f px");
+                fixed (float* value = CloudOffset) skyChanged |= PropertyDragFloat2(Localization.Label("text.panel.properties.cloud_offset", "Cloud Offset"), value, 1f, -100000f, 100000f, "%.0f px");
                 RegisterBackgroundKeyframeContext(nameof(CloudOffset));
                 skyChanged |= InputFloatEditor("Cloud Height", ref CloudHeight, 1f, 0f, 100000f, "%.0f px");
                 RegisterBackgroundKeyframeContext(nameof(CloudHeight));
@@ -3507,7 +3555,7 @@ public partial class PropertiesPanel : UiPanel
             changed |= PercentageSlider("Color Threshold##sss", ref SubsurfaceColorThreshold, 0f, 100f);
             RegisterProjectPropertyContext(nameof(SubsurfaceColorThreshold), 0, 1);
             fixed (float* sssRadius = SubsurfaceRadiusRgb)
-                changed |= ImGui.DragFloat3(Localization.Label("text.panel.properties.radius_rgb", "Radius RGB##sss"), sssRadius, 0.01f, 0f, 8f, "%.3f");
+                changed |= PropertyDragFloat3(Localization.Label("text.panel.properties.radius_rgb", "Radius RGB##sss"), sssRadius, 0.01f, 0f, 8f, "%.3f");
             RegisterProjectPropertyContext(nameof(SubsurfaceRadiusRgb), 0, 8);
             if (ImGui.TreeNode("Highlights##sss"))
             {
@@ -4311,7 +4359,7 @@ public partial class PropertiesPanel : UiPanel
                 }
 
                 int subdivisions = _currentObject.PrimitivePlaneSubdivisions;
-                if (ImGui.DragInt(Localization.DisplayLabel("Subdivisions##planeSubdivisions"), ref subdivisions,
+                if (PropertyDragInt(Localization.DisplayLabel("Subdivisions##planeSubdivisions"), ref subdivisions,
                         1f, 1, 256))
                 {
                     _currentObject.PrimitivePlaneSubdivisions = Math.Clamp(subdivisions, 1, 256);
@@ -4333,8 +4381,8 @@ public partial class PropertiesPanel : UiPanel
             int segments = _currentObject.PrimitiveSphereSegments;
             int rings = _currentObject.PrimitiveSphereRings;
             bool changed = ImGui.Checkbox(Localization.Label("text.common.smooth_shading", "Smooth Shading##sphereSmooth"), ref smooth);
-            changed |= ImGui.DragInt(Localization.Label("text.common.segments", "Segments##sphereSegments"), ref segments, 1f, 3, 256);
-            changed |= ImGui.DragInt(Localization.Label("text.common.rings", "Rings##sphereRings"), ref rings, 1f, 2, 254);
+            changed |= PropertyDragInt(Localization.Label("text.common.segments", "Segments##sphereSegments"), ref segments, 1f, 3, 256);
+            changed |= PropertyDragInt(Localization.Label("text.common.rings", "Rings##sphereRings"), ref rings, 1f, 2, 254);
 
             if (changed)
             {
@@ -4358,16 +4406,16 @@ public partial class PropertiesPanel : UiPanel
             bool smooth = _currentObject.PrimitiveRadialSmooth;
             bool closed = _currentObject.PrimitiveRadialClosed;
             bool mapped = _currentObject.PrimitiveRadialMapped;
-            bool changed = ImGui.DragInt(Localization.DisplayLabel("Detail##radialSegments"), ref segments, 1f, 3, 256);
+            bool changed = PropertyDragInt(Localization.DisplayLabel("Detail##radialSegments"), ref segments, 1f, 3, 256);
             changed |= ImGui.Checkbox(Localization.Label("text.common.smooth_shading", "Smooth Shading##radialSmooth"), ref smooth);
             float torusMajor = _currentObject.PrimitiveTorusMajorRadius;
             float torusMinor = _currentObject.PrimitiveTorusMinorRadius;
             bool isTorus = _currentObject.ObjectType == "Torus";
             if (isTorus)
             {
-                changed |= ImGui.DragFloat(Localization.DisplayLabel("Major Radius##torusMajor"),
+                changed |= PropertyDragFloat(Localization.DisplayLabel("Major Radius##torusMajor"),
                     ref torusMajor, 0.01f, 0f, 5f);
-                changed |= ImGui.DragFloat(Localization.DisplayLabel("Minor Radius##torusMinor"),
+                changed |= PropertyDragFloat(Localization.DisplayLabel("Minor Radius##torusMinor"),
                     ref torusMinor, 0.01f, 0f, 5f);
             }
             bool mappedChanged = false;
@@ -4406,9 +4454,9 @@ public partial class PropertiesPanel : UiPanel
             int subdivision = _currentObject.PrimitiveIcosphereSubdivision;
             float morph = _currentObject.PrimitiveIcosphereMorph;
             bool smooth = _currentObject.PrimitiveSphereSmooth;
-            bool changed = ImGui.DragInt(Localization.DisplayLabel("Subdivision##icosphereSubdivision"),
+            bool changed = PropertyDragInt(Localization.DisplayLabel("Subdivision##icosphereSubdivision"),
                 ref subdivision, 1f, 0, 5);
-            changed |= ImGui.DragFloat(Localization.DisplayLabel("Morph##icosphereMorph"), ref morph, 0.01f, -2f, 5f);
+            changed |= PropertyDragFloat(Localization.DisplayLabel("Morph##icosphereMorph"), ref morph, 0.01f, -2f, 5f);
             changed |= ImGui.Checkbox(Localization.Label("text.common.smooth_shading", "Smooth Shading##icosphereSmooth"),
                 ref smooth);
             if (changed)
@@ -4497,7 +4545,7 @@ public partial class PropertiesPanel : UiPanel
             if (ImGui.Checkbox(Localization.Label("text.panel.properties.font_antialiasing", "Font Antialiasing"), ref antialiasing))
             { _currentObject.TextMeshAntialiasing = antialiasing; Timeline?.RecordAutoKeyframe(_currentObject, "text.antialiasing"); rebuild = true; }
             if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) { _ctxPropertyPath = "text.antialiasing"; _openPropContextMenu = true; }
-            if (ImGui.DragFloat(Localization.Label("text.panel.properties.font_size", "Font Size"), ref fontSize, 1f, 1f, 512f, "%.1f"))
+            if (PropertyDragFloat(Localization.Label("text.panel.properties.font_size", "Font Size"), ref fontSize, 1f, 1f, 512f, "%.1f"))
             { _currentObject.TextMeshFontSize = Math.Clamp(fontSize, 1f, 512f); Timeline?.RecordAutoKeyframe(_currentObject, "text.font_size"); rebuild = true; }
             if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) { _ctxPropertyPath = "text.font_size"; _openPropContextMenu = true; }
             if (ImGui.Checkbox(Localization.Label("text.panel.properties.outline", "Outline"), ref outlineEnabled))
@@ -4512,7 +4560,7 @@ public partial class PropertiesPanel : UiPanel
                     Timeline?.RecordAutoKeyframe(_currentObject, "text.outline.b"); Timeline?.RecordAutoKeyframe(_currentObject, "text.outline.a"); rebuild = true;
                 }
                 RegisterPropertyContext("text.outline.r", "text.outline.g", "text.outline.b", "text.outline.a");
-                if (ImGui.DragFloat(Localization.Label("text.panel.properties.outline_thickness", "Outline Thickness"), ref outlineThickness, 0.1f, 0f, 64f, "%.1f"))
+                if (PropertyDragFloat(Localization.Label("text.panel.properties.outline_thickness", "Outline Thickness"), ref outlineThickness, 0.1f, 0f, 64f, "%.1f"))
                 { _currentObject.TextMeshOutlineThickness = Math.Clamp(outlineThickness, 0f, 64f); Timeline?.RecordAutoKeyframe(_currentObject, "text.outline_thickness"); rebuild = true; }
                 if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) { _ctxPropertyPath = "text.outline_thickness"; _openPropContextMenu = true; }
             }
@@ -4526,7 +4574,7 @@ public partial class PropertiesPanel : UiPanel
             RegisterPropertyContext("text.extruded");
             if (extruded)
             {
-                if (ImGui.DragFloat(Localization.Label("text.panel.properties.extrusion_depth", "Extrusion Depth"), ref extrusionDepth, 0.005f, 0.001f, 10f, "%.3f"))
+                if (PropertyDragFloat(Localization.Label("text.panel.properties.extrusion_depth", "Extrusion Depth"), ref extrusionDepth, 0.005f, 0.001f, 10f, "%.3f"))
                 {
                     _currentObject.TextMeshExtrusionDepth = Math.Clamp(extrusionDepth, 0.001f, 10f);
                     Timeline?.RecordAutoKeyframe(_currentObject, "text.extrusion_depth");
@@ -4580,11 +4628,11 @@ public partial class PropertiesPanel : UiPanel
                 else if (control.Discrete)
                 {
                     int number = (int)value;
-                    changed = ImGui.DragInt(label, ref number, control.Step, (int)control.Min, (int)control.Max);
+                    changed = PropertyDragInt(label, ref number, control.Step, (int)control.Min, (int)control.Max);
                     value = number;
                 }
                 else
-                    changed = ImGui.DragFloat(label, ref value, control.Step, control.Min, control.Max, "%.3f");
+                    changed = PropertyDragFloat(label, ref value, control.Step, control.Min, control.Max, "%.3f");
 
                 if (changed)
                 {
@@ -5576,7 +5624,7 @@ public partial class PropertiesPanel : UiPanel
             if (ImGui.TreeNodeEx(Localization.Label("text.panel.properties.material_subsurface_scattering", "Subsurface Scattering"), ImGuiTreeNodeFlags.SpanAvailWidth))
             {
                 float sss = mat?.Subsurface ?? 0f;
-                if (ImGui.DragFloat(Localization.Label("text.panel.properties.subsurface", "Subsurface"), ref sss, 0.1f, 0f, float.MaxValue, "%.2f px"))
+                if (PropertyDragFloat(Localization.Label("text.panel.properties.subsurface", "Subsurface"), ref sss, 0.1f, 0f, float.MaxValue, "%.2f px"))
                 {
                     ApplyMaterialEdit(m => m.Subsurface = Math.Max(sss, 0f));
                 }
@@ -5584,7 +5632,7 @@ public partial class PropertiesPanel : UiPanel
 
                 vec3 sssRadius = mat?.SubsurfaceRadius ?? vec3.Ones;
                 var sssRadiusVec = new Vector3(sssRadius.x, sssRadius.y, sssRadius.z);
-                if (ImGui.DragFloat3(Localization.Label("text.panel.properties.subsurface_radius_rgb", "Subsurface Radius RGB"), ref sssRadiusVec, 0.01f, 0f, 4f))
+                if (PropertyDragFloat3(Localization.Label("text.panel.properties.subsurface_radius_rgb", "Subsurface Radius RGB"), ref sssRadiusVec, 0.01f, 0f, 4f))
                 {
                     ApplyMaterialEdit(m => m.SubsurfaceRadius = new vec3(
                         Math.Max(0f, sssRadiusVec.X),
@@ -5624,7 +5672,7 @@ public partial class PropertiesPanel : UiPanel
             {
                 vec2 uvOffset = mat?.TextureOffset ?? vec2.Zero;
                 var offset = new Vector2(uvOffset.x, uvOffset.y);
-                if (ImGui.DragFloat2(Localization.Label("text.panel.properties.texture_offset_hv", "Texture Offset HV"), ref offset, 0.01f))
+                if (PropertyDragFloat2(Localization.Label("text.panel.properties.texture_offset_hv", "Texture Offset HV"), ref offset, 0.01f))
                 {
                     ApplyMaterialEdit(m => m.TextureOffset = new vec2(offset.X, offset.Y));
                 }
@@ -5633,7 +5681,7 @@ public partial class PropertiesPanel : UiPanel
 
                 vec2 uvRepeat = mat?.TextureRepeat ?? new vec2(1f, 1f);
                 var repeat = new Vector2(uvRepeat.x, uvRepeat.y);
-                if (ImGui.DragFloat2(Localization.Label("text.panel.properties.texture_repeat_hv", "Texture Repeat HV"), ref repeat, 0.01f, 0.0001f, 256f))
+                if (PropertyDragFloat2(Localization.Label("text.panel.properties.texture_repeat_hv", "Texture Repeat HV"), ref repeat, 0.01f, 0.0001f, 256f))
                 {
                     ApplyMaterialEdit(m => m.TextureRepeat = new vec2(Math.Max(0.0001f, repeat.X), Math.Max(0.0001f, repeat.Y)));
                 }
@@ -5729,12 +5777,12 @@ public partial class PropertiesPanel : UiPanel
                 if (light.Type == LightType.Area)
                 {
                     float width = light.LightAreaWidth;
-                    if (ImGui.DragFloat(Localization.Label("text.panel.properties.light_area_width", "Area Width##lightAreaWidth"), ref width, 0.05f, 0f, 1000f))
+                    if (PropertyDragFloat(Localization.Label("text.panel.properties.light_area_width", "Area Width##lightAreaWidth"), ref width, 0.05f, 0f, 1000f))
                         ApplyLightEdit(target => target.LightAreaWidth = Math.Clamp(width, 0f, 10000f), "light.area_width");
                     RegisterPropertyContext("light.area_width");
 
                     float height = light.LightAreaHeight;
-                    if (ImGui.DragFloat(Localization.Label("text.panel.properties.light_area_height", "Area Height##lightAreaHeight"), ref height, 0.05f, 0f, 1000f))
+                    if (PropertyDragFloat(Localization.Label("text.panel.properties.light_area_height", "Area Height##lightAreaHeight"), ref height, 0.05f, 0f, 1000f))
                         ApplyLightEdit(target => target.LightAreaHeight = Math.Clamp(height, 0f, 10000f), "light.area_height");
                     RegisterPropertyContext("light.area_height");
                 }
@@ -5775,7 +5823,7 @@ public partial class PropertiesPanel : UiPanel
                 if (light.Type is not (LightType.Fill or LightType.Area))
                 {
                     float size = light.LightSize;
-                    if (ImGui.DragFloat(Localization.Label("text.panel.properties.light_size", "Light Size##lightSize"), ref size, 0.05f, 0f, 1000f))
+                    if (PropertyDragFloat(Localization.Label("text.panel.properties.light_size", "Light Size##lightSize"), ref size, 0.05f, 0f, 1000f))
                     {
                         ApplyLightEdit(target => target.LightSize = Math.Max(0f, size), "light.size");
                     }
@@ -6127,7 +6175,7 @@ public partial class PropertiesPanel : UiPanel
                                     }
                                     else
                                     {
-                                        changed = ImGui.DragFloat(Localization.DisplayLabel(control.Label), ref value,
+                                        changed = PropertyDragFloat(Localization.DisplayLabel(control.Label), ref value,
                                             1f, 0f, 0f, control.Key == "hue" ? "%.1f degrees" : "%.1f%%");
                                     }
                                     if (changed && float.IsFinite(value))
@@ -6198,7 +6246,7 @@ public partial class PropertiesPanel : UiPanel
                                         value = enabled ? 1f : 0f;
                                     }
                                     else if (control.Key is "depth" or "focus_range" or "fade_size")
-                                        changed = ImGui.DragFloat(Localization.DisplayLabel(control.Label), ref value, 0.05f, control.Min, control.Max, "%.3f", ImGuiSliderFlags.AlwaysClamp);
+                                        changed = PropertyDragFloat(Localization.DisplayLabel(control.Label), ref value, 0.05f, control.Min, control.Max, "%.3f", ImGuiSliderFlags.AlwaysClamp);
                                     else
                                         changed = ImGui.SliderFloat(Localization.DisplayLabel(control.Label), ref value, control.Min, control.Max, "%.2f", ImGuiSliderFlags.AlwaysClamp);
 
@@ -6689,15 +6737,15 @@ public partial class PropertiesPanel : UiPanel
             }
 
             float scale = _currentObject.MaterialSettings?.GlintScale ?? 1f;
-            if (ImGui.DragFloat(Localization.Label("text.panel.properties.glint_scale", "Scale"), ref scale,
+            if (PropertyDragFloat(Localization.Label("text.panel.properties.glint_scale", "Scale"), ref scale,
                     0.01f, 0.001f, 1000f, "%.2f"))
                 Apply(obj => obj.MaterialSettings.GlintScale = scale);
             float speed = _currentObject.MaterialSettings?.GlintSpeed ?? 1f;
-            if (ImGui.DragFloat(Localization.Label("text.panel.properties.glint_speed", "Speed"), ref speed,
+            if (PropertyDragFloat(Localization.Label("text.panel.properties.glint_speed", "Speed"), ref speed,
                     0.01f, -float.MaxValue, float.MaxValue, "%.2f"))
                 Apply(obj => obj.MaterialSettings.GlintSpeed = speed);
             float strength = _currentObject.MaterialSettings?.GlintStrength ?? 1f;
-            if (ImGui.DragFloat(Localization.Label("text.panel.properties.glint_strength", "Strength"), ref strength,
+            if (PropertyDragFloat(Localization.Label("text.panel.properties.glint_strength", "Strength"), ref strength,
                     0.01f, 0f, float.MaxValue, "%.2f"))
                 Apply(obj => obj.MaterialSettings.GlintStrength = strength);
         }

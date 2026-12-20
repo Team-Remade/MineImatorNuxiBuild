@@ -38,7 +38,7 @@ public partial class PropertiesPanel
         if (ImGui.TreeNodeEx(Localization.T("text.rigid_body.settings"), ImGuiTreeNodeFlags.DefaultOpen))
         {
             if (type == (int)RigidBodyType.Active)
-                changed |= ImGui.DragFloat(Localization.T("text.rigid_body.mass"), ref mass, 0.05f, 0.001f, 1000000f, "%.3f",
+                changed |= PropertyDragFloat(Localization.T("text.rigid_body.mass"), ref mass, 0.05f, 0.001f, 1000000f, "%.3f",
                     ImGuiSliderFlags.AlwaysClamp | ImGuiSliderFlags.Logarithmic);
             changed |= ImGui.Checkbox(Localization.T("text.rigid_body.animated"), ref animated);
             RegisterPropertyContext($"{prefix}.rigid_body.animated");
@@ -52,7 +52,7 @@ public partial class PropertiesPanel
             changed |= ImGui.Checkbox(Localization.T("text.rigid_body.include_children"), ref includeChildren);
             changed |= ImGui.SliderFloat(Localization.T("text.rigid_body.friction"), ref friction, 0f, 1f);
             changed |= ImGui.SliderFloat(Localization.T("text.rigid_body.bounciness"), ref bounciness, 0f, 1f);
-            changed |= ImGui.DragFloat(Localization.T("text.rigid_body.margin"), ref margin, 0.01f, 0f, 16f, "%.2f",
+            changed |= PropertyDragFloat(Localization.T("text.rigid_body.margin"), ref margin, 0.01f, 0f, 16f, "%.2f",
                 ImGuiSliderFlags.AlwaysClamp);
             ImGui.TextUnformatted(Localization.T("text.rigid_body.collections"));
             if (ImGui.IsItemHovered()) UiText.Tooltip(Localization.T("text.rigid_body.collections_help"));
@@ -139,9 +139,9 @@ public partial class PropertiesPanel
         Vector3 gravity = new(world.GravityX, world.GravityY, world.GravityZ);
         float speed = world.Speed;
         int substeps = world.Substeps, iterations = world.SolverIterations;
-        bool changed = ImGui.DragFloat3(Localization.T("text.rigid_body.gravity"), ref gravity, 0.1f, -1000f, 1000f, "%.2f",
+        bool changed = PropertyDragFloat3(Localization.T("text.rigid_body.gravity"), ref gravity, 0.1f, -1000f, 1000f, "%.2f",
             ImGuiSliderFlags.AlwaysClamp);
-        changed |= ImGui.DragFloat(Localization.T("text.rigid_body.speed"), ref speed, 0.01f, 0f, 100f, "%.2f",
+        changed |= PropertyDragFloat(Localization.T("text.rigid_body.speed"), ref speed, 0.01f, 0f, 100f, "%.2f",
             ImGuiSliderFlags.AlwaysClamp);
         changed |= ImGui.SliderInt(Localization.T("text.rigid_body.substeps"), ref substeps, 1, 100);
         changed |= ImGui.SliderInt(Localization.T("text.rigid_body.iterations"), ref iterations, 1, 100);
