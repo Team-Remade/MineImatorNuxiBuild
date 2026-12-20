@@ -38,6 +38,14 @@ public partial class Viewport
 
     private string BuildBrush => GetBuildSlot(_buildSlot);
 
+    internal bool BuildModeEnabled => _buildMode;
+
+    internal bool CanToggleBuildMode => ProjectManager.Instance.HasProject &&
+        !_input.HasLeftPressCapture && !_input.IsDragging && !_input.IsGizmoDragging &&
+        (!_input.IsFreeFlyActive || _buildFirstPerson);
+
+    internal void ToggleBuildMode() => SetBuildMode(!_buildMode);
+
     private string GetBuildSlot(int slot)
     {
         var row = BuildHotbars[_buildHotbar];
@@ -67,34 +75,15 @@ public partial class Viewport
             if (_buildMode) StopBuildMode();
             return;
         }
-        bool enabled = _buildMode;
         var io = ImGui.GetIO();
         bool canUseShortcut = !io.WantTextInput && !io.AppFocusLost && !Keybinds.IsCapturing &&
                               (ImGui.IsWindowHovered(ImGuiHoveredFlags.ChildWindows) || _buildFirstPerson);
-        bool disabled = _input.HasLeftPressCapture || _input.IsDragging || _input.IsGizmoDragging ||
-                        (_input.IsFreeFlyActive && !_buildFirstPerson);
-        ImGui.BeginDisabled(disabled);
-        bool changed = ImGui.Checkbox(Localization.T("text.build.mode"), ref enabled);
-        if (!disabled && canUseShortcut && Keybinds.Pressed("toggleBuildMode"))
-        {
-            enabled = !_buildMode;
-            changed = true;
-        }
-        if (changed)
-        {
-            if (enabled)
-            {
-                _input.ClearPendingPick();
-                _pendingPickX = _pendingPickY = float.NaN;
-                CancelObjectPlacement();
-                _buildMode = true;
-            }
-            else StopBuildMode();
-        }
-        ImGui.EndDisabled();
+        if (CanToggleBuildMode && canUseShortcut && Keybinds.Pressed("toggleBuildMode"))
+            ToggleBuildMode();
         if (!_buildMode) return;
 
-        ImGui.SameLine();
+        var cursorStart = ImGui.GetCursorStartPos();
+        ImGui.SetCursorPos(new Vector2(cursorStart.X, ImGui.GetCursorPosY() + ImGui.GetStyle().ItemSpacing.Y));
         bool wasFirstPerson = _buildFirstPerson;
         ImGui.Checkbox(Localization.T("text.build.first_person"), ref _buildFirstPerson);
         if (canUseShortcut && Keybinds.Pressed("toggleBuildFirstPerson"))
@@ -135,6 +124,27 @@ public partial class Viewport
         ImGui.SameLine();
         UiText.Disabled(BuildBrush.Length != 0 ? BuildBrush : Localization.T("text.build.empty_slot"));
         if (ImGui.IsItemHovered()) ImGui.SetTooltip(Localization.T("text.build.controls"));
+    }
+
+    private void SetBuildMode(bool enabled)
+    {
+        if (!ProjectManager.Instance.HasProject)
+        {
+            if (_buildMode) StopBuildMode();
+            return;
+        }
+        if (!CanToggleBuildMode || enabled == _buildMode) return;
+
+        if (!enabled)
+        {
+            StopBuildMode();
+            return;
+        }
+
+        _input.ClearPendingPick();
+        _pendingPickX = _pendingPickY = float.NaN;
+        CancelObjectPlacement();
+        _buildMode = true;
     }
 
     private void RenderBuildInventory(Vector2 size)

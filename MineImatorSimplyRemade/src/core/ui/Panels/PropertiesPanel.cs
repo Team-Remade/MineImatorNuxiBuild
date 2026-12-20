@@ -1845,6 +1845,47 @@ public partial class PropertiesPanel : UiPanel
             }
     }
 
+    private static bool DrawEditorTreeNode(string label, ImGuiTreeNodeFlags flags)
+    {
+        float buttonSize = ImGui.GetFrameHeight();
+        float textWidth = ImGui.GetContentRegionAvail().X - buttonSize * 2f - ImGui.GetStyle().ItemSpacing.X;
+        int idStart = label.IndexOf("##", StringComparison.Ordinal);
+        string visibleLabel = idStart < 0 ? label : label[..idStart];
+        string idSuffix = idStart < 0 ? $"###{label}" : label[idStart..];
+        bool truncated = false;
+        if (ImGui.CalcTextSize(visibleLabel).X > textWidth)
+        {
+            truncated = true;
+            const string ellipsis = "…";
+            var elements = new List<string>();
+            var enumerator = StringInfo.GetTextElementEnumerator(visibleLabel);
+            while (enumerator.MoveNext()) elements.Add(enumerator.GetTextElement());
+            visibleLabel = string.Empty;
+            for (int count = elements.Count - 1; count >= 0; count--)
+            {
+                string candidate = string.Concat(elements.Take(count)).TrimEnd() + ellipsis;
+                if (ImGui.CalcTextSize(candidate).X <= textWidth)
+                {
+                    visibleLabel = candidate;
+                    break;
+                }
+            }
+        }
+
+        return ImGui.TreeNodeEx(truncated ? visibleLabel + idSuffix : label,
+            flags | ImGuiTreeNodeFlags.FramePadding);
+    }
+
+    private static bool DrawEditorRemoveButton(string id)
+    {
+        float buttonSize = ImGui.GetFrameHeight();
+        ImGui.SameLine();
+        ImGui.SetCursorPosX(ImGui.GetCursorPosX() + MathF.Max(0f, ImGui.GetContentRegionAvail().X - buttonSize));
+        bool remove = ImGui.Button($"-##{id}", new Vector2(buttonSize));
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Localization.DisplayText("Remove"));
+        return remove;
+    }
+
     private void DrawConstraints(SceneObject owner)
     {
         if (!ImGui.CollapsingHeader(Localization.DisplayLabel("Constraints"))) return;
@@ -1916,10 +1957,11 @@ public partial class PropertiesPanel : UiPanel
                 string prefix = $"copy_constraint.{i}";
                 ImGui.PushID(i);
                 if (i > 0) ImGui.Separator();
-                if (ImGui.TreeNodeEx(Localization.DisplayLabel(TimelinePanel.GetCopyConstraintLabel(constraint.Type)), ImGuiTreeNodeFlags.DefaultOpen))
+                bool expanded = DrawEditorTreeNode(Localization.DisplayLabel(TimelinePanel.GetCopyConstraintLabel(constraint.Type)),
+                    ImGuiTreeNodeFlags.DefaultOpen);
+                if (DrawEditorRemoveButton("remove")) removeIndex = i;
+                if (expanded)
                 {
-                    ImGui.SameLine();
-                    if (ImGui.SmallButton(Localization.DisplayLabel("Remove"))) removeIndex = i;
                     void Changed(string channel, bool recapture = false)
                     {
                         // Settings are assigned first; the evaluated owner pose is unchanged until the next solver pass.
@@ -2147,10 +2189,11 @@ public partial class PropertiesPanel : UiPanel
                 var constraint = bone.Constraints[i];
                 ImGui.PushID(i);
                 if (i > 0) ImGui.Separator();
-                if (ImGui.TreeNodeEx(Localization.DisplayLabel("Inverse Kinematics##constraint"), ImGuiTreeNodeFlags.DefaultOpen))
+                bool expanded = DrawEditorTreeNode(Localization.DisplayLabel("Inverse Kinematics##constraint"),
+                    ImGuiTreeNodeFlags.DefaultOpen);
+                if (DrawEditorRemoveButton("remove")) removeIndex = i;
+                if (expanded)
                 {
-                    ImGui.SameLine();
-                    if (ImGui.SmallButton(Localization.DisplayLabel("Remove"))) removeIndex = i;
                     bool enabled = constraint.Enabled;
                     bool changed = ImGui.Checkbox(Localization.DisplayLabel("Enabled"), ref enabled);
                     constraint.Enabled = enabled;
@@ -3322,7 +3365,6 @@ public partial class PropertiesPanel : UiPanel
         ImGui.EndDisabled();
 
         changed |= DrawWatermarkSettings();
-        ImGui.Separator();
 
         if (ImGui.TreeNode(Localization.Label("text.panel.properties.reflections", "Reflections")))
         {
@@ -3949,7 +3991,7 @@ public partial class PropertiesPanel : UiPanel
             return;
         }
 
-        ImGui.TextUnformatted(Localization.Label("text.common.name", "Name"));
+        ImGui.TextUnformatted(Localization.T("text.common.name"));
         ImGui.SetNextItemWidth(-1);
         _nameEditor.Render(_currentObject, "##objectName");
 
@@ -5961,12 +6003,11 @@ public partial class PropertiesPanel : UiPanel
                             _ => Localization.Format("text.panel.properties.effect", i + 1) + $"###Effect {i + 1}##cameraEffect{i}"
                         };
 
-                        if (ImGui.TreeNodeEx(title, ImGuiTreeNodeFlags.DefaultOpen))
+                        bool expanded = DrawEditorTreeNode(title, ImGuiTreeNodeFlags.DefaultOpen);
+                        if (DrawEditorRemoveButton($"cameraEffectRemove{i}"))
+                            removeIndex = i;
+                        if (expanded)
                         {
-                            ImGui.SameLine();
-                            if (ImGui.SmallButton(Localization.T("text.common.remove") + $"###Remove##cameraEffectRemove{i}"))
-                                removeIndex = i;
-
                             bool effectEnabled = effect.Enabled;
                             string enabledPath = $"camera.effect.{i}.enabled";
                             if (ImGui.Checkbox(Localization.T("text.panel.properties.enabled") + $"##cameraEffectEnabled{i}", ref effectEnabled))

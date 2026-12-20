@@ -2552,6 +2552,7 @@ public partial class Viewport : UiPanel
 
             // Vertically centre items within the bar height.
             float itemY = ImGui.GetCursorPosY() + barPadY;
+            float headerHeight = TopBarHeight;
 
             // Bench button.
             if (_benchTexture != 0)
@@ -2619,8 +2620,6 @@ public partial class Viewport : UiPanel
                     _activeCameraIndex = 0;
             }
 
-            DrawNuxTRendererSelector(itemY);
-
             // Overlays toggle button — right-aligned at the end of the bar.
             {
                 ImGui.SameLine();
@@ -2654,33 +2653,9 @@ public partial class Viewport : UiPanel
             ImGui.SetCursorPosY(itemY);
             DrawRuleOfThirdsToggle(iconSize);
 
-            // Particle preview toggle — only affects paused manual simulation.
-            {
-                ImGui.SameLine();
-                ImGui.SetCursorPosY(itemY);
-
-                if (!ParticlePreviewEnabled)
-                {
-                    ImGui.PushStyleColor(ImGuiCol.Button,        new Vector4(0.20f, 0.20f, 0.20f, 1.0f));
-                    ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.30f, 0.30f, 0.30f, 1.0f));
-                    ImGui.PushStyleColor(ImGuiCol.ButtonActive,  new Vector4(0.40f, 0.40f, 0.40f, 1.0f));
-                    ImGui.PushStyleColor(ImGuiCol.Text,          new Vector4(0.60f, 0.60f, 0.60f, 1.0f));
-                }
-                else
-                {
-                    var accentColor = GetAccentColorFromPreferences();
-                    ImGui.PushStyleColor(ImGuiCol.Button,        accentColor with { W = 0.6f });
-                    ImGui.PushStyleColor(ImGuiCol.ButtonHovered, accentColor with { W = 0.8f });
-                    ImGui.PushStyleColor(ImGuiCol.ButtonActive,  accentColor);
-                    ImGui.PushStyleColor(ImGuiCol.Text,          new Vector4(1.0f, 1.0f, 1.0f, 1.0f));
-                }
-
-                if (ViewportIcons.Button("vpParticles", ViewportIcons.Particles,
-                        Localization.T("text.panel.viewport.particle_preview"), iconSize))
-                    ParticlePreviewEnabled = !ParticlePreviewEnabled;
-
-                ImGui.PopStyleColor(4);
-            }
+            ImGui.SameLine();
+            ImGui.SetCursorPosY(itemY);
+            DrawParticlePreviewToggle();
 
             if (PreviewViewport != null)
             {
@@ -2712,33 +2687,29 @@ public partial class Viewport : UiPanel
                 ImGui.PopStyleColor(4);
             }
 
-            bool previewRenderTarget = PreviewViewport?.IsVisible ?? false;
-            bool targetRendered = previewRenderTarget
-                ? PreviewViewport!.HighQualityPreviewEnabled
-                : HighQualityPreviewEnabled;
-            string renderTargetLabel = previewRenderTarget ? Localization.T("text.common.preview") : Localization.T("text.common.main");
-
-            ImGui.SameLine();
-            ImGui.SetCursorPosY(itemY + 4f * UiTheme.Scale);
-            UiText.Disabled(Localization.Format(targetRendered
-                ? "text.panel.viewport.rendered_binding" : "text.panel.viewport.unrendered_binding",
-                renderTargetLabel, Keybinds.DisplayLabel("highQualityPreview")));
-
-            ImGui.SameLine();
-            ImGui.SetCursorPosY(itemY + 4f * UiTheme.Scale);
-            UiText.Disabled(Localization.Format(ShadowDebugEnabled
-                ? "text.panel.viewport.shadow_debug_binding" : "text.panel.viewport.shadow_debug_off_binding",
-                Keybinds.DisplayLabel("shadowDebug")));
-
-            // Render mode selector (header, top-right).
-            float renderModeWidth = 176f * UiTheme.Scale;
-            float rightAlignedX = MathF.Max(4f * UiTheme.Scale, totalSize.X - renderModeWidth - 8f * UiTheme.Scale);
-            ImGui.SetCursorPos(new Vector2(rightAlignedX, itemY));
+            // Render mode selector (header, top-right), with a second row when
+            // the left-side camera controls leave no room for it.
+            float controlRight = ImGui.GetItemRectMax().X - barMin.X;
+            float renderModeWidth = MathF.Min(176f * UiTheme.Scale,
+                MathF.Max(1f, totalSize.X - barPadX * 2f));
+            float rightAlignedX = totalSize.X - renderModeWidth - barPadX;
+            float selectorY = itemY;
+            if (rightAlignedX < controlRight + ImGui.GetStyle().ItemSpacing.X)
+            {
+                selectorY += TopBarHeight;
+                headerHeight += TopBarHeight;
+                var secondRowMin = new Vector2(barMin.X, barMin.Y + TopBarHeight);
+                var secondRowMax = new Vector2(barMax.X, barMin.Y + headerHeight);
+                ImGui.GetWindowDrawList().AddRectFilled(secondRowMin, secondRowMax,
+                    ImGui.ColorConvertFloat4ToU32(new Vector4(0.13f, 0.13f, 0.13f, 1.0f)));
+                rightAlignedX = barPadX;
+            }
+            ImGui.SetCursorPos(new Vector2(rightAlignedX, selectorY));
             DrawRenderModeSelector("MainHeader", renderModeWidth);
 
             // Advance the layout cursor to the bottom edge of the bar.
             var winPos  = ImGui.GetWindowPos();
-            float barBottomLocal = (barMin.Y + TopBarHeight) - winPos.Y - ImGui.GetScrollY();
+            float barBottomLocal = (barMin.Y + headerHeight) - winPos.Y - ImGui.GetScrollY();
             ImGui.SetCursorPosY(barBottomLocal);
         }
 
@@ -3237,7 +3208,7 @@ public partial class Viewport : UiPanel
         float padding = 4f * scale;
         float spacing = 2f * scale;
         var toolbarSize = new Vector2(buttonSize + padding * 2f,
-            buttonSize * 7f + spacing * 6f + padding * 2f);
+            buttonSize * 6f + spacing * 5f + padding * 2f);
         var toolbarMin = imageMin + new Vector2(8f * scale);
         if (PreviewViewport is { IsInlineVisible: true, InlineCorner: Corner.TopLeft or Corner.BottomLeft })
             toolbarMin.X = imageMin.X + imageSize.X - toolbarSize.X - 8f * scale;
@@ -3257,6 +3228,8 @@ public partial class Viewport : UiPanel
         if (ImGui.BeginChild("##vpTransformToolbar", toolbarSize, ImGuiChildFlags.AlwaysUseWindowPadding,
                 ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse))
         {
+            ImGui.GetWindowDrawList().AddRectFilled(toolbarMin, toolbarMin + toolbarSize,
+                ImGui.ColorConvertFloat4ToU32(new Vector4(0.055f, 0.055f, 0.055f, 0.96f)), 5f * scale);
             ImGui.BeginDisabled(Gizmo.Editing || _input.HasLeftPressCapture || _input.IsDragging ||
                                 _input.IsPanning || _input.IsFreeFlyActive);
             DrawMode(Gizmo3D.ToolMode.Move, ViewportIcons.Position, "text.common.position", "toggleGizmoMove");
@@ -3269,13 +3242,12 @@ public partial class Viewport : UiPanel
                     "toggleGizmoSpace", localSpace))
                 Gizmo.UseLocalSpace = !localSpace;
             if (DrawToggle("vpSnap", ViewportIcons.Magnet, "text.snap.toggle", "toggleSnapping",
-                    Gizmo.SnapSettings.Enabled))
+                    Gizmo.SnapSettings.Enabled, "text.snap.settings_hint"))
             {
                 Gizmo.SnapSettings.Enabled = !Gizmo.SnapSettings.Enabled;
                 PreferencesPanel?.SavePreferences();
             }
-            if (ViewportIcons.Button("vpSnapSettings", ViewportIcons.SnapSettings,
-                    Localization.T("text.snap.settings"), buttonSize))
+            if (ImGui.IsItemHovered() && ImGui.IsMouseClicked(ImGuiMouseButton.Right))
                 ImGui.OpenPopup("vpSnapSettingsPopup");
             RenderSnapSettings();
             hovered |= ImGui.IsPopupOpen("vpSnapSettingsPopup");
@@ -3293,7 +3265,8 @@ public partial class Viewport : UiPanel
                 Gizmo.Mode ^= mode;
         }
 
-        bool DrawToggle(string id, uint icon, string labelKey, string bindingId, bool enabled)
+        bool DrawToggle(string id, uint icon, string labelKey, string bindingId, bool enabled,
+            string? tooltipHintKey = null)
         {
             ImGui.PushStyleColor(ImGuiCol.Button, enabled
                 ? accent with { W = 0.35f } : new Vector4(1f, 1f, 1f, 0.04f));
@@ -3302,8 +3275,11 @@ public partial class Viewport : UiPanel
             ImGui.PushStyleColor(ImGuiCol.Text, enabled
                 ? accent with { W = 1f } : new Vector4(0.6f, 0.6f, 0.6f, 1f));
             string label = Localization.T(labelKey);
+            string tooltip = $"{label} ({Keybinds.DisplayLabel(bindingId)})";
+            if (tooltipHintKey != null)
+                tooltip += $"\n{Localization.T(tooltipHintKey)}";
             bool clicked = ViewportIcons.Button(id, icon, label, buttonSize,
-                $"{label} ({Keybinds.DisplayLabel(bindingId)})");
+                tooltip);
             ImGui.PopStyleColor(4);
             return clicked;
         }
@@ -8305,6 +8281,9 @@ public partial class Viewport : UiPanel
         DrawRuleOfThirdsToggle();
 
         ImGui.SameLine();
+        DrawParticlePreviewToggle();
+
+        ImGui.SameLine();
         if (detached ? ViewportIcons.Button("vpDock", ViewportIcons.Dock, Localization.T("text.window.camera.dock")) :
             ViewportIcons.Button("vpPopOut", ViewportIcons.PopOut, Localization.T("text.panel.viewport.pop")))
         {
@@ -8385,6 +8364,34 @@ public partial class Viewport : UiPanel
                 RenderFpsOverlay(previewImageMin, previewImageSize, Corner.BottomRight);
         }
 
+    }
+
+    internal bool DrawParticlePreviewToggle()
+    {
+        Viewport stateViewport = MainViewport ?? this;
+        if (!stateViewport.ParticlePreviewEnabled)
+        {
+            ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.20f, 0.20f, 0.20f, 1.0f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.30f, 0.30f, 0.30f, 1.0f));
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.40f, 0.40f, 0.40f, 1.0f));
+            ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.60f, 0.60f, 0.60f, 1.0f));
+        }
+        else
+        {
+            var accentColor = stateViewport.GetAccentColorFromPreferences();
+            ImGui.PushStyleColor(ImGuiCol.Button, accentColor with { W = 0.6f });
+            ImGui.PushStyleColor(ImGuiCol.ButtonHovered, accentColor with { W = 0.8f });
+            ImGui.PushStyleColor(ImGuiCol.ButtonActive, accentColor);
+            ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1.0f, 1.0f, 1.0f, 1.0f));
+        }
+
+        bool clicked = ViewportIcons.Button("vpParticles", ViewportIcons.Particles,
+            Localization.T("text.panel.viewport.particle_preview"));
+        if (clicked)
+            stateViewport.ParticlePreviewEnabled = !stateViewport.ParticlePreviewEnabled;
+
+        ImGui.PopStyleColor(4);
+        return clicked;
     }
 
     public (Camera, CameraSceneObject?) DrawCameraDropdown(List<CameraSceneObject> spawned)

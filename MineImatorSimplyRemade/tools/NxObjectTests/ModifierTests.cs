@@ -698,6 +698,66 @@ internal static partial class Program
         }
     }
 
+    private static unsafe void EditorHeaderRemoveButtonCollapsed(Fixture f)
+    {
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
+        var drawTreeNode = typeof(PropertiesPanel).GetMethod("DrawEditorTreeNode", flags)!;
+        var drawRemoveButton = typeof(PropertiesPanel).GetMethod("DrawEditorRemoveButton", flags)!;
+        var previous = ImGui.GetCurrentContext();
+        var context = ImGui.CreateContext();
+        MineImatorSimplyRemade.core.Services.Initialize();
+        try
+        {
+            Localization.SetLanguage("en_us");
+            var io = ImGui.GetIO();
+            io.IniFilename = null;
+            io.DisplaySize = new System.Numerics.Vector2(500, 300);
+            io.DeltaTime = 1f / 60f;
+            io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures;
+            System.Numerics.Vector2 treeMin = default, treeMax = default;
+            System.Numerics.Vector2 buttonMin = default, buttonMax = default;
+            bool expanded = true, removed = false;
+
+            void Frame(System.Numerics.Vector2 mouse, bool leftDown = false)
+            {
+                io.AddMousePosEvent(mouse.X, mouse.Y);
+                io.AddMouseButtonEvent(0, leftDown);
+                ImGui.NewFrame();
+                ImGui.SetNextWindowPos(new System.Numerics.Vector2(10), ImGuiCond.Always);
+                ImGui.SetNextWindowSize(new System.Numerics.Vector2(300, 120), ImGuiCond.Always);
+                ImGui.Begin("Collapsed editor header");
+                ImGui.SetNextItemOpen(false, ImGuiCond.Always);
+                expanded = (bool)drawTreeNode.Invoke(null,
+                    ["A long editor title remains clipped beside the remove control", ImGuiTreeNodeFlags.None])!;
+                treeMin = ImGui.GetItemRectMin();
+                treeMax = ImGui.GetItemRectMax();
+                removed = (bool)drawRemoveButton.Invoke(null, ["remove"])!;
+                buttonMin = ImGui.GetItemRectMin();
+                buttonMax = ImGui.GetItemRectMax();
+                ImGui.End();
+                ImGui.Render();
+            }
+
+            Frame(new System.Numerics.Vector2(-100));
+            Check(!expanded, "The test row remains collapsed while its remove button is drawn");
+            Check(buttonMax.X > buttonMin.X && buttonMax.Y > buttonMin.Y,
+                "The collapsed row still registers a visible remove button");
+            Check(MathF.Abs(treeMin.Y - buttonMin.Y) < 0.1f && MathF.Abs(treeMax.Y - buttonMax.Y) < 0.1f,
+                "The collapsed tree header matches the remove button height");
+            var buttonCenter = (buttonMin + buttonMax) * 0.5f;
+            Frame(buttonCenter);
+            Frame(buttonCenter, leftDown: true);
+            Frame(buttonCenter);
+            Check(removed, "Clicking the collapsed row's minus button requests removal");
+        }
+        finally
+        {
+            MineImatorSimplyRemade.core.Services.Shutdown();
+            ImGui.DestroyContext(context);
+            ImGui.SetCurrentContext(previous);
+        }
+    }
+
     private static unsafe void ModifierContextInteraction(Fixture f)
     {
         var previous = ImGui.GetCurrentContext();

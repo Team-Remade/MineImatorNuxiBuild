@@ -248,6 +248,9 @@ public class MainWindow : Window
         _menubar.SaveProjectAsRequested = OpenSaveAsPopup;
         _menubar.UndoRequested = PerformUndo;
         _menubar.RedoRequested = PerformRedo;
+        _menubar.BuildModeEnabled = () => _mainViewport?.BuildModeEnabled == true;
+        _menubar.CanToggleBuildMode = () => _mainViewport?.CanToggleBuildMode == true;
+        _menubar.BuildModeToggleRequested = () => _mainViewport?.ToggleBuildMode();
         _menubar.CutRequested = () =>
         {
             if (_propertiesPanel?.ShaderEditorHasFocus == true)

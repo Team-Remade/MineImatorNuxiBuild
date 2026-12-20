@@ -24,7 +24,7 @@ namespace MineImatorSimplyRemade.core.ui.Panels;
 ///  • Inline rename (double-click label area)
 ///  • Right-click context menu (preserves multi-selection)
 ///  • Ordered multi-object dragging (row edges = siblings, center = child, blank = root)
-///  • Move up/down, unparent, and expand/collapse all
+///  • Move up/down, unparent, and expand/collapse branches
 ///
 /// Not yet implemented
 /// ────────────────────
@@ -129,13 +129,6 @@ public partial class SceneTree : UiPanel
 
         ImGui.SetNextItemWidth(-1);
         ImGui.InputTextWithHint("##sceneTreeSearch", Localization.T("text.panel.scene_tree.search_scene_objects"), ref _searchQuery, 128);
-        if (ImGui.SmallButton(Localization.Label("text.panel.scene_tree.expand_all", "Expand All")))
-            SetAllExpanded(true);
-        ImGui.SameLine();
-        if (ImGui.SmallButton(Localization.Label("text.panel.scene_tree.collapse_all", "Collapse All")))
-            SetAllExpanded(false);
-        if (ImGui.IsItemHovered())
-            ImGui.SetTooltip(Localization.T("text.panel.scene_tree.drag_help"));
         ImGui.Separator();
         float treeTop = ImGui.GetCursorScreenPos().Y;
 
@@ -147,11 +140,14 @@ public partial class SceneTree : UiPanel
         // Draw each top-level object — snapshot the list first so that a
         // reparent/delete triggered during the same frame doesn't mutate it.
         int renderedRootCount = 0;
+        var cellPadding = ImGui.GetStyle().CellPadding;
+        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(MathF.Min(cellPadding.X, 1f), cellPadding.Y));
         if (ImGui.BeginTable("##sceneTreeItems", 3, ImGuiTableFlags.SizingStretchProp))
         {
             ImGui.TableSetupColumn(Localization.Label("text.common.object", "Object"), ImGuiTableColumnFlags.WidthStretch);
-            ImGui.TableSetupColumn(Localization.Label("text.panel.scene_tree.lock", "Lock"), ImGuiTableColumnFlags.WidthFixed, ImGui.GetFrameHeight());
-            ImGui.TableSetupColumn(Localization.Label("text.panel.scene_tree.visibility", "Visibility"), ImGuiTableColumnFlags.WidthFixed, ImGui.GetFrameHeight());
+            float iconColumnWidth = GetIconColumnWidth();
+            ImGui.TableSetupColumn(Localization.Label("text.panel.scene_tree.lock", "Lock"), ImGuiTableColumnFlags.WidthFixed, iconColumnWidth);
+            ImGui.TableSetupColumn(Localization.Label("text.panel.scene_tree.visibility", "Visibility"), ImGuiTableColumnFlags.WidthFixed, iconColumnWidth);
             foreach (var obj in GetChildSnapshot(Viewport.SceneObjects, depth: 0))
             {
                 if (_filteredVisibleSet != null && !_filteredVisibleSet.Contains(obj))
@@ -162,6 +158,7 @@ public partial class SceneTree : UiPanel
             }
             ImGui.EndTable();
         }
+        ImGui.PopStyleVar();
 
         if (_filteredVisibleSet != null && renderedRootCount == 0)
             UiText.Disabled(Localization.T("text.panel.scene_tree.no_scene_objects_match_the_current_search"));
@@ -176,6 +173,8 @@ public partial class SceneTree : UiPanel
         var remaining  = ImGui.GetContentRegionAvail();
         float dropHeight = Math.Max(remaining.Y, 8f);
         ImGui.InvisibleButton("##root_drop_target", new Vector2(-1, dropHeight));
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip(Localization.T("text.panel.scene_tree.drag_help"));
 
         if (ImGui.BeginDragDropTarget())
         {
@@ -206,6 +205,12 @@ public partial class SceneTree : UiPanel
 
                 if (ImGui.MenuItem(Localization.Label("text.common.rename", "Rename"), Keybinds.Label("rename")))
                     BeginRename(_contextMenuTarget);
+                ImGui.Separator();
+
+                if (ImGui.MenuItem(Localization.Label("text.panel.scene_tree.expand_branch", "Expand Branch")))
+                    SetBranchExpanded(_contextMenuTarget, true);
+                if (ImGui.MenuItem(Localization.Label("text.panel.scene_tree.collapse_branch", "Collapse Branch")))
+                    SetBranchExpanded(_contextMenuTarget, false);
                 ImGui.Separator();
 
                 var moveRoots = GetSelectedMoveRoots();
@@ -557,12 +562,27 @@ public partial class SceneTree : UiPanel
         _movePending = true;
     }
 
-    private void SetAllExpanded(bool expanded)
+    private void SetBranchExpanded(SceneObject target, bool expanded)
     {
-        _openOverrides.Clear();
-        foreach (var obj in FlattenVisibleTree())
-            _openOverrides[obj] = expanded;
+        SetBranchExpanded(target, expanded, _filteredVisibleSet);
         _selectionToReveal = null;
+    }
+
+    private void SetBranchExpanded(SceneObject obj, bool expanded, HashSet<SceneObject>? visibilityFilter)
+    {
+        _openOverrides[obj] = expanded;
+        foreach (var child in obj.Children)
+        {
+            if (child.HideInSceneTree || visibilityFilter != null && !visibilityFilter.Contains(child))
+                continue;
+            SetBranchExpanded(child, expanded, visibilityFilter);
+        }
+    }
+
+    private static float GetIconColumnWidth()
+    {
+        var style = ImGui.GetStyle();
+        return ImGui.GetTextLineHeight() + 2f * (style.FramePadding.X + style.CellPadding.X);
     }
 
     // ── Rendering helpers ───────────────────────────────────────────────────

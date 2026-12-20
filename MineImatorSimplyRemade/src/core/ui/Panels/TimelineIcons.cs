@@ -18,6 +18,7 @@ public static class TimelineIcons
     public static uint JumpStart  { get; private set; }
     public static uint JumpEnd    { get; private set; }
     public static uint AutoKey    { get; private set; }
+    public static uint KeyChangedProperties { get; private set; }
     public static uint Loop       { get; private set; }
     public static uint Ghost      { get; private set; }
 
@@ -36,7 +37,8 @@ public static class TimelineIcons
         StepForward = Load(gl, Prefix + "mdi--step-forward.svg",      iconSize);
         JumpStart   = Load(gl, Prefix + "vaadin--step-backward.svg",  iconSize);
         JumpEnd     = Load(gl, Prefix + "vaadin--step-forward.svg",   iconSize);
-        AutoKey     = Load(gl, Prefix + "bi--dot.svg",                iconSize);
+        AutoKey     = Load(gl, Prefix + "mdi--record-circle-outline.svg", iconSize);
+        KeyChangedProperties = Load(gl, Prefix + "iconoir--keyframe-plus.svg", iconSize);
         Loop        = Load(gl, Prefix + "ic--outline-loop.svg",       iconSize);
         Ghost       = Load(gl, Prefix + "icon-park-solid--ghost.svg", iconSize);
 

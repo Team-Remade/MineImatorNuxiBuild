@@ -314,11 +314,12 @@ internal static partial class Program
             io.DisplaySize = new System.Numerics.Vector2(800, 700);
             io.DeltaTime = 1f / 60f;
             io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures;
-            var inner = TreeObject("Inner");
+            var inner = TreeObject("Inner", TreeObject("Inner Child"));
             var a = TreeObject("A");
             var b = TreeObject("B", inner);
             var c = TreeObject("C");
-            var d = TreeObject("D");
+            var dChild = TreeObject("D Child", TreeObject("D Grandchild"));
+            var d = TreeObject("D", dChild);
             var viewport = new Viewport();
             viewport.SceneObjects.AddRange([a, b, c, d]);
             var tree = new SceneTree { Viewport = viewport };
@@ -327,6 +328,34 @@ internal static partial class Program
                 .CreateDelegate<Action>(tree);
             foreach (string field in new[] { "_lockedIcon", "_unlockedIcon", "_visibleIcon", "_hiddenIcon" })
                 typeof(SceneTree).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(tree, 1u);
+
+            ImGui.NewFrame();
+            ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new System.Numerics.Vector2(18f, 3f));
+            ImGui.SetNextWindowPos(new System.Numerics.Vector2(10, 10), ImGuiCond.Always);
+            ImGui.SetNextWindowSize(new System.Numerics.Vector2(300, 150), ImGuiCond.Always);
+            ImGui.Begin("Scene Tree icon padding check");
+            float contentRight = ImGui.GetCursorScreenPos().X + ImGui.GetContentRegionAvail().X;
+            float iconColumnWidth = (float)typeof(SceneTree).GetMethod("GetIconColumnWidth",
+                BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, null)!;
+            if (ImGui.BeginTable("##icons", 3, ImGuiTableFlags.SizingStretchProp))
+            {
+                ImGui.TableSetupColumn("Object", ImGuiTableColumnFlags.WidthStretch);
+                ImGui.TableSetupColumn("Lock", ImGuiTableColumnFlags.WidthFixed, iconColumnWidth);
+                ImGui.TableSetupColumn("Visibility", ImGuiTableColumnFlags.WidthFixed, iconColumnWidth);
+                ImGui.TableNextRow();
+                ImGui.TableSetColumnIndex(2);
+                typeof(SceneTree).GetMethod("RenderVisibilityButton", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .Invoke(tree, [a]);
+                var buttonMin = ImGui.GetItemRectMin();
+                var buttonMax = ImGui.GetItemRectMax();
+                float expectedButtonWidth = ImGui.GetTextLineHeight() + 2f * ImGui.GetStyle().FramePadding.X;
+                Check(MathF.Abs(buttonMax.X - buttonMin.X - expectedButtonWidth) < 0.1f && buttonMax.X <= contentRight,
+                    "Visibility icon column contains the full button with wide horizontal frame padding");
+                ImGui.EndTable();
+            }
+            ImGui.End();
+            ImGui.PopStyleVar();
+            ImGui.Render();
 
             var ids = new Dictionary<SceneObject, uint>();
             var opened = new Dictionary<SceneObject, bool>();
@@ -402,13 +431,36 @@ internal static partial class Program
             TreeOrder(viewport.SceneObjects, b, d);
             TreeOrder(b.Children, inner, a, c);
 
-            var expand = typeof(SceneTree).GetMethod("SetAllExpanded", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            expand.Invoke(tree, [false]);
+            var expandBranch = typeof(SceneTree).GetMethod("SetBranchExpanded",
+                BindingFlags.Instance | BindingFlags.NonPublic, null, [typeof(SceneObject), typeof(bool)], null)!;
+            selection.ClearSelection();
+            selection.SelectObject(a);
+            selection.SelectObject(d);
+            expandBranch.Invoke(tree, [d, true]);
             Frame();
-            Check(!opened[b], "Collapse All closes the branch");
-            expand.Invoke(tree, [true]);
+            Check(opened[d] && opened[dChild], "Branch expansion opens the target and its descendants");
+
+            expandBranch.Invoke(tree, [b, false]);
             Frame();
-            Check(opened[b], "Expand All opens the branch");
+            Check(!opened[b] && opened[d] && opened[dChild],
+                "Branch collapse leaves other branches open despite multi-selection");
+            Check(selection.IsSelected(a) && selection.IsSelected(d),
+                "Branch expansion actions preserve multi-selection");
+
+            var openOverrides = (Dictionary<SceneObject, bool>)typeof(SceneTree)
+                .GetField("_openOverrides", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(tree)!;
+            openOverrides[b] = true;
+            Frame();
+            Check(opened[b] && !opened[inner] && opened[d] && opened[dChild],
+                "Collapsing a branch also closes descendants without changing sibling branches");
+
+            expandBranch.Invoke(tree, [b, true]);
+            Frame();
+            Check(opened[b] && opened[inner] && opened[d] && opened[dChild],
+                "Branch expansion opens descendants and preserves sibling state");
+            selection.ClearSelection();
+            selection.SelectObject(a);
+            selection.SelectObject(c);
 
             source = Row(a);
             Frame(120, (source.Top + source.Bottom) / 2, down: true);
@@ -464,7 +516,7 @@ internal static partial class Program
             Frame(650, 650, down: true);
             Frame(650, 650);
 
-            expand.Invoke(tree, [false]);
+            expandBranch.Invoke(tree, [b, false]);
             typeof(SceneTree).GetField("_searchQuery", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(tree, "Inner");
             Frame();
             Frame();

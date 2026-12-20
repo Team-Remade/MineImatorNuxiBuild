@@ -767,6 +767,77 @@ internal static partial class Program
         }
     }
 
+    private static void FramesTimelineSectionVisibility(Fixture f)
+    {
+        var previous = ImGui.GetCurrentContext();
+        var context = ImGui.CreateContext();
+        Services.Initialize();
+        try
+        {
+            Localization.SetLanguage("en_us");
+
+            var obj = Node("Rose");
+            obj.Keyframes["position.x"] = [new() { Frame = 0, Value = 0f }];
+            var timeline = FramesTimeline(obj);
+            SelectionManager.Instance.ClearSelection();
+            SelectionManager.Instance.SelectObject(obj);
+            timeline.RefreshFromScene();
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var rows = (List<TimelineProperty>)typeof(Timeline).GetField("_displayRows", flags)!.GetValue(timeline)!;
+            Equal("Rose", rows.Single(row => row.PropertyPath == "__header__").Label,
+                "Timeline object header contains only the object name");
+
+            var markers = (List<TimelineMarker>)typeof(Timeline).GetField("_markers", flags)!.GetValue(timeline)!;
+            markers.Add(new TimelineMarker { Frame = 42, Label = "Shot" });
+            var audioTracks = (List<TimelineAudioTrack>)typeof(Timeline).GetField("_audioTracks", flags)!.GetValue(timeline)!;
+            audioTracks.Add(new TimelineAudioTrack());
+
+            var showMarkers = typeof(Timeline).GetField("_showMarkers", flags)!;
+            var showAudioTracks = typeof(Timeline).GetField("_showAudioTracks", flags)!;
+            var calculateTrackAreaHeight = typeof(Timeline).GetMethod("CalculateTrackAreaHeight", flags)!;
+            var audioHeight = (float)typeof(Timeline).GetMethod("RenderAudioTracksHeight", flags)!.Invoke(timeline, null)!;
+            float TrackAreaHeight(float visibleAudioHeight) => (float)calculateTrackAreaHeight.Invoke(timeline,
+                [1200f, 30f, visibleAudioHeight])!;
+
+            float allSectionsHeight = TrackAreaHeight(audioHeight);
+            Check((bool)showMarkers.GetValue(timeline)!, "Markers are visible by default");
+            Check((bool)showAudioTracks.GetValue(timeline)!, "Audio tracks are visible by default");
+            showMarkers.SetValue(timeline, false);
+            Check(!(bool)showMarkers.GetValue(timeline)!, "Markers visibility can be disabled");
+            float noMarkersHeight = TrackAreaHeight(audioHeight);
+            float markerHeight = Convert.ToSingle(typeof(Timeline).GetProperty("MarkerRowHeight",
+                BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null));
+            Near(markerHeight, allSectionsHeight - noMarkersHeight,
+                "Hidden markers return their space to keyframe tracks");
+
+            showAudioTracks.SetValue(timeline, false);
+            Check(!(bool)showAudioTracks.GetValue(timeline)!, "Audio tracks visibility can be disabled");
+            float noSectionsHeight = TrackAreaHeight(0f);
+            Near(audioHeight, noMarkersHeight - noSectionsHeight,
+                "Hidden audio tracks return their space to keyframe tracks");
+            Equal(1, markers.Count, "Hiding sections preserves marker data");
+            Equal(1, audioTracks.Count, "Hiding sections preserves audio track data");
+
+            showAudioTracks.SetValue(timeline, true);
+            showMarkers.SetValue(timeline, true);
+            Check((bool)showMarkers.GetValue(timeline)!, "Markers visibility can be restored");
+            Check((bool)showAudioTracks.GetValue(timeline)!, "Audio tracks visibility can be restored");
+            Near(allSectionsHeight, TrackAreaHeight(audioHeight),
+                "Restoring sections returns track height to its original size");
+            Equal("Audio Tracks", Localization.T("text.panel.timeline.audio_tracks"),
+                "Audio Tracks visibility label is localized");
+            Equal(1, markers.Count, "Restoring sections preserves marker data");
+            Equal(1, audioTracks.Count, "Restoring sections preserves audio track data");
+        }
+        finally
+        {
+            SelectionManager.Instance.ClearSelection();
+            Services.Shutdown();
+            ImGui.DestroyContext(context);
+            ImGui.SetCurrentContext(previous);
+        }
+    }
+
     private static unsafe void FramesTimelineMaxInput(Fixture f)
     {
         var previous = ImGui.GetCurrentContext();

@@ -104,6 +104,8 @@ public partial class Timeline : UiPanel
     private bool   _autoKeyframe     = false;
     private bool   _loopPlayback     = false;
     private bool   _ghostModeEnabled = false;
+    private bool   _showMarkers      = true;
+    private bool   _showAudioTracks  = true;
     private double _frameAccumulator = 0.0;
     private long   _lastTimestamp    = Stopwatch.GetTimestamp();
 
@@ -457,13 +459,15 @@ public partial class Timeline : UiPanel
         float availW = ImGui.GetContentRegionAvail().X;
         float availH = ImGui.GetContentRegionAvail().Y;
         float statusH = ImGui.GetFrameHeightWithSpacing();
-        float audioH  = RenderAudioTracksHeight();
-        float tracksH = Math.Max(availH - RulerHeight - MarkerRowHeight - ImGui.GetStyle().ItemSpacing.Y - statusH - audioH, 60f * UiTheme.Scale);
+        float audioH  = _showAudioTracks ? RenderAudioTracksHeight() : 0f;
+        float tracksH = CalculateTrackAreaHeight(availH, statusH, audioH);
 
         RenderRulerRow(availW);
         RenderTrackArea(availW, tracksH);
-        RenderMarkers(availW);
-        RenderAudioTracks(availW, audioH);
+        if (_showMarkers)
+            RenderMarkers(availW);
+        if (_showAudioTracks)
+            RenderAudioTracks(availW, audioH);
 
         // ── Global playhead drag (works even when mouse has left the ruler) ───
         if (_isDraggingPlayhead)
@@ -511,6 +515,13 @@ public partial class Timeline : UiPanel
 
         ImGui.EndDisabled();
         ImGui.End();
+    }
+
+    private float CalculateTrackAreaHeight(float availH, float statusH, float audioH)
+    {
+        float markerH = _showMarkers ? MarkerRowHeight : 0f;
+        return Math.Max(availH - RulerHeight - markerH - ImGui.GetStyle().ItemSpacing.Y - statusH - audioH,
+            60f * UiTheme.Scale);
     }
 
     // ── Playback ──────────────────────────────────────────────────────────────
@@ -661,11 +672,12 @@ public partial class Timeline : UiPanel
         // ── Auto-keyframe record button ──────────────────────────────────────
         ImGui.Spacing(); ImGui.SameLine();
         bool autoKeyNow = _autoKeyframe;
-        if (!ico)
+        bool canUseAutoKeyIcon = ico && TimelineIcons.AutoKey != 0;
+        if (!canUseAutoKeyIcon)
         {
             if (autoKeyNow)
                 ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.80f, 0.10f, 0.10f, 1.00f));
-            if (ImGui.Button(" \u25cf "))
+            if (ImGui.Button(Localization.Label("text.panel.timeline.auto_keyframe", "Auto Key")))
                 _autoKeyframe = !_autoKeyframe;
             if (autoKeyNow)
                 ImGui.PopStyleColor();
@@ -682,7 +694,11 @@ public partial class Timeline : UiPanel
             UiText.Tooltip(_autoKeyframe ? Localization.T("text.panel.timeline.auto_keyframing_on") : Localization.T("text.panel.timeline.auto_keyframing_off"));
 
         ImGui.SameLine();
-        if (ImGui.Button(Localization.Label("text.panel.timeline.key_changed_properties", "Key Changed Properties")))
+        bool canUseKeyChangedIcon = ico && TimelineIcons.KeyChangedProperties != 0;
+        bool keyChangedPropertiesClicked = canUseKeyChangedIcon
+            ? IcoBtn("##key_changed_properties", TimelineIcons.KeyChangedProperties, sz)
+            : ImGui.Button(Localization.Label("text.panel.timeline.key_changed_properties", "Key Changed Properties"));
+        if (keyChangedPropertiesClicked)
             KeyChangedPropertiesAtCurrentFrame();
         if (ImGui.IsItemHovered())
             UiText.Tooltip(Localization.T("text.panel.timeline.key_changed_properties_hint"));
@@ -713,17 +729,23 @@ public partial class Timeline : UiPanel
             _maxFrames = Math.Max(10, maxFrames);
 
         ImGui.SameLine();
-        ImGui.TextUnformatted(Localization.T("text.panel.timeline.zoom"));
+        RenderMarkersVisibilityControl();
         ImGui.SameLine();
-        if (ImGui.SmallButton("-##timeline_zoom_out"))
-            ZoomTimeline(1f / ZoomStep, GetPlayheadZoomAnchor());
-        if (ImGui.IsItemHovered()) UiText.Tooltip(Localization.T("text.panel.timeline.zoom_out_ctrl_mouse_wheel"));
-        ImGui.SameLine();
-        UiText.Disabled(Localization.Format("text.panel.timeline.px_f", _pixelsPerFrame));
-        ImGui.SameLine();
-        if (ImGui.SmallButton("+##timeline_zoom_in"))
-            ZoomTimeline(ZoomStep, GetPlayheadZoomAnchor());
-        if (ImGui.IsItemHovered()) UiText.Tooltip(Localization.T("text.panel.timeline.zoom_in_ctrl_mouse_wheel"));
+        RenderAudioTracksVisibilityControl();
+    }
+
+    private void RenderMarkersVisibilityControl()
+    {
+        bool visible = _showMarkers;
+        if (ImGui.Checkbox(Localization.Label("text.panel.timeline.markers", "Markers"), ref visible))
+            _showMarkers = visible;
+    }
+
+    private void RenderAudioTracksVisibilityControl()
+    {
+        bool visible = _showAudioTracks;
+        if (ImGui.Checkbox(Localization.Label("text.panel.timeline.audio_tracks", "Audio Tracks"), ref visible))
+            _showAudioTracks = visible;
     }
 
     private void HandleTimelineNavigationShortcuts()
@@ -4942,7 +4964,7 @@ public partial class Timeline : UiPanel
         foreach (var obj in selectedObjects)
         {
             // Add header
-            newRows.Add(new TimelineProperty { Object = obj, Label = $"── {obj.Name} ──", PropertyPath = "__header__" });
+            newRows.Add(new TimelineProperty { Object = obj, Label = obj.Name, PropertyPath = "__header__" });
 
             // Collect properties that have keyframes
             var propsWithKeyframes = !string.IsNullOrEmpty(obj.ObjectId) &&
@@ -5520,7 +5542,7 @@ public partial class Timeline : UiPanel
 
     private void AddObjectRows(SceneObject obj)
     {
-        _displayRows.Add(new TimelineProperty { Object = obj, Label = $"── {obj.Name} ──", PropertyPath = "__header__" });
+        _displayRows.Add(new TimelineProperty { Object = obj, Label = obj.Name, PropertyPath = "__header__" });
         _displayRows.Add(MakeSingle(obj, "Visible",         "visible"));
         _displayRows.Add(MakeSingle(obj, "Alpha",           "material.alpha"));
         _displayRows.Add(MakeGroup(obj,  "Position",        new[] { "position.x", "position.y", "position.z" }));

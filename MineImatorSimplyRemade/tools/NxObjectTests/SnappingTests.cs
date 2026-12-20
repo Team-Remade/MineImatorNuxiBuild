@@ -664,6 +664,7 @@ internal static partial class Program
     {
         var previous = ImGui.GetCurrentContext();
         var context = ImGui.CreateContext();
+        Services.Initialize();
         try
         {
             var io = ImGui.GetIO();
@@ -672,28 +673,51 @@ internal static partial class Program
             io.DisplaySize = new Vector2(1000, 900);
             io.DeltaTime = 1f / 60f;
             io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures;
+            io.ConfigInputTrickleEventQueue = false;
             Localization.SetLanguage("en_us");
             var viewport = new Viewport();
             var gizmo = new Gizmo3D(null!);
             typeof(Viewport).GetProperty(nameof(Viewport.Gizmo))!.SetValue(viewport, gizmo);
-            var render = typeof(Viewport).GetMethod("RenderSnapSettings", SnapPrivate)!;
-            void Frame()
+            var render = typeof(Viewport).GetMethod("RenderTransformToolbar", SnapPrivate)!;
+            uint Frame(Vector2 mouse, bool leftDown = false, bool rightDown = false)
             {
+                io.AddMousePosEvent(mouse.X, mouse.Y);
+                io.AddMouseButtonEvent(0, leftDown);
+                io.AddMouseButtonEvent(1, rightDown);
                 ImGui.NewFrame();
+                ImGui.SetNextWindowPos(Vector2.Zero, ImGuiCond.Always);
+                ImGui.SetNextWindowSize(io.DisplaySize, ImGuiCond.Always);
                 ImGui.Begin("Snapping controls");
-                ImGui.OpenPopup("vpSnapSettingsPopup");
-                render.Invoke(viewport, null);
+                render.Invoke(viewport, [SnapImageMin, SnapImageSize]);
+                uint hoveredId = context.HoveredId;
                 ImGui.End();
                 ImGui.Render();
+                return hoveredId;
             }
-            Frame();
+            Frame(SnapImageMin);
+            Vector2 snapButton = SnapImageMin + new Vector2(26f * UiTheme.Scale, 176f * UiTheme.Scale);
+            Frame(snapButton);
+            uint hoveredByRightClick = Frame(snapButton, rightDown: true);
+            Frame(snapButton);
+            Check(context.OpenPopupStack.Size > 0,
+                $"Right-clicking the magnet opens snapping settings (hovered ID 0x{hoveredByRightClick:X8})");
+            Check(!gizmo.SnapSettings.Enabled, "Right-clicking settings does not enable snapping");
+            Frame(new Vector2(800f, 800f), leftDown: true);
+            Frame(new Vector2(800f, 800f));
+            Check(context.OpenPopupStack.Size == 0,
+                "Clicking outside closes snapping settings");
+            Frame(snapButton, leftDown: true);
+            Frame(snapButton);
+            Check(gizmo.SnapSettings.Enabled, "Left-clicking the magnet toggles snapping");
             gizmo.SnapSettings.Mode = SnapMode.Geometry;
-            Frame();
+            Frame(new Vector2(800f, 800f));
             Check(Localization.T("text.snap.element.edgemidpoint") == "Edge Midpoints", "Geometry labels localized");
-            Check(!gizmo.SnapSettings.Enabled, "Opening settings does not enable snapping");
+            Check(Localization.T("text.snap.settings_hint") == "Right-click for snapping settings",
+                "Magnet settings hint localized");
         }
         finally
         {
+            Services.Shutdown();
             ImGui.DestroyContext(context);
             ImGui.SetCurrentContext(previous);
         }

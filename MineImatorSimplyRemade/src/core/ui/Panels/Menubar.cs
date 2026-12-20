@@ -39,6 +39,9 @@ public class Menubar : UiPanel
     public Action? ReportBugsRequested { get; set; }
     public Action? VisitForumsRequested { get; set; }
     public Action? SupportUsRequested { get; set; }
+    public Func<bool>? BuildModeEnabled { get; set; }
+    public Func<bool>? CanToggleBuildMode { get; set; }
+    public Action? BuildModeToggleRequested { get; set; }
     public Action<RenderRequestKind>? RenderRequested { get; set; }
     public Action? PreferencesRequested { get; set; }
     public Action? CheckForUpdatesRequested { get; set; }
@@ -106,6 +109,11 @@ public class Menubar : UiPanel
                 {
                     RedoRequested?.Invoke();
                 }
+                ImGui.Separator();
+                if (ImGui.MenuItem(Localization.Label("text.build.mode", "Build Mode"),
+                        Keybinds.Label("toggleBuildMode"), BuildModeEnabled?.Invoke() == true,
+                        CanToggleBuildMode?.Invoke() == true))
+                    BuildModeToggleRequested?.Invoke();
                 ImGui.Separator();
                 if (ImGui.MenuItem(Localization.Label("text.menu.cut", "Cut"), Keybinds.Label("cut"), false, CanCutOrCopy?.Invoke() == true))
                 {

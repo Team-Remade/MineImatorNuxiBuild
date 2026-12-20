@@ -114,10 +114,10 @@ public partial class PropertiesPanel
                     SceneModifierType.Bevel => Localization.Label("text.bevel.title", "Bevel"),
                     _ => Localization.Label("text.modifier.array", "Array")
                 };
-                if (ImGui.TreeNodeEx(label, ImGuiTreeNodeFlags.DefaultOpen))
+                bool expanded = DrawEditorTreeNode(label, ImGuiTreeNodeFlags.DefaultOpen);
+                if (expanded)
                 {
                     ImGui.SameLine();
-                    if (ImGui.SmallButton(Localization.DisplayLabel("Remove"))) remove = i;
                     ImGui.BeginDisabled(i == 0);
                     if (ImGui.SmallButton(Localization.Label("text.modifier.up", "Move Up"))) { move = i; destination = i - 1; }
                     ImGui.EndDisabled();
@@ -125,6 +125,10 @@ public partial class PropertiesPanel
                     ImGui.BeginDisabled(i == owner.Modifiers.Count - 1);
                     if (ImGui.SmallButton(Localization.Label("text.modifier.down", "Move Down"))) { move = i; destination = i + 1; }
                     ImGui.EndDisabled();
+                }
+                if (DrawEditorRemoveButton("remove")) remove = i;
+                if (expanded)
+                {
                     bool enabled = modifier.Enabled;
                     if (modifier.Type == SceneModifierType.FollowPath)
                     {

@@ -6,6 +6,8 @@ using MineImatorSimplyRemade;
 using MineImatorSimplyRemade.core.history;
 using MineImatorSimplyRemade.core.mdl;
 using MineImatorSimplyRemade.core.project;
+using MineImatorSimplyRemade.core;
+using MineImatorSimplyRemade.core.ui;
 using MineImatorSimplyRemade.core.ui.Panels;
 using MineImatorSimplyRemade.core.window;
 using MineImatorSimplyRemade.core.world;
@@ -21,6 +23,60 @@ internal static partial class Program
             "Releasing the right mouse button did not stop normal camera flight");
         Check(Viewport.ShouldStopFreeFly(true, true, true),
             "Blocked input did not stop first-person camera capture");
+    }
+
+    private static unsafe void BuildModeCameraParticlePreviewControl(Fixture fixture)
+    {
+        var previous = ImGui.GetCurrentContext();
+        var context = ImGui.CreateContext();
+        Services.Initialize();
+        try
+        {
+            Localization.SetLanguage("en_us");
+            var mainViewport = new Viewport();
+            var cameraViewport = new Viewport { IsPreviewViewport = true, MainViewport = mainViewport };
+            var io = ImGui.GetIO();
+            io.IniFilename = null;
+            io.DisplaySize = new Vector2(500, 300);
+            io.DeltaTime = 1f / 60f;
+            io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures;
+            io.ConfigInputTrickleEventQueue = false;
+            Vector2 buttonMin = Vector2.Zero;
+            Vector2 buttonMax = Vector2.Zero;
+            bool buttonClicked = false;
+
+            void Frame(Vector2 mouse, bool leftDown = false)
+            {
+                io.AddMousePosEvent(mouse.X, mouse.Y);
+                io.AddMouseButtonEvent(0, leftDown);
+                ImGui.NewFrame();
+                ImGui.SetNextWindowPos(new Vector2(10), ImGuiCond.Always);
+                ImGui.SetNextWindowSize(new Vector2(300, 180), ImGuiCond.Always);
+                ImGui.Begin("Camera preview header");
+                buttonClicked = cameraViewport.DrawParticlePreviewToggle();
+                buttonMin = ImGui.GetItemRectMin();
+                buttonMax = ImGui.GetItemRectMax();
+                ImGui.End();
+                ImGui.Render();
+            }
+
+            Frame(new Vector2(-100));
+            var buttonCenter = (buttonMin + buttonMax) * 0.5f;
+            Frame(buttonCenter);
+            Frame(buttonCenter, leftDown: true);
+            Frame(buttonCenter);
+            Check(buttonClicked, "The camera preview particle button activates on click release");
+            Check(mainViewport.ParticlePreviewEnabled,
+                "Clicking the camera preview particle button enables the main simulation preview");
+            Check(!cameraViewport.ParticlePreviewEnabled,
+                "The camera preview control does not create a second particle simulation state");
+        }
+        finally
+        {
+            Services.Shutdown();
+            ImGui.DestroyContext(context);
+            ImGui.SetCurrentContext(previous);
+        }
     }
 
     private static unsafe void BuildModeInventoryControls(Fixture fixture)

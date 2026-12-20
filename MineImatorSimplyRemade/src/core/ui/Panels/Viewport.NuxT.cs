@@ -174,27 +174,6 @@ public partial class Viewport
         }
     }
 
-    private void DrawNuxTRendererSelector(float itemY)
-    {
-        ImGui.SameLine();
-        ImGui.SetCursorPosY(itemY);
-        ImGui.SetNextItemWidth(108f * UiTheme.Scale);
-        const string raster = "Lantern";
-        if (ImGui.BeginCombo("##vpRenderer", UseNuxTRenderer ? "NuxT" : raster))
-        {
-            if (ImGui.Selectable(raster, !UseNuxTRenderer))
-                SetNuxTRenderer(false);
-            ImGui.BeginDisabled(!IsNuxTAvailable);
-            if (ImGui.Selectable("NuxT", UseNuxTRenderer))
-                SetNuxTRenderer(true);
-            ImGui.EndDisabled();
-            if (!IsNuxTAvailable && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
-                ImGui.SetTooltip(Localization.T("text.panel.properties.nuxt.unavailable"));
-            ImGui.EndCombo();
-        }
-
-    }
-
     private void StopNuxTRendering()
     {
         foreach (NuxTViewOutput output in _nuxtViewOutputs.Values)
