@@ -4035,14 +4035,16 @@ public partial class Viewport : UiPanel
         Vector2 boxMax = new(boxMin.X + boxSize.X, boxMin.Y + boxSize.Y);
         Vector2 textPos = new(boxMin.X + padX, boxMin.Y + padY);
 
-        var fg = ImGui.GetForegroundDrawList();
+        var drawList = ImGui.GetWindowDrawList();
         uint bgColor     = ImGui.ColorConvertFloat4ToU32(new Vector4(0.05f, 0.05f, 0.05f, 0.86f));
         uint borderColor = ImGui.ColorConvertFloat4ToU32(new Vector4(0.45f, 0.75f, 0.95f, 0.95f));
         uint textColor   = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 1f));
 
-        fg.AddRectFilled(boxMin, boxMax, bgColor, 6f);
-        fg.AddRect(boxMin, boxMax, borderColor, 6f);
-        fg.AddText(textPos, textColor, label);
+        drawList.PushClipRect(imageMin, imageMin + imageSize, true);
+        drawList.AddRectFilled(boxMin, boxMax, bgColor, 6f);
+        drawList.AddRect(boxMin, boxMax, borderColor, 6f);
+        drawList.AddText(textPos, textColor, label);
+        drawList.PopClipRect();
     }
 
     /// <summary>
@@ -4084,14 +4086,16 @@ public partial class Viewport : UiPanel
             boxMin.Y + textSize.Y + (padY * 2f));
         Vector2 textPos = new Vector2(boxMin.X + padX, boxMin.Y + padY);
 
-        var fg = ImGui.GetForegroundDrawList();
+        var drawList = ImGui.GetWindowDrawList();
         uint bgColor = ImGui.ColorConvertFloat4ToU32(new Vector4(0.05f, 0.05f, 0.05f, 0.86f));
         uint borderColor = ImGui.ColorConvertFloat4ToU32(new Vector4(0.95f, 0.78f, 0.22f, 0.95f));
         uint textColor = ImGui.ColorConvertFloat4ToU32(new Vector4(1f, 1f, 1f, 1f));
 
-        fg.AddRectFilled(boxMin, boxMax, bgColor, 6f);
-        fg.AddRect(boxMin, boxMax, borderColor, 6f);
-        fg.AddText(textPos, textColor, label);
+        drawList.PushClipRect(imageMin, imageMin + imageSize, true);
+        drawList.AddRectFilled(boxMin, boxMax, bgColor, 6f);
+        drawList.AddRect(boxMin, boxMax, borderColor, 6f);
+        drawList.AddText(textPos, textColor, label);
+        drawList.PopClipRect();
     }
 
     private unsafe void EnsureShadowResources()

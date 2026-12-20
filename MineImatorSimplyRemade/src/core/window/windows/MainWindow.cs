@@ -1030,12 +1030,13 @@ public class MainWindow : Window
             {
                 RecentProjectEntry recent = recents[i];
                 ImGui.BeginChild($"##recentCard{i}", new Vector2(cardWidth, 0), ImGuiChildFlags.Borders | ImGuiChildFlags.AutoResizeY);
+                ImDrawListPtr cardDrawList = ImGui.GetWindowDrawList();
 
                 Vector2 thumbMin = ImGui.GetCursorScreenPos();
                 Vector2 thumbSize = new Vector2(ImGui.GetContentRegionAvail().X, thumbHeight);
                 Vector2 thumbMax = thumbMin + thumbSize;
-                drawList.AddRectFilled(thumbMin, thumbMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.19f, 0.20f, 0.24f, 1f)), 10f);
-                drawList.AddRect(thumbMin, thumbMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.36f, 0.40f, 0.45f, 1f)), 10f, ImDrawFlags.RoundCornersAll, 1.5f);
+                cardDrawList.AddRectFilled(thumbMin, thumbMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.19f, 0.20f, 0.24f, 1f)), 10f);
+                cardDrawList.AddRect(thumbMin, thumbMax, ImGui.ColorConvertFloat4ToU32(new Vector4(0.36f, 0.40f, 0.45f, 1f)), 10f, ImDrawFlags.RoundCornersAll, 1.5f);
 
                 uint thumbnailTexture = GetThumbnailTexture(recent.ThumbnailPath);
                 if (thumbnailTexture != 0)
@@ -1044,7 +1045,7 @@ public class MainWindow : Window
                 }
                 else
                 {
-                    drawList.AddText(thumbMin + new Vector2(18f, 36f) * scale, ImGui.ColorConvertFloat4ToU32(new Vector4(0.82f, 0.84f, 0.88f, 1f)), Localization.T("text.window.main.thumbnail_placeholder"));
+                    cardDrawList.AddText(thumbMin + new Vector2(18f, 36f) * scale, ImGui.ColorConvertFloat4ToU32(new Vector4(0.82f, 0.84f, 0.88f, 1f)), Localization.T("text.window.main.thumbnail_placeholder"));
                     ImGui.Dummy(thumbSize);
                 }
 
