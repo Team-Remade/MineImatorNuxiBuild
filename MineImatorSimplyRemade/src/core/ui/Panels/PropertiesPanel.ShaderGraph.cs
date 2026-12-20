@@ -16,18 +16,23 @@ public partial class PropertiesPanel
     private bool _shaderEditorOpen, _shaderEditorFocused, _shaderCanvasHovered;
     private SceneObject? _shaderEditorObject;
     private Vector2 _shaderPan, _shaderDrag, _shaderCanvasOrigin, _shaderCanvasSize, _shaderMenuPos;
+    private Vector2 _shaderSelectionStartPoint, _shaderSelectionEndPoint;
     private float _shaderZoom = 1f, _shaderScale = 1f;
     private int _shaderSelected, _shaderSource, _shaderSourceOutput, _shaderMoving, _shaderMenuNode;
-    private bool _shaderPanning, _shaderLinkDragging;
+    private bool _shaderPanning, _shaderLinkDragging, _shaderSelecting, _shaderMarqueeAdd;
     private string? _shaderError;
     private string _shaderSearch = "";
-    private ShaderNode? _shaderClipboard;
+    private readonly HashSet<int> _shaderSelection = [];
+    private readonly HashSet<int> _shaderSelectionStart = [];
+    private ShaderNodeClipboard? _shaderClipboard;
+
+    private sealed record ShaderNodeClipboard(ShaderNode[] Nodes, ShaderLink[] Links);
 
     /// <summary>True while the shader editor window owns keyboard edit shortcuts.</summary>
     public bool ShaderEditorHasFocus => _shaderEditorOpen && _shaderEditorFocused && _shaderEditorObject != null;
-    public bool CanCopyShaderNode => TryGetShaderEditorGraph(out _, out var graph) &&
-        graph.Nodes.Any(n => n.Id == _shaderSelected && !ShaderGraph.IsOutput(n.Kind));
-    public bool CanPasteShaderNode => _shaderClipboard != null && TryGetShaderEditorGraph(out _, out _);
+    public bool CanCopyShaderNode => TryGetShaderEditorGraph(out _, out var graph) && ShaderSelectedNodes(graph).Length > 0;
+    public bool CanPasteShaderNode => _shaderClipboard != null && TryGetShaderEditorGraph(out _, out var graph) &&
+        graph.Nodes.Length + _shaderClipboard.Nodes.Length <= ShaderGraph.MaxNodes;
 
     private static void SetShaderGraph(SceneObject obj, ShaderGraph graph)
     {
@@ -68,37 +73,132 @@ public partial class PropertiesPanel
         else if (Keybinds.Pressed("cut")) { if (idle) CutSelectedShaderNode(); }
         else if (Keybinds.Pressed("copy")) { if (idle) CopySelectedShaderNode(); }
         else if (Keybinds.Pressed("paste")) { if (idle) PasteShaderNode(); }
-        else if (!Keybinds.Pressed("selectAll") && !Keybinds.Pressed("hide") && !Keybinds.Pressed("show"))
+        else if (Keybinds.Pressed("selectAll")) { if (idle) SelectAllShaderNodes(); }
+        else if (!Keybinds.Pressed("hide") && !Keybinds.Pressed("show"))
             return false;
         return true;
     }
 
     public void DeleteSelectedShaderNode()
     {
-        if (TryGetShaderEditorGraph(out var obj, out var graph)) ShaderRemoveNode(obj, graph, _shaderSelected);
+        if (!TryGetShaderEditorGraph(out var obj, out var graph)) return;
+        ShaderDeleteSelectedNodes(obj, graph);
+    }
+
+    private ShaderGraph ShaderDeleteSelectedNodes(SceneObject obj, ShaderGraph graph)
+    {
+        var ids = ShaderSelectedNodes(graph).Select(node => node.Id).ToHashSet();
+        if (ids.Count == 0) return graph;
+        var nodes = graph.Nodes.Where(node => !ids.Contains(node.Id) || ShaderGraph.IsOutput(node.Kind)).ToArray();
+        if (nodes.Length == graph.Nodes.Length) return graph;
+        graph = graph with
+        {
+            Nodes = [.. nodes],
+            Links = [.. graph.Links.Where(link => !ids.Contains(link.Source) && !ids.Contains(link.Target))]
+        };
+        _shaderSelection.Clear();
+        _shaderSelected = 0;
+        _shaderSource = 0;
+        _shaderMoving = 0;
+        _shaderDrag = Vector2.Zero;
+        SetShaderGraph(obj, graph);
+        _shaderError = null;
+        return graph;
     }
 
     public void DuplicateSelectedShaderNode()
     {
-        if (TryGetShaderEditorGraph(out var obj, out var graph)) ShaderDuplicateNode(obj, graph, _shaderSelected);
+        if (TryGetShaderEditorGraph(out var obj, out var graph)) ShaderDuplicateSelectedNodes(obj, graph);
+    }
+
+    private ShaderGraph ShaderDuplicateSelectedNodes(SceneObject obj, ShaderGraph graph)
+    {
+        var selected = ShaderSelectedNodes(graph);
+        if (selected.Length == 0 || !ShaderCanAddNodes(graph, selected.Length)) return graph;
+        var ids = NewShaderNodeIds(graph, selected.Length);
+        var idMap = selected.Select((node, index) => (Source: node.Id, Target: ids[index]))
+            .ToDictionary(item => item.Source, item => item.Target);
+        var copies = selected.Select(node => node with { Id = idMap[node.Id], X = node.X + 24, Y = node.Y + 24 }).ToArray();
+        var links = graph.Links.Where(link => idMap.ContainsKey(link.Source) && idMap.ContainsKey(link.Target))
+            .Select(link => link with { Source = idMap[link.Source], Target = idMap[link.Target] });
+        graph = graph with { Nodes = [.. graph.Nodes, .. copies], Links = [.. graph.Links, .. links] };
+        SetShaderSelection(copies.Select(node => node.Id), copies[^1].Id);
+        SetShaderGraph(obj, graph);
+        _shaderError = null;
+        return graph;
     }
 
     public void CopySelectedShaderNode()
     {
-        if (TryGetShaderEditorGraph(out _, out var graph)) ShaderCopyNode(graph, _shaderSelected);
+        if (TryGetShaderEditorGraph(out _, out var graph)) ShaderCopyNodes(graph);
     }
 
     public void CutSelectedShaderNode()
     {
-        if (!TryGetShaderEditorGraph(out var obj, out var graph) || !ShaderCopyNode(graph, _shaderSelected)) return;
-        ShaderRemoveNode(obj, graph, _shaderSelected);
+        if (!TryGetShaderEditorGraph(out _, out var graph) || !ShaderCopyNodes(graph)) return;
+        DeleteSelectedShaderNode();
     }
 
     public void PasteShaderNode()
     {
         if (!TryGetShaderEditorGraph(out var obj, out var graph)) return;
         var screen = _shaderCanvasHovered ? ImGui.GetIO().MousePos : _shaderCanvasOrigin + _shaderCanvasSize * 0.5f;
-        ShaderPasteNode(obj, graph, ShaderScreenToGraph(screen) - new Vector2(20, 12));
+        ShaderPasteNodes(obj, graph, ShaderScreenToGraph(screen) - new Vector2(20, 12));
+    }
+
+    private ShaderNode[] ShaderSelectedNodes(ShaderGraph graph)
+    {
+        var selected = _shaderSelection.Count > 0 && _shaderSelection.Contains(_shaderSelected)
+            ? graph.Nodes.Where(node => _shaderSelection.Contains(node.Id))
+            : graph.Nodes.Where(node => node.Id == _shaderSelected);
+        return [.. selected.Where(node => !ShaderGraph.IsOutput(node.Kind))];
+    }
+
+    private void SyncShaderSelection(ShaderGraph graph)
+    {
+        var ids = graph.Nodes.Select(node => node.Id).ToHashSet();
+        _shaderSelection.RemoveWhere(id => !ids.Contains(id));
+        if (_shaderSelected != 0 && !_shaderSelection.Contains(_shaderSelected))
+        {
+            _shaderSelection.Clear();
+            if (ids.Contains(_shaderSelected)) _shaderSelection.Add(_shaderSelected);
+        }
+        else if (_shaderSelected == 0 && _shaderSelection.Count > 0)
+            _shaderSelected = _shaderSelection.First();
+    }
+
+    private void SetShaderSelection(IEnumerable<int> ids, int active)
+    {
+        _shaderSelection.Clear();
+        _shaderSelection.UnionWith(ids);
+        _shaderSelected = _shaderSelection.Contains(active) ? active : _shaderSelection.LastOrDefault();
+    }
+
+    private void SelectAllShaderNodes()
+    {
+        if (!TryGetShaderEditorGraph(out _, out var graph)) return;
+        SetShaderSelection(graph.Nodes.Select(node => node.Id), graph.Nodes.LastOrDefault()?.Id ?? 0);
+    }
+
+    private bool ShaderCanAddNodes(ShaderGraph graph, int count)
+    {
+        if (graph.Nodes.Length + count <= ShaderGraph.MaxNodes) return true;
+        _shaderError = Localization.DisplayText($"Graphs support up to {ShaderGraph.MaxNodes} nodes.");
+        return false;
+    }
+
+    private static int[] NewShaderNodeIds(ShaderGraph graph, int count)
+    {
+        var used = graph.Nodes.Select(node => node.Id).ToHashSet();
+        int next = 1;
+        var ids = new int[count];
+        for (int i = 0; i < count; i++)
+        {
+            while (used.Contains(next)) next++;
+            ids[i] = next;
+            used.Add(next++);
+        }
+        return ids;
     }
 
     private bool TryGetShaderEditorGraph(out SceneObject obj, out ShaderGraph graph)
@@ -155,17 +255,42 @@ public partial class PropertiesPanel
         return ShaderAddNode(obj, graph, node with { Id = NextShaderNodeId(graph), X = node.X + 24, Y = node.Y + 24 });
     }
 
-    private bool ShaderCopyNode(ShaderGraph graph, int id)
+    private bool ShaderCopyNodes(ShaderGraph graph)
     {
-        var node = graph.Nodes.FirstOrDefault(n => n.Id == id);
-        if (node == null || ShaderGraph.IsOutput(node.Kind)) return false;
-        _shaderClipboard = node;
+        var nodes = ShaderSelectedNodes(graph);
+        if (nodes.Length == 0) return false;
+        var ids = nodes.Select(node => node.Id).ToHashSet();
+        _shaderClipboard = new ShaderNodeClipboard(nodes,
+            [.. graph.Links.Where(link => ids.Contains(link.Source) && ids.Contains(link.Target))]);
         return true;
     }
 
-    private ShaderGraph ShaderPasteNode(SceneObject obj, ShaderGraph graph, Vector2 at) => _shaderClipboard is { } node
-        ? ShaderAddNode(obj, graph, node with { Id = NextShaderNodeId(graph), X = at.X, Y = at.Y })
-        : graph;
+    private ShaderGraph ShaderPasteNodes(SceneObject obj, ShaderGraph graph, Vector2 at)
+    {
+        if (_shaderClipboard is not { Nodes.Length: > 0 } clipboard || !ShaderCanAddNodes(graph, clipboard.Nodes.Length)) return graph;
+        var ids = NewShaderNodeIds(graph, clipboard.Nodes.Length);
+        var idMap = clipboard.Nodes.Select((node, index) => (Source: node.Id, Target: ids[index]))
+            .ToDictionary(item => item.Source, item => item.Target);
+        float minX = clipboard.Nodes.Min(node => node.X), minY = clipboard.Nodes.Min(node => node.Y);
+        var copies = clipboard.Nodes.Select(node => node with
+        {
+            Id = idMap[node.Id], X = at.X + node.X - minX, Y = at.Y + node.Y - minY
+        }).ToArray();
+        var links = clipboard.Links.Select(link => link with
+        {
+            Source = idMap[link.Source], Target = idMap[link.Target]
+        });
+        var candidate = graph with { Nodes = [.. graph.Nodes, .. copies], Links = [.. graph.Links, .. links] };
+        if (candidate.ValidationError != null)
+        {
+            _shaderError = candidate.ValidationError;
+            return graph;
+        }
+        SetShaderSelection(copies.Select(node => node.Id), copies[^1].Id);
+        SetShaderGraph(obj, candidate);
+        _shaderError = null;
+        return candidate;
+    }
 
     private ShaderGraph ShaderDisconnectNode(SceneObject obj, ShaderGraph graph, int id)
     {
@@ -511,6 +636,9 @@ public partial class PropertiesPanel
         _shaderPan = _shaderDrag = Vector2.Zero;
         _shaderZoom = 1f;
         _shaderSelected = _shaderSource = _shaderSourceOutput = _shaderMoving = _shaderMenuNode = 0;
+        _shaderSelection.Clear();
+        _shaderSelectionStart.Clear();
+        _shaderSelecting = _shaderMarqueeAdd = false;
         _shaderPanning = _shaderLinkDragging = false;
         _shaderError = null;
     }
@@ -540,6 +668,7 @@ public partial class PropertiesPanel
 
     private unsafe ShaderGraph DrawShaderCanvas(SceneObject obj, ShaderGraph graph)
     {
+        SyncShaderSelection(graph);
         var origin = ImGui.GetCursorScreenPos();
         var extent = Vector2.Max(ImGui.GetContentRegionAvail(), Vector2.One);
         _shaderCanvasOrigin = origin;
@@ -572,13 +701,14 @@ public partial class PropertiesPanel
             if (ImGui.IsMouseDown(ImGuiMouseButton.Left)) _shaderDrag += io.MouseDelta / s;
             else
             {
-                var moved = graph.Nodes.FirstOrDefault(node => node.Id == _shaderMoving);
-                if (moved != null && _shaderDrag != Vector2.Zero)
+                if (_shaderDrag != Vector2.Zero)
                 {
-                    graph = graph with { Nodes = graph.Nodes.Replace(moved, moved with
+                    graph = graph with
                     {
-                        X = moved.X + _shaderDrag.X, Y = moved.Y + _shaderDrag.Y
-                    }) };
+                        Nodes = [.. graph.Nodes.Select(node => _shaderSelection.Contains(node.Id)
+                            ? node with { X = node.X + _shaderDrag.X, Y = node.Y + _shaderDrag.Y }
+                            : node)]
+                    };
                     SetShaderGraph(obj, graph);
                 }
                 _shaderDrag = Vector2.Zero;
@@ -587,12 +717,32 @@ public partial class PropertiesPanel
         }
 
         Vector2 Position(ShaderNode n) => origin + _shaderPan +
-            (new Vector2(n.X, n.Y) + (n.Id == _shaderMoving ? _shaderDrag : Vector2.Zero)) * s;
+            (new Vector2(n.X, n.Y) + (_shaderMoving != 0 && _shaderSelection.Contains(n.Id) ? _shaderDrag : Vector2.Zero)) * s;
         Vector2 Size(ShaderNode n) => new Vector2(ShaderNodeWidth(n.Kind), ShaderNodeHeight(n)) * s;
         Vector2 Out(ShaderNode n, int output) => Position(n) + new Vector2(ShaderNodeWidth(n.Kind), ShaderRowCenter(output)) * s;
         Vector2 In(ShaderNode n, int input) => Position(n) + new Vector2(0, ShaderInputY(n, input)) * s;
         bool Near(Vector2 p) => Vector2.DistanceSquared(mouse, p) <= 81 * s * s;
         bool Within(Vector2 min, Vector2 max) => mouse.X >= min.X && mouse.Y >= min.Y && mouse.X <= max.X && mouse.Y <= max.Y;
+        bool NearSocket() => graph.Nodes.Any(node =>
+            Enumerable.Range(0, ShaderGraph.InputCount(node.Kind)).Any(input => Near(In(node, input))) ||
+            Enumerable.Range(0, ShaderGraph.OutputCount(node.Kind)).Any(output => Near(Out(node, output))));
+        void FocusNode(int id, bool useModifiers)
+        {
+            if (useModifiers && io.KeyCtrl)
+            {
+                if (!_shaderSelection.Add(id)) _shaderSelection.Remove(id);
+                _shaderSelected = _shaderSelection.Contains(id) ? id : _shaderSelection.FirstOrDefault();
+            }
+            else if (useModifiers && io.KeyShift)
+            {
+                _shaderSelection.Add(id);
+                _shaderSelected = id;
+            }
+            else if (!_shaderSelection.Contains(id))
+                SetShaderSelection([id], id);
+            else
+                _shaderSelected = id;
+        }
 
         // Topmost hovered card; later nodes draw over earlier ones.
         int hoveredNode = 0;
@@ -679,8 +829,10 @@ public partial class PropertiesPanel
             draw.AddRectFilled(pos, pos + new Vector2(width, ShaderHeaderHeight) * s, headerColor, rounding, ImDrawFlags.RoundCornersTop);
             draw.AddLine(pos + new Vector2(0, ShaderHeaderHeight) * s, pos + new Vector2(width, ShaderHeaderHeight) * s,
                 ShaderRgb(0, 0, 0, 110), 1f * s);
-            if (_shaderSelected == n.Id)
-                draw.AddRect(pos - new Vector2(1.5f * s), end + new Vector2(1.5f * s), accent, rounding + 1.5f * s, ImDrawFlags.None, 2f * s);
+            if (_shaderSelection.Contains(n.Id))
+                draw.AddRect(pos - new Vector2(1.5f * s), end + new Vector2(1.5f * s),
+                    _shaderSelected == n.Id ? accent : ShaderRgb(210, 210, 218), rounding + 1.5f * s,
+                    ImDrawFlags.None, (_shaderSelected == n.Id ? 2f : 1f) * s);
             else
                 draw.AddRect(pos, end, hoveredNode == n.Id ? ShaderRgb(120, 120, 130) : ShaderRgb(16, 16, 18), rounding, ImDrawFlags.None, 1f * s);
             Text(pos + new Vector2(10 * s, (ShaderHeaderHeight * s - fontSize) * 0.5f), 0xFFFFFFFF,
@@ -705,7 +857,8 @@ public partial class PropertiesPanel
             {
                 if (!ImGui.IsItemHovered()) return;
                 controlHovered = true;
-                _shaderSelected = n.Id;
+                if (ImGui.IsItemClicked(ImGuiMouseButton.Left) || ImGui.IsItemActive())
+                    FocusNode(n.Id, useModifiers: false);
             }
             void PositionControl(int fieldRow, float controlWidth)
             {
@@ -990,20 +1143,70 @@ public partial class PropertiesPanel
         }
         ImGui.SetCursorScreenPos(canvasCursor);
         ImGui.Dummy(Vector2.Zero);
-        draw.PopClipRect();
 
         bool popupOpen = ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopupId | ImGuiPopupFlags.AnyPopupLevel);
         bool clicked = hovered && !controlHovered && !controlPopupOpen && !popupOpen &&
             ImGui.IsMouseClicked(ImGuiMouseButton.Left);
         bool rightClick = hovered && !controlHovered && !controlPopupOpen && !popupOpen &&
             ImGui.IsMouseClicked(ImGuiMouseButton.Right);
+        bool drawMarquee = _shaderSelecting;
         if (_shaderLinkDragging && !ImGui.IsMouseDown(ImGuiMouseButton.Left))
         {
             _shaderLinkDragging = false;
             graph = FinishShaderLinkDrag();
         }
-        if (clicked || rightClick) graph = HandleShaderCanvasClick();
+        if (_shaderSelecting)
+        {
+            _shaderSelectionEndPoint = Vector2.Clamp(mouse, origin, origin + extent);
+            UpdateShaderMarquee();
+            if (!ImGui.IsMouseDown(ImGuiMouseButton.Left))
+            {
+                _shaderSelecting = false;
+                _shaderSelectionStart.Clear();
+            }
+        }
+        else if (clicked && hoveredNode == 0 && !NearSocket() && _shaderSource == 0)
+        {
+            _shaderSelecting = true;
+            drawMarquee = true;
+            _shaderSelectionStartPoint = _shaderSelectionEndPoint = Vector2.Clamp(mouse, origin, origin + extent);
+            _shaderMarqueeAdd = io.KeyShift || io.KeyCtrl;
+            _shaderSelectionStart.Clear();
+            if (_shaderMarqueeAdd) _shaderSelectionStart.UnionWith(_shaderSelection);
+            else SetShaderSelection([], 0);
+            UpdateShaderMarquee();
+        }
+        else if (clicked || rightClick) graph = HandleShaderCanvasClick();
+        draw.PopClipRect();
+        if (drawMarquee)
+        {
+            var min = Vector2.Min(_shaderSelectionStartPoint, _shaderSelectionEndPoint);
+            var max = Vector2.Max(_shaderSelectionStartPoint, _shaderSelectionEndPoint);
+            draw.PushClipRect(origin, origin + extent, true);
+            draw.AddRectFilled(min, max, ShaderRgb(105, 155, 230, 36));
+            draw.AddRect(min, max, ShaderRgb(145, 190, 255, 210), 0, ImDrawFlags.None, 1.2f * s);
+            draw.PopClipRect();
+        }
         return DrawShaderCanvasMenus(obj, graph);
+
+        void UpdateShaderMarquee()
+        {
+            var min = Vector2.Min(_shaderSelectionStartPoint, _shaderSelectionEndPoint);
+            var max = Vector2.Max(_shaderSelectionStartPoint, _shaderSelectionEndPoint);
+            _shaderSelection.Clear();
+            if (_shaderMarqueeAdd) _shaderSelection.UnionWith(_shaderSelectionStart);
+            int hit = 0;
+            foreach (var node in graph.Nodes)
+            {
+                var nodeMin = Position(node);
+                var nodeMax = nodeMin + Size(node);
+                if (nodeMax.X < min.X || nodeMax.Y < min.Y || nodeMin.X > max.X || nodeMin.Y > max.Y) continue;
+                _shaderSelection.Add(node.Id);
+                hit = node.Id;
+            }
+            if (hit != 0) _shaderSelected = hit;
+            else if (!_shaderSelection.Contains(_shaderSelected)) _shaderSelected = _shaderSelection.FirstOrDefault();
+        }
 
         ShaderGraph ConnectInput(ShaderNode n, int input, bool connect)
         {
@@ -1042,7 +1245,7 @@ public partial class PropertiesPanel
                     int input = i;
                     if (clicked && _shaderSource == 0)
                     {
-                        _shaderSelected = n.Id;
+                        FocusNode(n.Id, useModifiers: true);
                         var existing = graph.Links.FirstOrDefault(link => link.Target == n.Id && link.Input == input);
                         if (existing.Source == 0) return graph;
                         // Pick up the connected wire so it can be dragged to another input or dropped.
@@ -1062,18 +1265,20 @@ public partial class PropertiesPanel
                         bool same = _shaderSource == n.Id && _shaderSourceOutput == k;
                         (_shaderSource, _shaderSourceOutput) = same ? (0, 0) : (n.Id, k);
                         _shaderLinkDragging = _shaderSource != 0;
-                        _shaderSelected = n.Id;
+                        FocusNode(n.Id, useModifiers: true);
                         _shaderError = null;
                         return graph;
                     }
                 }
                 if (n.Id != hoveredNode) continue;
-                _shaderSelected = n.Id;
+                if (clicked) FocusNode(n.Id, useModifiers: true);
+                else if (!_shaderSelection.Contains(n.Id)) FocusNode(n.Id, useModifiers: false);
+                else _shaderSelected = n.Id;
                 _shaderError = null;
                 if (_shaderSource != 0)
                     _shaderSource = 0;
                 else if (clicked)
-                    _shaderMoving = n.Id;
+                    _shaderMoving = _shaderSelection.Contains(n.Id) ? n.Id : 0;
                 else
                 {
                     _shaderMenuNode = n.Id;
@@ -1087,7 +1292,7 @@ public partial class PropertiesPanel
                 _shaderSource = 0;
                 return graph;
             }
-            if (clicked) _shaderSelected = 0;
+            if (clicked) SetShaderSelection([], 0);
             else
             {
                 _shaderMenuPos = ShaderScreenToGraph(mouse);
@@ -1145,8 +1350,10 @@ public partial class PropertiesPanel
             graph = DrawShaderAddMenu(obj, graph, _shaderMenuPos);
             ImGui.Separator();
             if (ImGui.MenuItem(Localization.DisplayText("Paste"), Keybinds.Label("paste"), false,
-                    _shaderClipboard != null && graph.Nodes.Length < ShaderGraph.MaxNodes))
-                graph = ShaderPasteNode(obj, graph, _shaderMenuPos);
+                    _shaderClipboard != null && graph.Nodes.Length + _shaderClipboard.Nodes.Length <= ShaderGraph.MaxNodes))
+                graph = ShaderPasteNodes(obj, graph, _shaderMenuPos);
+            if (ImGui.MenuItem(Localization.Label("text.menu.select_all", "Select All"), Keybinds.Label("selectAll")))
+                SelectAllShaderNodes();
             if (ImGui.MenuItem(Localization.DisplayText("Frame All"))) FrameShaderNodes(graph);
             ImGui.EndPopup();
         }
@@ -1156,25 +1363,26 @@ public partial class PropertiesPanel
             if (node == null) ImGui.CloseCurrentPopup();
             else
             {
-                bool editable = !ShaderGraph.IsOutput(node.Kind);
+                var selectedNodes = ShaderSelectedNodes(graph);
+                bool hasEditableSelection = selectedNodes.Length > 0;
                 UiText.Disabled(Localization.DisplayText(ShaderGraph.Label(node.Kind)));
                 ImGui.Separator();
                 if (ImGui.MenuItem(Localization.DisplayText("Duplicate"), Keybinds.Label("duplicate"), false,
-                        editable && graph.Nodes.Length < ShaderGraph.MaxNodes))
-                    graph = ShaderDuplicateNode(obj, graph, node.Id);
-                if (ImGui.MenuItem(Localization.DisplayText("Copy"), Keybinds.Label("copy"), false, editable))
-                    ShaderCopyNode(graph, node.Id);
-                if (ImGui.MenuItem(Localization.DisplayText("Cut"), Keybinds.Label("cut"), false, editable) &&
-                    ShaderCopyNode(graph, node.Id))
-                    graph = ShaderRemoveNode(obj, graph, node.Id);
+                        hasEditableSelection && graph.Nodes.Length + selectedNodes.Length <= ShaderGraph.MaxNodes))
+                    graph = ShaderDuplicateSelectedNodes(obj, graph);
+                if (ImGui.MenuItem(Localization.DisplayText("Copy"), Keybinds.Label("copy"), false, hasEditableSelection))
+                    ShaderCopyNodes(graph);
+                if (ImGui.MenuItem(Localization.DisplayText("Cut"), Keybinds.Label("cut"), false, hasEditableSelection) &&
+                    ShaderCopyNodes(graph))
+                    graph = ShaderDeleteSelectedNodes(obj, graph);
                 if (ImGui.MenuItem(Localization.DisplayText("Disconnect All"), "", false,
                         graph.Links.Any(link => link.Source == node.Id || link.Target == node.Id)))
                     graph = ShaderDisconnectNode(obj, graph, node.Id);
                 if (ImGui.MenuItem(Localization.T("text.shader_graph.reset_node_properties")))
                     graph = ShaderResetNode(obj, graph, node);
                 ImGui.Separator();
-                if (ImGui.MenuItem(Localization.DisplayText("Delete"), Keybinds.Label("delete"), false, editable))
-                    graph = ShaderRemoveNode(obj, graph, node.Id);
+                if (ImGui.MenuItem(Localization.DisplayText("Delete"), Keybinds.Label("delete"), false, hasEditableSelection))
+                    graph = ShaderDeleteSelectedNodes(obj, graph);
             }
             ImGui.EndPopup();
         }

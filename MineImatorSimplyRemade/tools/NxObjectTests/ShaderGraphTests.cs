@@ -334,12 +334,16 @@ internal static partial class Program
             };
             System.Numerics.Vector2 origin = default;
             var mouse = new System.Numerics.Vector2(30, 80);
-            void Frame(bool left = false, bool right = false)
+            void Frame(bool left = false, bool right = false, bool ctrl = false, bool shift = false)
             {
                 io.AddMousePosEvent(mouse.X, mouse.Y);
                 io.AddMouseButtonEvent(0, left);
                 io.AddMouseButtonEvent(1, right);
+                io.AddKeyEvent(ImGuiKey.ModCtrl, ctrl);
+                io.AddKeyEvent(ImGuiKey.ModShift, shift);
                 ImGui.NewFrame();
+                io.KeyCtrl = ctrl;
+                io.KeyShift = shift;
                 ImGui.SetNextWindowPos(new(10, 10), ImGuiCond.Always);
                 ImGui.SetNextWindowSize(new(760, 550), ImGuiCond.Always);
                 ImGui.Begin("Shader socket test", ImGuiWindowFlags.NoScrollbar);
@@ -414,6 +418,55 @@ internal static partial class Program
                   graph.Links.SequenceEqual([new ShaderLink(2, 1, ShaderGraph.OutputInput("Roughness"))]) &&
                   ReferenceEquals(graph, obj.MaterialSettings.CustomShader),
                 "Reset Node Properties restores defaults while preserving position and links");
+
+            graph = new ShaderGraph
+            {
+                Enabled = true,
+                Nodes = [ShaderGraph.CreateNode(1, ShaderNodeKind.Output, 360, 350),
+                    ShaderGraph.CreateNode(2, ShaderNodeKind.Math, 28, 60),
+                    ShaderGraph.CreateNode(3, ShaderNodeKind.Value, 250, 60) with { A = 0.25f }],
+                Links = [new ShaderLink(3, 2, 0), new ShaderLink(2, 1, ShaderGraph.OutputInput("Roughness"))]
+            };
+            Check(graph.ValidationError == null, "The shader group-selection fixture is valid");
+            obj.MaterialSettings.CustomShader = graph;
+            typeof(PropertiesPanel).GetField("_shaderEditorObject", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(panel, obj);
+            typeof(PropertiesPanel).GetField("_shaderEditorOpen", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(panel, true);
+            Frame();
+            mouse = origin + new System.Numerics.Vector2(5, 35) * UiTheme.Scale;
+            Frame(); Frame(left: true);
+            mouse = origin + new System.Numerics.Vector2(470, 240) * UiTheme.Scale;
+            Frame(left: true); Frame();
+            var selection = (HashSet<int>)typeof(PropertiesPanel).GetField("_shaderSelection", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(panel)!;
+            Check(selection.SetEquals([2, 3]), "Dragging an empty-canvas marquee selects every enclosed node and excludes the output");
+
+            float startX = graph.Nodes.Single(node => node.Id == 2).X;
+            float startY = graph.Nodes.Single(node => node.Id == 2).Y;
+            mouse = origin + new System.Numerics.Vector2(28 + 48, 60 + 12) * UiTheme.Scale;
+            Frame(); Frame(left: true);
+            mouse += new System.Numerics.Vector2(24, 18) * UiTheme.Scale;
+            Frame(left: true); Frame();
+            var movedMath = graph.Nodes.Single(node => node.Id == 2);
+            var movedValue = graph.Nodes.Single(node => node.Id == 3);
+            Check(movedMath.X == startX + 24 && movedMath.Y == startY + 18 && movedValue.X == 274 && movedValue.Y == 78 &&
+                  graph.Links.SequenceEqual([new ShaderLink(3, 2, 0), new ShaderLink(2, 1, ShaderGraph.OutputInput("Roughness"))]),
+                "Dragging a selected node moves the group together without changing graph links");
+
+            panel.DuplicateSelectedShaderNode();
+            graph = obj.MaterialSettings.CustomShader!;
+            var duplicateMath = graph.Nodes.Single(node => node.Id == 4);
+            var duplicateValue = graph.Nodes.Single(node => node.Id == 5);
+            Check(duplicateMath.X == movedMath.X + 24 && duplicateValue.X == movedValue.X + 24 &&
+                  graph.Links.Contains(new ShaderLink(5, 4, 0)) && graph.Links.Length == 3,
+                "Duplicating a selected node group preserves internal links and excludes external links");
+
+            mouse = origin + new System.Numerics.Vector2(298 + 48, 102 + 12) * UiTheme.Scale;
+            Frame(); Frame(left: true, ctrl: true);
+            Check(selection.SetEquals([4]), "Ctrl-click toggles a node out of the current selection");
+            Frame();
+            mouse = origin + new System.Numerics.Vector2(274 + 48, 78 + 12) * UiTheme.Scale;
+            Frame(); Frame(left: true, shift: true);
+            Check(selection.SetEquals([3, 4]), "Shift-click adds a node without clearing the current selection");
+            Frame();
         }
         finally
         {
@@ -461,7 +514,10 @@ internal static partial class Program
             Frame(); Frame();
             Check(panel.ShaderEditorHasFocus, "Focused shader editor owns edit shortcuts");
 
-            selected.SetValue(panel, 2);
+            Check(Frame(ImGuiKey.ModCtrl, ImGuiKey.A), "Select All shortcut is consumed by the editor");
+            var selection = (HashSet<int>)typeof(PropertiesPanel).GetField("_shaderSelection", instance)!.GetValue(panel)!;
+            Check(selection.SetEquals([1, 2]), "Select All includes the graph output without making it editable");
+            Frame();
             Check(Frame(ImGuiKey.ModCtrl, ImGuiKey.D), "Duplicate shortcut is consumed by the editor");
             var graph = obj.MaterialSettings.CustomShader!;
             var copy = graph.Nodes.Single(n => n.Id == 3);
@@ -483,6 +539,32 @@ internal static partial class Program
             selected.SetValue(panel, 1);
             Check(Frame(ImGuiKey.Delete) && obj.MaterialSettings.CustomShader!.Nodes.Length == 1,
                 "Material Output cannot be deleted");
+            Frame();
+
+            obj.MaterialSettings.CustomShader = new ShaderGraph
+            {
+                Enabled = true,
+                Nodes = [new(1, ShaderNodeKind.Output, 360, 350), new(2, ShaderNodeKind.Math, 28, 60),
+                    new(3, ShaderNodeKind.Value, 250, 60, 0.25f)],
+                Links = [new(3, 2, 0), new(2, 1, ShaderGraph.OutputInput("Roughness"))]
+            };
+            selected.SetValue(panel, 0);
+            selection.Clear();
+            Frame();
+            Check(Frame(ImGuiKey.ModCtrl, ImGuiKey.A), "Select All is available for group clipboard actions");
+            Frame();
+            Check(Frame(ImGuiKey.ModCtrl, ImGuiKey.C), "Copy shortcut captures the selected node group");
+            Frame();
+            Check(Frame(ImGuiKey.ModCtrl, ImGuiKey.X), "Cut shortcut removes a selected group");
+            graph = obj.MaterialSettings.CustomShader!;
+            Check(graph.Nodes.Length == 1 && graph.Nodes[0].Kind == ShaderNodeKind.Output && graph.Links.IsEmpty,
+                "Cut removes selected nodes and their external links without deleting the output");
+            Frame();
+            Check(Frame(ImGuiKey.ModCtrl, ImGuiKey.V), "Paste shortcut restores the copied node group");
+            graph = obj.MaterialSettings.CustomShader!;
+            Check(graph.Nodes.Length == 3 && graph.Nodes.Any(node => node.Kind == ShaderNodeKind.Output) &&
+                  graph.Links.Length == 1 && graph.Links[0].Input == 0,
+                "Pasting a node group restores its internal link but not links to uncopied nodes");
             Frame();
 
             typeof(PropertiesPanel).GetField("_shaderEditorOpen", instance)!.SetValue(panel, false);
