@@ -207,7 +207,12 @@ internal static partial class Program
                         ran++;
                         continue;
                     }
+                    Check(!SdlPlatform.IsWindowVisible(window.WindowHandle.SdlWindowHandle),
+                        "Native editor window stays hidden before its first requested presentation");
+                    window.ShowAfterNextFrame();
                     window.Render();
+                    Check(window.HasPresentedFrame && SdlPlatform.IsWindowVisible(window.WindowHandle.SdlWindowHandle),
+                        "Native main-window swap reveals the editor");
                     var first = ReadUi();
                     Equal(VeldridImGuiRenderer.SceneImage, lastSceneImage, "Viewport queued a native texture, not a GL name");
                     Pixel(first, 8, 8, 0, 0, 255);
@@ -316,14 +321,20 @@ internal static partial class Program
                             "Thumbnail contains the orange selection edge, not just the bare scene");
                     }
                     SelectionManager.Instance.ClearSelection();
+                    window.Hide();
+                    window.ShowAfterNextFrame();
                     injectInvalidId = true;
                     window.Render();
                     Check(VeldridContext.GraphicsDevice == null && window.WindowHandle == window.GlContextHandle,
                         "A presentation failure restores the original window and GL backend");
+                    Check(!SdlPlatform.IsWindowVisible(window.WindowHandle.SdlWindowHandle),
+                        "A failed native presentation does not reveal the OpenGL replacement");
                     Check(!PanelViewport.IsNuxTAvailable && !rendererChoice.UseNuxTRenderer,
                         "OpenGL recovery disables NuxT even for an existing path-tracer selection");
                     window.DrawFrame = () => ImGui.TextUnformatted("OpenGL after native fallback");
                     window.Render();
+                    Check(SdlPlatform.IsWindowVisible(window.WindowHandle.SdlWindowHandle),
+                        "The OpenGL fallback appears after its first successful frame");
                     Console.WriteLine($"  {backend}: native main/detached swaps, resize, assets and font pixels, no scene readbacks before capture; restored OpenGL");
                 }
                 finally

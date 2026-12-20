@@ -125,9 +125,10 @@ internal sealed unsafe class VeldridImGuiRenderer : IDisposable
         ImGuiImplSDL2.SetCurrentContext(previous);
     }
 
-    internal void Present(IntPtr sdlWindow, RgbaFloat clear)
+    internal bool Present(IntPtr sdlWindow, RgbaFloat clear)
     {
         var platform = ImGui.GetPlatformIO();
+        bool mainWindowPresented = false;
         try
         {
             for (int i = 0; i < platform.Textures.Size; i++) UpdateAtlas(platform.Textures[i]);
@@ -150,9 +151,11 @@ internal sealed unsafe class VeldridImGuiRenderer : IDisposable
                 Draw(vp.DrawData, chain.Framebuffer, clear);
                 _device.SwapBuffers(chain);
                 PresentedWindows++;
+                if (i == 0) mainWindowPresented = true;
             }
         }
         finally { ReleaseImages(); }
+        return mainWindowPresented;
     }
 
     internal void UpdateAtlas(ImTextureDataPtr data)

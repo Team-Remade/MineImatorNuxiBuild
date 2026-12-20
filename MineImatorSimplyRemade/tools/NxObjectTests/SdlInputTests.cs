@@ -22,6 +22,9 @@ internal static partial class Program
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void SdlGetVersionDelegate(out SdlVersion version);
 
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
+    private static extern int DwmGetWindowAttribute(IntPtr window, uint attribute, out int value, uint valueSize);
+
     [StructLayout(LayoutKind.Explicit, Size = 56)]
     private struct SdlPreciseMouseWheelFields
     {
@@ -41,6 +44,16 @@ internal static partial class Program
             "ImGui main viewport is registered to the SDL window");
         Equal(windowHandle, SdlPlatform.GetWindowFromPlatformHandle(window.MainViewportPlatformHandle),
             "ImGui viewport platform handle resolves to its SDL window");
+        if (OperatingSystem.IsWindows())
+        {
+            IntPtr nativeHandle = SdlPlatform.GetNativeHandle(windowHandle);
+            Check(nativeHandle != IntPtr.Zero, "SDL exposes the native Windows window handle");
+            int result = DwmGetWindowAttribute(nativeHandle, 20, out int darkMode, sizeof(int));
+            if (result != 0 || darkMode != 1)
+                result = DwmGetWindowAttribute(nativeHandle, 19, out darkMode, sizeof(int));
+            Equal(0, result, "DWM exposes the supported immersive dark-mode title-bar attribute");
+            Equal(1, darkMode, "SDL-created window has immersive dark mode enabled");
+        }
         Equal(IntPtr.Zero, SdlPlatform.GetWindowFromPlatformHandle(IntPtr.Zero),
             "zero ImGui platform handle does not resolve to a window");
         Equal(IntPtr.Zero, SdlPlatform.GetWindowFromPlatformHandle(new IntPtr((long)uint.MaxValue)),

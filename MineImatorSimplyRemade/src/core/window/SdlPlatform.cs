@@ -18,6 +18,11 @@ public static unsafe class SdlPlatform
     private static readonly Dictionary<IntPtr, SDL_WindowFlags> WindowFlags = new();
     private static readonly Dictionary<uint, Action<SDL_Event>> EventTargets = new();
     private static readonly List<Action<SDL_Event>> GlobalTargets = new();
+    private const uint DwmwaUseImmersiveDarkMode = 20;
+    private const uint DwmwaUseImmersiveDarkModeLegacy = 19;
+
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
+    private static extern int DwmSetWindowAttribute(IntPtr window, uint attribute, ref int value, uint valueSize);
 
     // SDL 2.0.8 functions that Veldrid.SDL2 does not expose.
     private static delegate* unmanaged[Cdecl]<int, SdlRect*, int> _getDisplayUsableBounds;
@@ -168,11 +173,34 @@ public static unsafe class SdlPlatform
             finally { Destroying.Remove(window); }
             throw new InvalidOperationException($"SDL could not create the window '{title}': {error}");
         }
+        if (OperatingSystem.IsWindows() && (flags & SDL_WindowFlags.Borderless) == 0)
+            SetDarkTitleBar(window.SdlWindowHandle);
         // User close requests never destroy a window; the owner decides from the raw event.
         window.SetCloseRequestedHandler(() => !Destroying.Contains(window));
         Windows.Add(window);
         WindowFlags[window.SdlWindowHandle] = flags;
         return window;
+    }
+
+    private static void SetDarkTitleBar(IntPtr window)
+    {
+        IntPtr handle = GetNativeHandle(window);
+        if (handle == IntPtr.Zero) return;
+
+        int enabled = 1;
+        try
+        {
+            if (DwmSetWindowAttribute(handle, DwmwaUseImmersiveDarkMode, ref enabled, sizeof(int)) != 0)
+                DwmSetWindowAttribute(handle, DwmwaUseImmersiveDarkModeLegacy, ref enabled, sizeof(int));
+        }
+        catch (DllNotFoundException)
+        {
+            // Older or restricted Windows environments may not provide DWM.
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // Keep window creation working when the DWM API is unavailable.
+        }
     }
 
     public static void DestroyWindow(Sdl2Window? window)

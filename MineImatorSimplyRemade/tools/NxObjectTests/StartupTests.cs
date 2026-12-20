@@ -18,7 +18,7 @@ internal static partial class Program
         window.GlContext.MakeCurrent();
         using var gl = GL.GetApi(SdlPlatform.GetGlProcAddress);
         window.SetGL(gl);
-        var context = ImGui.CreateContext();
+        window.SetupImgui(null);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var type = typeof(StartupProgressWindow);
         var textures = (IList)type.GetField("_loadingGifFrames", flags)!.GetValue(window)!;
@@ -48,6 +48,7 @@ internal static partial class Program
             }
 
             var io = ImGui.GetIO();
+            io.ConfigFlags &= ~ImGuiConfigFlags.ViewportsEnable;
             io.IniFilename = null;
             io.LogFilename = null;
             io.DisplaySize = new Vector2(560, 280);
@@ -77,12 +78,17 @@ internal static partial class Program
             Draw(expected[^1].Delay / 1000f, 0);
             Equal(expected.Count, textures.Count, "Redraws reuse the uploaded animation");
             Equal(GLEnum.NoError, gl.GetError(), "Startup GIF OpenGL errors");
+            Check(!SdlPlatform.IsWindowVisible(window.WindowHandle.SdlWindowHandle),
+                "A hidden startup window stays hidden without a presentation request");
+            window.ShowAfterNextFrame();
+            window.Render();
+            Check(window.HasPresentedFrame && SdlPlatform.IsWindowVisible(window.WindowHandle.SdlWindowHandle),
+                "A startup window appears after its first rendered frame");
         }
         finally
         {
             foreach (object frame in textures)
                 gl.DeleteTexture((uint)frame.GetType().GetProperty("TextureId")!.GetValue(frame)!);
-            ImGui.DestroyContext(context);
             window.Dispose();
             SdlPlatform.Shutdown();
         }

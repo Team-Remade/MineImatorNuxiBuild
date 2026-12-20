@@ -34,6 +34,7 @@ public class Window : IDisposable
     private string _title;
     private ImageResult? _icon;
     private bool _shouldClose;
+    private bool _showAfterNextFrame;
     private bool _globalEventsRegistered;
     private bool _propertyValueDragRequested;
     private bool _propertyValueMouseCaptured;
@@ -46,6 +47,7 @@ public class Window : IDisposable
     public int WindowWidth, WindowHeight;
     
     private GL _gl;
+    public bool HasPresentedFrame { get; private set; }
     public GL GL => _gl;
     
     private vec4 clearColor = new vec4(0, 0, 0, 1);
@@ -210,6 +212,17 @@ public class Window : IDisposable
     /// <summary>Makes the OS window visible.</summary>
     public void Show() => SdlPlatform.ShowWindow(windowHandle.SdlWindowHandle);
 
+    /// <summary>Shows the window after its next successfully presented frame.</summary>
+    public void ShowAfterNextFrame() => _showAfterNextFrame = true;
+
+    private void OnFramePresented()
+    {
+        HasPresentedFrame = true;
+        if (!_showAfterNextFrame) return;
+        _showAfterNextFrame = false;
+        Show();
+    }
+
     /// <summary>Hides the OS window without destroying it.</summary>
     public void Hide() => SdlPlatform.HideWindow(windowHandle.SdlWindowHandle);
 
@@ -345,8 +358,9 @@ public class Window : IDisposable
                     ImGui.UpdatePlatformWindows();
                 }
                 using var swap = FrameProfiler.Shared.Measure(ProfileStage.SwapBuffers);
-                _presenter.Present(windowHandle.SdlWindowHandle,
-                    new Veldrid.RgbaFloat(ClearR, ClearG, ClearB, ClearA));
+                if (_presenter.Present(windowHandle.SdlWindowHandle,
+                        new Veldrid.RgbaFloat(ClearR, ClearG, ClearB, ClearA)))
+                    OnFramePresented();
             }
             catch (Exception ex)
             {
@@ -364,6 +378,7 @@ public class Window : IDisposable
         }
         using (FrameProfiler.Shared.Measure(ProfileStage.SwapBuffers))
             _glContext.SwapBuffers();
+        OnFramePresented();
     }
 
     internal static void ObservePropertyValueDrag()

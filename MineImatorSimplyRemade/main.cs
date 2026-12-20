@@ -86,7 +86,7 @@ public static class main
             NativeLibraryBootstrap.Initialize();
 
             SdlPlatform.Initialize();
-            var startupWindow = CreateStartupWindow();
+            StartupProgressWindow? startupWindow = CreateStartupWindow();
             UpdateStartupWindow(startupWindow, new StartupProgressState
             {
                 CurrentStep = 1,
@@ -156,10 +156,7 @@ public static class main
             MainWindow.SetupImgui(mainWindowIniPath);
             Services.Initialize();
             MainWindow.InitializeRuntime(progress => UpdateStartupWindow(startupWindow, RemapStartupState(progress)));
-            startupWindow?.Dispose();
-            _startupGl?.Dispose();
-            _startupGl = null;
-            MainWindow.Show();
+            MainWindow.ShowAfterNextFrame();
 
             var preferencesPanel = MainWindow.GetPreferencesPanel();
             var camViewport = MainWindow.GetCameraViewport();
@@ -216,6 +213,14 @@ public static class main
                         {
                             MainWindow.GlContext.MakeCurrent();
                             MainWindow.Render();
+                        }
+
+                        if (startupWindow != null && MainWindow.HasPresentedFrame)
+                        {
+                            startupWindow.Dispose();
+                            startupWindow = null;
+                            _startupGl?.Dispose();
+                            _startupGl = null;
                         }
 
                         if (legacyCamera?.ShouldClose == true)
@@ -335,7 +340,9 @@ public static class main
 
     private static StartupProgressWindow CreateStartupWindow()
     {
-        var startupWindow = new StartupProgressWindow(560, 280, Localization.T("text.common.preparing_mine_imator_simply_remade"));
+        var startupWindow = new StartupProgressWindow(560, 280,
+            Localization.T("text.common.preparing_mine_imator_simply_remade"), visible: false);
+        startupWindow.ShowAfterNextFrame();
 
         startupWindow.CenterWindow();
         startupWindow.SetClearColor(new vec4(0.11f, 0.11f, 0.13f, 1f));
