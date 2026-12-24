@@ -1206,6 +1206,14 @@ internal static partial class Program
             tests = [("Veldrid packaged NuxT compute dispatch and timing", _ => VeldridNuxTGraphics(args))];
         if (args.Contains("--veldrid-export-graphics", StringComparer.Ordinal))
             tests = [("Veldrid image, video and progressive NuxT export", f => VeldridPresentationGraphics(f, cameraOnly: false, exportOnly: true))];
+        int miBackgroundProject = Array.IndexOf(args, "--mi-background-project");
+        if (miBackgroundProject >= 0)
+        {
+            if (miBackgroundProject + 1 >= args.Length)
+                throw new ArgumentException("--mi-background-project requires a .miproject path.");
+            string path = args[miBackgroundProject + 1];
+            tests = [("MI import project background tracks", _ => MiImportProjectBackground(path))];
+        }
         int miBenchmark = Array.IndexOf(args, "--mi-benchmark-project");
         if (miBenchmark >= 0)
         {

@@ -270,7 +270,7 @@ public static partial class MiObjectFeatureMapper
                         {
                             JsonElement value = Value(timeline, key, mapping.Source);
                             return value.ValueKind == JsonValueKind.Undefined ? color[index] :
-                                ParticlePreset.Color(Text(value, ""))[index];
+                                BackgroundColor(value, mapping.Source)[index];
                         }, false);
                     }
                 }
@@ -371,6 +371,25 @@ public static partial class MiObjectFeatureMapper
         if (float.TryParse(value.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out float number) && float.IsFinite(number))
             return number;
         throw new InvalidDataException($"Expected a finite Mine-imator number, got '{value}'.");
+    }
+
+    private static vec3 BackgroundColor(JsonElement value, string channel)
+    {
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            string text = value.GetString() ?? "";
+            try
+            {
+                return ParticlePreset.Color(text);
+            }
+            catch (InvalidDataException)
+            {
+                throw new InvalidDataException($"Invalid Mine-imator background color '{text}' in channel '{channel}'. Expected #RRGGBB or a 24-bit color integer.");
+            }
+        }
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetUInt32(out uint packed) && packed <= 0xFFFFFF)
+            return new vec3(packed & 255, (packed >> 8) & 255, (packed >> 16) & 255) / 255f;
+        throw new InvalidDataException($"Invalid Mine-imator background color '{value}' in channel '{channel}'. Expected #RRGGBB or a 24-bit color integer.");
     }
 
     private static bool Flag(JsonElement value, bool fallback) =>

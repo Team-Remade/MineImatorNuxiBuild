@@ -176,8 +176,8 @@ internal static partial class Program
         const string backgroundJson = """
             {"templates":[],"timelines":[
               {"id":"background","type":"background","name":"Environment",
-               "default_values":{"ENV_SKY_COLOR":"#FF0000","ENV_FOG_DISTANCE":100,"ENV_GROUND_SHOW":true,"ENV_SKY_TIME":45},
-               "keyframes":{"5":{"ENV_SKY_COLOR":"#0000FF","ENV_FOG_DISTANCE":200,"ENV_GROUND_SHOW":false,"TRANSITION":"easeinquad"},
+               "default_values":{"ENV_SKY_COLOR":"#FF0000","ENV_FOG_COLOR":102,"ENV_FOG_OBJECT_COLOR":5649426,"ENV_FOG_DISTANCE":100,"ENV_GROUND_SHOW":true,"ENV_SKY_TIME":45},
+               "keyframes":{"5":{"ENV_SKY_COLOR":"#0000FF","ENV_FOG_COLOR":"#A1B2C3","ENV_FOG_DISTANCE":200,"ENV_GROUND_SHOW":false,"TRANSITION":"easeinquad"},
                             "15":{"ENV_SKY_TIME":90}}}
             ]}
             """;
@@ -195,6 +195,11 @@ internal static partial class Program
         Check(tracks["FloorVisible"].All(k => k.Discrete), "Background toggles discrete");
         Equal("0", tracks["SkyHorizonDay.0"][0].Value, "RGB red component");
         Equal("1", tracks["SkyHorizonDay.2"][0].Value, "RGB blue component");
+        Near(161f / 255f, Convert.ToSingle(tracks["FogColor.0"][0].Value, CultureInfo.InvariantCulture), "Hex background color remains RGB");
+        Near(102f / 255f, Convert.ToSingle(tracks["FogColor.0"][^1].Value, CultureInfo.InvariantCulture), "Sparse background color key restores numeric default");
+        Near(18f / 255f, Convert.ToSingle(tracks["ObjectFogColor.0"][0].Value, CultureInfo.InvariantCulture), "Packed background color red uses low byte");
+        Near(52f / 255f, Convert.ToSingle(tracks["ObjectFogColor.1"][0].Value, CultureInfo.InvariantCulture), "Packed background color green uses middle byte");
+        Near(86f / 255f, Convert.ToSingle(tracks["ObjectFogColor.2"][0].Value, CultureInfo.InvariantCulture), "Packed background color blue uses high byte");
         Near(-6f, float.Parse(tracks["SkyTime"][^1].Value, CultureInfo.InvariantCulture), "Degree sky time converts to the native orbit");
         var saved = ProjectManager.Instance.Manifest.Settings;
         try
@@ -228,6 +233,18 @@ internal static partial class Program
         {
             ProjectManager.Instance.Manifest.Settings = saved;
         }
+
+        var invalidColor = MiDocument("""{"timelines":[{"id":"background","type":"background","name":"Environment","default_values":{"ENV_FOG_COLOR":16777216}}]}""");
+        bool invalidColorRejectedWithContext = false;
+        try
+        {
+            MiObjectFeatureMapper.BackgroundTracks(invalidColor);
+        }
+        catch (InvalidDataException ex)
+        {
+            invalidColorRejectedWithContext = ex.Message.Contains("ENV_FOG_COLOR", StringComparison.Ordinal);
+        }
+        Check(invalidColorRejectedWithContext, "Out-of-range background colors reject with channel context");
     }
 
     private static void MiImportParticles(Fixture f)
@@ -601,6 +618,20 @@ internal static partial class Program
             typeof(Timeline).GetField("_currentFrame", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(benchmarkTimeline, frame);
             benchmarkTimeline.ApplyKeyframesAtCurrentFrame();
         }
+    }
+
+    private static void MiImportProjectBackground(string path)
+    {
+        Check(File.Exists(path), "Supplied Mine-imator project exists");
+        Check(Path.GetExtension(path).Equals(".miproject", StringComparison.OrdinalIgnoreCase),
+            "Supplied project is a .miproject file");
+        var source = new MineImatorLoader().LoadMiObject(path) ??
+            throw new InvalidDataException("Could not load the supplied Mine-imator project.");
+        var tracks = MiObjectFeatureMapper.BackgroundTracks(source);
+        var colorTracks = tracks.Keys.Where(key => key.EndsWith(".0", StringComparison.Ordinal) ||
+            key.EndsWith(".1", StringComparison.Ordinal) || key.EndsWith(".2", StringComparison.Ordinal)).ToArray();
+        Check(colorTracks.Length > 0, "Supplied project imports background color tracks");
+        Console.WriteLine($"Imported {tracks.Count} background tracks, including {colorTracks.Length} RGB channels.");
     }
 
     private static void MiImportProjectBurnColor(string path)
