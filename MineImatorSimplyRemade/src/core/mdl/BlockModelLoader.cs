@@ -158,6 +158,11 @@ public static class BlockModelLoader
                 if (File.Exists(candidate)) return Path.GetFullPath(candidate);
             }
         }
+        if (kind == "textures" && assetsRoot == null)
+        {
+            string companion = Path.Combine(directory, Path.GetFileNameWithoutExtension(owner), resource);
+            if (File.Exists(companion)) return Path.GetFullPath(companion);
+        }
         if (ns == "minecraft")
         {
             string bundled = Path.Combine(MinecraftDataLoader.GetVersionRoot(), kind, resource);

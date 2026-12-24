@@ -965,6 +965,27 @@ public sealed class ProjectManager
                     if (!files.Contains(dep))
                         pending.Enqueue(dep);
             }
+            else if (ext == ".json")
+            {
+                try
+                {
+                    var document = core.mdl.BlockModelLoader.ReadDocument(current, _ => { });
+                    var textures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    core.mdl.BlockModelLoader.RewriteTextures(document, reference =>
+                    {
+                        if (File.Exists(reference)) textures.Add(Path.GetFullPath(reference));
+                        return reference;
+                    });
+                    foreach (string texture in textures)
+                        if (!files.Contains(texture))
+                            pending.Enqueue(texture);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException or
+                                           InvalidOperationException or ArgumentException or NotSupportedException)
+                {
+                    // Invalid block JSON is still copied, but has no discoverable texture dependencies.
+                }
+            }
         }
 
         return files;

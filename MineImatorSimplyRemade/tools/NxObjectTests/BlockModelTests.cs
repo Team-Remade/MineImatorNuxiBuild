@@ -11,6 +11,11 @@ using Silk.NET.OpenGL;
 
 internal static partial class Program
 {
+    private const string CompanionBlockModel = """
+        {"textures":{"side":"block/side"},"elements":[{"from":[0,0,0],"to":[16,16,16],
+          "faces":{"north":{"texture":"#side"},"south":{"texture":"#side"},"up":{"texture":"#side"}}}]}
+        """;
+
     private const string CustomBlockParent = """
         {
           "textures":{"side":"sample:block/old","indirect":"#side","top":"sample:block/top"},
@@ -64,6 +69,11 @@ internal static partial class Program
             .Replace("sample:block/top", "side"));
         var resolved = BlockModelLoader.ReadDocument(loose, warnings.Add);
         Equal(sibling, resolved["textures"]!["side"]!.GetValue<string>(), "Loose sibling texture");
+        string companion = f.File("loose\\model\\block\\side.png", "companion texture pixels");
+        string companionModel = f.File("loose\\model.json", CompanionBlockModel);
+        var companionDocument = BlockModelLoader.ReadDocument(companionModel, warnings.Add);
+        Equal(companion, companionDocument["textures"]!["side"]!.GetValue<string>(),
+            "Loose export texture in the model-named folder");
         f.File("pack\\assets\\sample\\models\\block\\empty.json",
             """{"parent":"sample:block/parent","elements":[]}""");
         Reject(() => BlockModelLoader.ReadDocument(Path.Combine(Path.GetDirectoryName(files.Model)!, "empty.json")),
@@ -120,6 +130,31 @@ internal static partial class Program
         }
         Check(File.Exists(extracted["textures"]!["side"]!.GetValue<string>() + ".mcmeta"),
             "Archived animation metadata");
+
+        string importedModel = f.File("miobject-block\\Exported Block.json", CompanionBlockModel);
+        string importedTexture = f.File("miobject-block\\Exported Block\\block\\side.png", "nested texture bytes");
+        string miObject = f.File("miobject-block\\scene.miobject", """
+            {"resources":[{"id":"block","type":"model","filename":"Exported Block.json"}],
+             "templates":[{"id":"model","type":"model","model":"block"}],
+             "timelines":[]}
+            """);
+        string storedMiObject = "";
+        string storedBlock = "";
+        WithTextureSheetProject(f, manager =>
+        {
+            storedMiObject = manager.GetAssetFullPath(manager.AddAsset(miObject, ProjectAssetType.Model));
+            string storedFolder = Path.GetDirectoryName(storedMiObject)!;
+            storedBlock = Path.Combine(storedFolder, "Exported Block.json");
+            Check(File.Exists(Path.Combine(storedFolder, "Exported Block", "block", "side.png")),
+                "Mine-imator object import copies companion block texture");
+            Equal(Path.Combine(storedFolder, "Exported Block", "block", "side.png"),
+                BlockModelLoader.ReadDocument(storedBlock)["textures"]!["side"]!.GetValue<string>(),
+                "Copied model resolves copied companion texture");
+        });
+        foreach (string file in new[] { miObject, importedModel, importedTexture }) File.Delete(file);
+        Equal(Path.Combine(Path.GetDirectoryName(storedBlock)!, "Exported Block", "block", "side.png"),
+            BlockModelLoader.ReadDocument(storedBlock)["textures"]!["side"]!.GetValue<string>(),
+            "Copied Mine-imator block no longer depends on source texture files");
     }
 
     private static void BlockModelValidation(Fixture f)
@@ -141,6 +176,20 @@ internal static partial class Program
         var document = BlockModelLoader.ReadDocument(missing, warnings.Add);
         Equal(1, document["elements"]!.AsArray().Count, "Missing textures preserve geometry");
         Check(warnings.Count > 0, "Missing texture warning");
+        string invalidResource = f.File("bad-miobject-block/invalid.json", "{}");
+        var miObject = MiDocument("""
+            {"resources":[{"id":"bad-block","filename":"invalid.json"}],
+             "templates":[{"id":"bad-template","type":"model","model":"bad-block"}],
+             "timelines":[{"id":"bad","type":"model","temp":"bad-template","name":"Bad block"},
+                          {"id":"survivor","type":"folder","name":"Survivor"}]}
+            """);
+        miObject.DirectoryPath = Path.GetDirectoryName(invalidResource)!;
+        var importWarnings = new List<string>();
+        var imported = new MineImatorLoader().CreateSceneFromMiObject(miObject, warning: importWarnings.Add);
+        Check(imported.Children.Any(obj => obj.Name == "Bad block"), "Invalid block keeps a timeline placeholder");
+        Check(imported.Children.Any(obj => obj.Name == "Survivor"), "Invalid block does not stop sibling imports");
+        Check(importWarnings.Any(message => message.Contains("block model timeline") && message.Contains("could not be imported")),
+            "Invalid block reference is reported to the import caller");
         f.RejectArchive(new() { Root = new() { SourceAssetPath = "resources/model.json" } },
             [("resources/model.json", CustomBlockParent.Replace("sample:block/old", "../../../outside.png"))],
             "Block JSON dependencies escaping archive accepted");
@@ -149,7 +198,7 @@ internal static partial class Program
             "Unflattened archive parent accepted");
     }
 
-    private static unsafe void BlockModelGraphics()
+    private static unsafe void BlockModelGraphics(string? externalModelPath = null)
     {
         var glContext = SdlGlContext.TryCreate("Block model test", 64, 64);
         Check(glContext != null, "OpenGL context");
@@ -184,6 +233,52 @@ internal static partial class Program
                 Equal((byte)150, pixels[(3 * 6) * 4 + 1], "Bottom PNG row");
                 Equal((byte)120, pixels[3], "Texture alpha retained");
                 Check(root.Visuals.All(m => m.MinecraftTextureKey == ""), "Custom textures not rebound by resource packs");
+
+                if (!string.IsNullOrWhiteSpace(externalModelPath))
+                {
+                    var externalWarnings = new List<string>();
+                    var external = BlockModelLoader.Load(gl, externalModelPath, warning: externalWarnings.Add);
+                    try
+                    {
+                        Check(external.Visuals.Count > 0 && external.Visuals.Sum(mesh => mesh.Vertices.Count) > 0,
+                            "Supplied block JSON creates GPU geometry");
+                        Check(external.Visuals.All(mesh => mesh.TextureId != 0),
+                            "Supplied block JSON loads every referenced texture");
+                        Check(externalWarnings.Count == 0,
+                            "Supplied block JSON loads without warnings: " + string.Join("; ", externalWarnings));
+                    }
+                    finally { foreach (var mesh in external.Visuals) mesh.Dispose(); }
+                }
+
+                string companionModel = f.File("miobject/Tiang Listrik.json", CompanionBlockModel);
+                string companionTexture = f.File("miobject/Tiang Listrik/block/side.png", "");
+                File.Copy(SheetImage(f), companionTexture, true);
+                var miObject = MiDocument("""
+                    {"resources":[{"id":"block","type":"model","filename":"Tiang Listrik.json"}],
+                     "templates":[{"id":"block-template","type":"model","model":"block"}],
+                     "timelines":[{"id":"block-instance","type":"model","temp":"block-template","name":"Imported block"}]}
+                    """);
+                miObject.DirectoryPath = Path.GetDirectoryName(companionModel)!;
+                miObject.FullPath = f.File("miobject/scene.miobject", "{}");
+                var blockWarnings = new List<string>();
+                var importedScene = MineImatorLoader.Instance.CreateSceneFromMiObject(miObject, warning: blockWarnings.Add);
+                var importedBlock = importedScene.Children.Single(obj => obj.Name == "Imported block");
+                try
+                {
+                    Equal(18, importedBlock.Visuals.Sum(mesh => mesh.Vertices.Count),
+                        "Mine-imator JSON resource imports block faces instead of a rigged model");
+                    Check(importedBlock.Visuals.All(mesh =>
+                    {
+                        string? path = MineImatorLoader.Instance.GetTexturePath(mesh.TextureId);
+                        return path != null && string.Equals(Path.GetFullPath(path), Path.GetFullPath(companionTexture),
+                            StringComparison.OrdinalIgnoreCase);
+                    }), "Mine-imator JSON resource resolves its companion texture: expected " + companionTexture + "; actual " +
+                        string.Join(", ", importedBlock.Visuals.Select(mesh =>
+                            MineImatorLoader.Instance.GetTexturePath(mesh.TextureId) ?? "<none>")));
+                    Check(blockWarnings.Count == 0, "Valid Mine-imator block resource imports without warnings");
+                }
+                finally { foreach (var mesh in importedBlock.Visuals) mesh.Dispose(); }
+
                 var rotatedDocument = BlockModelLoader.ReadDocument(files.Model);
                 rotatedDocument["elements"]![0]!["rotation"] = JsonNode.Parse(
                     """{"origin":[8,8,8],"axis":"y","angle":45,"rescale":false}""");

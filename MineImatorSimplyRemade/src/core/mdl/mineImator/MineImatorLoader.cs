@@ -179,47 +179,73 @@ public class MineImatorLoader
                     string modelPath = ResolveTemplateModelPath(template, resourceDict, miObject);
                     if (!string.IsNullOrWhiteSpace(modelPath) && File.Exists(modelPath))
                     {
-                        modelPath = ArmorModelBuilder.PrepareImport(template, modelPath);
-                        var miModel = LoadModel(modelPath);
-                        if (miModel != null)
+                        if (Path.GetExtension(modelPath).Equals(".json", StringComparison.OrdinalIgnoreCase))
                         {
-                            var character = CreateCharacterFromModel(miModel);
-                            if (character != null)
+                            try
                             {
-                                character.Name = !string.IsNullOrWhiteSpace(timeline.ModelPartName)
+                                itemObject = BlockModelLoader.Load(_gl, modelPath,
+                                    warning: message => MiObjectFeatureMapper.Report(
+                                        $"MIObject block model timeline '{timeline.Id}': {message}", warning));
+                                itemObject.Name = !string.IsNullOrWhiteSpace(timeline.ModelPartName)
                                     ? timeline.ModelPartName
-                                    : !string.IsNullOrWhiteSpace(timeline.Name)
-                                        ? timeline.Name
-                                        : "Model";
-                                character.PivotOffset = vec3.Zero;
-                                uint modelBaseTexture = miModel.GetTexture("texture");
-
-                                // Mine-imator templates can override a model's base skin via
-                                // model_tex (direct filename or resource id).
-                                uint templateTexture = ResolveTemplateTexture(template, resourceDict, miObject.DirectoryPath);
-                                character.TextureOverridePath = ResolveTextureRefPath(template.ModelTex,
-                                    resourceDict, miObject.DirectoryPath);
-                                if (templateTexture != 0)
-                                    ApplyTextureOverrideToScene(character, templateTexture, modelBaseTexture);
-
-                                itemObject = character;
+                                    : !string.IsNullOrWhiteSpace(timeline.Name) ? timeline.Name : "Model";
+                                itemObject.PivotOffset = vec3.Zero;
                             }
-                            else
+                            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+                                                       System.Text.Json.JsonException or InvalidOperationException or
+                                                       ArgumentException or NotSupportedException)
                             {
-                                Console.Error.WriteLine(
-                                    $"MIObject model timeline '{timeline.Id}' failed to build character from model '{modelPath}'.");
+                                MiObjectFeatureMapper.Report(
+                                    $"MIObject block model timeline '{timeline.Id}' could not be imported from '{modelPath}': {ex.Message}",
+                                    warning);
                             }
                         }
                         else
                         {
-                            Console.Error.WriteLine(
-                                $"MIObject model timeline '{timeline.Id}' failed to load model '{modelPath}'.");
+                            modelPath = ArmorModelBuilder.PrepareImport(template, modelPath);
+                            var miModel = LoadModel(modelPath);
+                            if (miModel != null)
+                            {
+                                var character = CreateCharacterFromModel(miModel);
+                                if (character != null)
+                                {
+                                    character.Name = !string.IsNullOrWhiteSpace(timeline.ModelPartName)
+                                        ? timeline.ModelPartName
+                                        : !string.IsNullOrWhiteSpace(timeline.Name)
+                                            ? timeline.Name
+                                            : "Model";
+                                    character.PivotOffset = vec3.Zero;
+                                    uint modelBaseTexture = miModel.GetTexture("texture");
+
+                                    // Mine-imator templates can override a model's base skin via
+                                    // model_tex (direct filename or resource id).
+                                    uint templateTexture = ResolveTemplateTexture(template, resourceDict, miObject.DirectoryPath);
+                                    character.TextureOverridePath = ResolveTextureRefPath(template.ModelTex,
+                                        resourceDict, miObject.DirectoryPath);
+                                    if (templateTexture != 0)
+                                        ApplyTextureOverrideToScene(character, templateTexture, modelBaseTexture);
+
+                                    itemObject = character;
+                                }
+                                else
+                                {
+                                    MiObjectFeatureMapper.Report(
+                                        $"MIObject model timeline '{timeline.Id}' failed to build character from model '{modelPath}'.",
+                                        warning);
+                                }
+                            }
+                            else
+                            {
+                                MiObjectFeatureMapper.Report(
+                                    $"MIObject model timeline '{timeline.Id}' failed to load model '{modelPath}'.", warning);
+                            }
                         }
                     }
                     else
                     {
-                        Console.Error.WriteLine(
-                            $"MIObject model timeline '{timeline.Id}' model path could not be resolved from template '{template.Id}' model ref '{template.Model}'.");
+                        MiObjectFeatureMapper.Report(
+                            $"MIObject model timeline '{timeline.Id}' model path could not be resolved from template '{template.Id}' model ref '{template.Model}'.",
+                            warning);
                     }
                 }
 

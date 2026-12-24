@@ -376,7 +376,9 @@ internal static partial class Program
         {
             try
             {
-                BlockModelGraphics();
+                string? modelPath = args.SkipWhile(arg => arg != "--block-models-graphics").Skip(1)
+                    .FirstOrDefault(arg => !arg.StartsWith("--", StringComparison.Ordinal));
+                BlockModelGraphics(modelPath);
                 Console.WriteLine("PASS Block model GPU geometry, per-face textures, UV orientation, override and archive reload");
                 return 0;
             }
