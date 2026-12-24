@@ -219,9 +219,9 @@ public class MineImatorLoader
 
                                     // Mine-imator templates can override a model's base skin via
                                     // model_tex (direct filename or resource id).
-                                    uint templateTexture = ResolveTemplateTexture(template, resourceDict, miObject.DirectoryPath);
+                                    uint templateTexture = ResolveTemplateTexture(template, resourceInfoById, miObject.DirectoryPath);
                                     character.TextureOverridePath = ResolveTextureRefPath(template.ModelTex,
-                                        resourceDict, miObject.DirectoryPath);
+                                        resourceInfoById, miObject.DirectoryPath);
                                     if (templateTexture != 0)
                                         ApplyTextureOverrideToScene(character, templateTexture, modelBaseTexture);
 
@@ -259,7 +259,8 @@ public class MineImatorLoader
                 }
 
                 if (itemObject == null && template != null)
-                    itemObject = MiObjectTemplateFactory.Create(this, _gl, template, timeline, resourceInfoById, miObject.DirectoryPath);
+                    itemObject = MiObjectTemplateFactory.Create(this, _gl, template, timeline, resourceInfoById,
+                        miObject.DirectoryPath, warning);
 
                 if (itemObject == null)
                 {
@@ -292,7 +293,7 @@ public class MineImatorLoader
                     itemObject.Name = !string.IsNullOrWhiteSpace(timeline.Name) ? timeline.Name : template.Name;
                 ApplyTimelineTransform(itemObject, timeline);
                 ApplyTimelineSettings(itemObject, timeline, includeHierarchySettings: true);
-                ApplyTimelineTexture(itemObject, timeline, resourceDict, miObject.DirectoryPath);
+                ApplyTimelineTexture(itemObject, timeline, resourceInfoById, miObject.DirectoryPath);
                 if (template != null)
                     BannerPatternSystem.TryApplyMineImator(itemObject, template, timeline);
                 if (template?.Item != null && itemObject.ObjectType == "Item")
@@ -362,7 +363,7 @@ public class MineImatorLoader
             {
                 if (obj.Parent is CameraSceneObject)
                     ApplyTimelineTransform(obj, timeline);
-                ImportTimelineKeyframes(obj, timeline, resourceDict, miObject.DirectoryPath);
+                ImportTimelineKeyframes(obj, timeline, resourceInfoById, miObject.DirectoryPath);
                 templateDict.TryGetValue(timeline.Temp ?? "", out var template);
                 obj.TagColor = ParseTimelineTagColor(timeline);
                 MiObjectFeatureMapper.Apply(obj, timeline, sceneObjectsByTimelineId, warning);
@@ -880,39 +881,48 @@ public class MineImatorLoader
         return value;
     }
 
-    private uint ResolveTemplateTexture(MiTemplate template, IReadOnlyDictionary<string, string> resourceDict,
+    private uint ResolveTemplateTexture(MiTemplate template, IReadOnlyDictionary<string, MiResource> resources,
         string objectDirectory)
     {
         if (template == null || string.IsNullOrWhiteSpace(template.ModelTex))
             return 0;
 
-        return ResolveTextureRefTexture(template.ModelTex, resourceDict, objectDirectory);
+        return ResolveTextureRefTexture(template.ModelTex, resources, objectDirectory);
     }
 
-    private uint ResolveTextureRefTexture(string textureRef, IReadOnlyDictionary<string, string> resourceDict,
+    private uint ResolveTextureRefTexture(string textureRef, IReadOnlyDictionary<string, MiResource> resources,
         string objectDirectory)
     {
-        string path = ResolveTextureRefPath(textureRef, resourceDict, objectDirectory);
+        string path = ResolveTextureRefPath(textureRef, resources, objectDirectory);
         return string.IsNullOrEmpty(path) ? 0 : LoadTextureFromFile(path, makeSquare: true);
     }
 
-    private static string ResolveTextureRefPath(string? textureRef, IReadOnlyDictionary<string, string> resources,
+    private static string ResolveTextureRefPath(string? textureRef, IReadOnlyDictionary<string, MiResource> resources,
         string directory)
     {
         if (string.IsNullOrWhiteSpace(textureRef) || textureRef is "null" or "default") return "";
-        string reference = ResolveResourceFilename(textureRef, resources);
+        string reference = textureRef;
+        if (resources.TryGetValue(textureRef, out var resource))
+        {
+            if (resource.IsPack || string.IsNullOrWhiteSpace(resource.Filename)) return "";
+            reference = resource.Filename;
+        }
         string path = Path.IsPathRooted(reference) ? reference : Path.Combine(directory, reference);
         return File.Exists(path) ? Path.GetFullPath(path) : "";
     }
 
     private void ApplyTimelineTexture(SceneObject obj, MiTimeline timeline,
-        IReadOnlyDictionary<string, string> resources, string directory)
+        IReadOnlyDictionary<string, MiResource> resources, string directory)
     {
         // Item texture channels select sprite sheets, not a whole-mesh override.
         if (obj.ObjectType == "Item") return;
         string? reference = GetFirstTimelineKeyframe(timeline)?.TextureObject;
         if (reference == null && timeline.DefaultValues != null)
             timeline.DefaultValues.TryGetString("TEXTURE_OBJ", out reference);
+        if (IsPackReference(reference, resources) && timeline.DefaultValues != null &&
+            timeline.DefaultValues.TryGetString("TEXTURE_OBJ", out string fallback) &&
+            !IsPackReference(fallback, resources))
+            reference = fallback;
         string path = ResolveTextureRefPath(reference, resources, directory);
         if (string.IsNullOrEmpty(path)) return;
         obj.AlbedoTexturePath = path;
@@ -949,6 +959,15 @@ public class MineImatorLoader
             resourceInfoById, objectDirectory);
         if (selection == null)
         {
+            string? textureReference = first?.TextureObject;
+            if (textureReference == null && timeline.DefaultValues != null &&
+                timeline.DefaultValues.TryGetString("TEXTURE_OBJ", out string defaultTexture))
+                textureReference = defaultTexture;
+            textureReference ??= template.Item.Tex;
+            if (IsPackReference(textureReference, resourceInfoById))
+                MiObjectFeatureMapper.Report(
+                    $"MIObject item '{timeline.Name}' resource pack '{textureReference}' is not an item image sheet; using the native atlas when available.",
+                    warning);
             string? nativeTileKey = MiObjectItemSelection.ResolveBuiltinItemKey(template, timeline, first);
             if (nativeTileKey == null)
             {
@@ -1183,7 +1202,7 @@ public class MineImatorLoader
     }
 
     private static void ImportTimelineKeyframes(SceneObject obj, MiTimeline timeline,
-        IReadOnlyDictionary<string, string> resources, string directory)
+        IReadOnlyDictionary<string, MiResource> resources, string directory)
     {
         if (timeline.Animated == false) return;
         var frames = (timeline.Keyframes ?? [])
@@ -1197,6 +1216,8 @@ public class MineImatorLoader
             timeline.DefaultValues != null && timeline.DefaultValues.TryGetValue(channel, out float value) ? value : fallback;
         string DefaultColor(string channel, string fallback) =>
             timeline.DefaultValues != null && timeline.DefaultValues.TryGetString(channel, out string value) ? value : fallback;
+        string defaultTexturePath = ResolveTextureRefPath(DefaultColor("TEXTURE_OBJ", ""), resources, directory);
+        string fallbackTexturePath = string.IsNullOrEmpty(defaultTexturePath) ? obj.AlbedoTexturePath : defaultTexturePath;
         bool HasChannel(string channel) => timeline.DefaultValues?.Values.ContainsKey(channel) == true;
 
         var scalars = new (string Channel, string Path, Func<MiKeyframe, float?> Read, float Default)[]
@@ -1250,8 +1271,13 @@ public class MineImatorLoader
                 Add(color.Path + ".b", value.z);
             }
             if (hasTexture)
-                Add("material.texture", ResolveTextureRefPath(key.TextureObject ?? DefaultColor("TEXTURE_OBJ", ""),
-                    resources, directory), "instant");
+            {
+                string textureReference = key.TextureObject ?? DefaultColor("TEXTURE_OBJ", "");
+                string texturePath = IsPackReference(textureReference, resources)
+                    ? fallbackTexturePath
+                    : ResolveTextureRefPath(textureReference, resources, directory);
+                Add("material.texture", texturePath, "instant");
+            }
 
             void AddVector(string path, vec3 value)
             {
@@ -1277,6 +1303,9 @@ public class MineImatorLoader
                     Frame = 0, Value = track[0].Value, InterpolationType = "instant"
                 });
     }
+
+    private static bool IsPackReference(string? reference, IReadOnlyDictionary<string, MiResource> resources) =>
+        !string.IsNullOrWhiteSpace(reference) && resources.TryGetValue(reference, out var resource) && resource.IsPack;
 
     private static byte[] ExtractItemSheetTile(byte[] rgbaPixels, int imageWidth, int imageHeight,
         int startX, int startY, int tileWidth, int tileHeight)
@@ -1360,10 +1389,10 @@ public class MineImatorLoader
         HashSet<SceneObject> changedBends)
     {
         if (miObject.Timelines == null) return;
-        var resources = new Dictionary<string, string>();
+        var resources = new Dictionary<string, MiResource>();
         foreach (var resource in miObject.Resources ?? [])
             if (!string.IsNullOrWhiteSpace(resource.Id) && !string.IsNullOrWhiteSpace(resource.Filename))
-                resources[resource.Id] = resource.Filename;
+                resources[resource.Id] = resource;
         foreach (var timeline in miObject.Timelines)
         {
             if (!IsModelPartType(timeline.Type) ||
@@ -4279,6 +4308,7 @@ public class MiResource
     [JsonPropertyName("id")] public string Id { get; set; }
     [JsonPropertyName("type")] public string Type { get; set; }
     [JsonPropertyName("filename")] public string Filename { get; set; }
+    [JsonIgnore] public bool IsPack => string.Equals(Type, "pack", StringComparison.OrdinalIgnoreCase);
     [JsonPropertyName("item_sheet_size")] public int[]? ItemSheetSize { get; set; }
     [JsonPropertyName("material_format")] public int MaterialFormat { get; set; } = 2;
 }

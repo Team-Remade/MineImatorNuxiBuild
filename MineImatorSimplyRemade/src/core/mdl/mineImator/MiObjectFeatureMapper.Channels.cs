@@ -406,11 +406,22 @@ public static partial class MiObjectFeatureMapper
             }
         }
 
-        string ResourcePath(string reference, string target)
+        string ResourcePath(string reference, string target, string fallback = "")
         {
             if (reference is "" or "null" or "none" or "default" or "-1") return "";
+            if (resources.TryGetValue(reference, out var selected) && selected.IsPack)
+            {
+                Report($"MIObject '{source.Name}': resource pack '{reference}' is not an image texture; using the available fallback.", warning);
+                reference = fallback;
+            }
+            if (string.IsNullOrWhiteSpace(reference)) return "";
             if (resources.TryGetValue(reference, out var resource))
             {
+                if (resource.IsPack)
+                {
+                    Report($"MIObject '{source.Name}': resource pack '{reference}' is not an image texture and was not applied.", warning);
+                    return "";
+                }
                 if (target == "material.normal_texture" && resource.MaterialFormat != 1)
                 {
                     Report($"MIObject '{source.Name}': normal texture '{reference}' requires material-format conversion and was not applied.", warning);
@@ -432,7 +443,8 @@ public static partial class MiObjectFeatureMapper
             {
                 string reference = (channel == "TEXTURE_OBJ" ? key?.TextureObject : null) ??
                     Text(Value(source, key, channel), "");
-                return ResourcePath(reference is "" or "null" or "default" or "-1" ? fallback : reference, target);
+                return ResourcePath(reference is "" or "null" or "default" or "-1" ? fallback : reference,
+                    target, fallback);
             }, true);
 
         void TemplateTexture(string reference, string target)

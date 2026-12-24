@@ -47,7 +47,8 @@ public static class MiObjectTemplateFactory
     }
 
     public static SceneObject? Create(MineImatorLoader loader, GL gl, MiTemplate template,
-        MiTimeline timeline, IReadOnlyDictionary<string, MiResource> resources, string directory)
+        MiTimeline timeline, IReadOnlyDictionary<string, MiResource> resources, string directory,
+        Action<string>? warning = null)
     {
         string type = template.Type?.ToLowerInvariant() ?? "";
         SceneObject? obj;
@@ -57,7 +58,7 @@ public static class MiObjectTemplateFactory
             if (!string.IsNullOrEmpty(timeline.PartOf) &&
                 !string.Equals(timeline.PartOf, "null", StringComparison.OrdinalIgnoreCase))
                 return null;
-            obj = CreateBodypart(loader, gl, template, timeline, resources, directory);
+            obj = CreateBodypart(loader, gl, template, timeline, resources, directory, warning);
             settings = null;
         }
         else if (type == "block")
@@ -135,7 +136,7 @@ public static class MiObjectTemplateFactory
             // Numeric texture values select built-in materials, not external files.
             var textureReference = Property(settings, "tex");
             string path = textureReference is { ValueKind: JsonValueKind.String }
-                ? TexturePath(textureReference.Value.GetString()!, resources, directory) : "";
+                ? TexturePath(textureReference.Value.GetString()!, resources, directory, template.Name, warning) : "";
             obj.AlbedoTexturePath = path;
             if (gl != null && File.Exists(path))
             {
@@ -225,7 +226,7 @@ public static class MiObjectTemplateFactory
 
     private static MiBoneSceneObject? CreateBodypart(MineImatorLoader loader, GL gl,
         MiTemplate template, MiTimeline timeline, IReadOnlyDictionary<string, MiResource> resources,
-        string directory)
+        string directory, Action<string>? warning)
     {
         var definition = template.ModelDefinition;
         string modelRef = template.Model;
@@ -252,7 +253,7 @@ public static class MiObjectTemplateFactory
         bone.SetLocalPosition(vec3.Zero);
         bone.CommitBasePose();
         bone.SourceAssetPath = modelPath;
-        bone.TextureOverridePath = TexturePath(template.ModelTex, resources, directory);
+        bone.TextureOverridePath = TexturePath(template.ModelTex, resources, directory, template.Name, warning);
         if (gl != null && File.Exists(bone.TextureOverridePath))
             MineImatorLoader.ApplyTextureOverrideToScene(bone,
                 loader.LoadTextureFromFile(bone.TextureOverridePath, makeSquare: true));
@@ -295,10 +296,20 @@ public static class MiObjectTemplateFactory
     }
 
     private static string TexturePath(string reference, IReadOnlyDictionary<string, MiResource> resources,
-        string directory)
+        string directory, string? templateName, Action<string>? warning)
     {
         if (string.IsNullOrWhiteSpace(reference) || reference is "null" or "default") return "";
-        if (resources.TryGetValue(reference, out var resource)) reference = resource.Filename;
+        if (resources.TryGetValue(reference, out var resource))
+        {
+            if (resource.IsPack)
+            {
+                MiObjectFeatureMapper.Report(
+                    $"MIObject template '{templateName}' resource pack '{reference}' is not an image texture and was not applied.",
+                    warning);
+                return "";
+            }
+            reference = resource.Filename;
+        }
         return string.IsNullOrWhiteSpace(reference) ? "" : Path.GetFullPath(Path.Combine(directory ?? "", reference));
     }
 

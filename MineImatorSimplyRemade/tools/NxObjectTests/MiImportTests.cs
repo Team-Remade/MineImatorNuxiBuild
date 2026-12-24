@@ -649,32 +649,51 @@ internal static partial class Program
     {
         string normal = f.File("normal.png", "normal resource");
         f.File("lab-normal.png", "packed normal resource");
+        string pack = f.File("Bare Bones.zip", "resource pack archive");
+        Check(File.Exists(pack), "Pack resource fixture exists as an archive file");
         var source = MiDocument("""
             {"resources":[{"id":"rgb","type":"texture","filename":"normal.png","material_format":1},
-                          {"id":"lab","type":"texture","filename":"lab-normal.png","material_format":2}],
-             "templates":[{"id":"cube","type":"cube","shape":{"tex_normal":"rgb"}},
-                          {"id":"human","type":"character","model":{"name":"human","state":{"variant":"alex"}}}],
+                          {"id":"lab","type":"texture","filename":"lab-normal.png","material_format":2},
+                          {"id":"pack","type":"pack","filename":"Bare Bones.zip"}],
+             "templates":[{"id":"cube","type":"cube","shape":{"tex":"pack","tex_normal":"rgb"}},
+                          {"id":"human","type":"character","model":{"name":"human","state":{"variant":"alex"}},"model_tex":"pack"},
+                          {"id":"item","type":"item","item":{"name":"minecraft:diamond_sword","tex":"pack"}}],
              "timelines":[{"id":"cube","type":"cube","temp":"cube",
-                 "default_values":{"TEXTURE_NORMAL_OBJ":null},
-                 "keyframes":{"0":{},"5":{"TEXTURE_NORMAL_OBJ":"lab"},"15":{}}},
+                 "default_values":{"TEXTURE_NORMAL_OBJ":null,"TEXTURE_OBJ":"rgb"},
+                 "keyframes":{"0":{"TEXTURE_OBJ":"pack"},"5":{"TEXTURE_NORMAL_OBJ":"lab","TEXTURE_OBJ":"pack"},"15":{}}},
                {"id":"human","type":"character","temp":"human"},
+               {"id":"item","type":"item","temp":"item","default_values":{"TEXTURE_OBJ":"pack"}},
                {"id":"camera","type":"camera","default_values":{"CAM_LENS_DIRT":true,"TEXTURE_OBJ":"rgb"},
-                "keyframes":{"0":{},"15":{"TEXTURE_OBJ":"lab"}}}]}
+                "keyframes":{"0":{},"15":{"TEXTURE_OBJ":"lab"},"20":{"TEXTURE_OBJ":"pack"}}}]}
             """);
         source.DirectoryPath = f.Root;
         var warnings = new List<string>();
         var root = new MineImatorLoader().CreateSceneFromMiObject(source, warning: warnings.Add);
         var cube = root.Children.Single(o => o.ObjectType == "Cube");
+        Equal(normal, cube.AlbedoTexturePath, "Ordinary timeline images remain assigned alongside pack resources");
+        var packedTemplate = MiObjectTemplateFactory.Create(null!, null!, source.Templates.Single(t => t.Id == "cube"),
+            new MiTimeline(), source.Resources.ToDictionary(resource => resource.Id), f.Root)!;
+        Equal("", packedTemplate.AlbedoTexturePath, "Pack template resources are not assigned as image textures");
         Equal(normal, cube.NormalTexturePath, "Null normal reference uses the template resource");
         Check(cube.MaterialSettings.PbrEnabled && cube.MaterialSettings.NormalEnabled, "Imported normal is active");
         Equal("", (string)cube.Keyframes["material.normal_texture"].Single(k => k.Frame == 5).Value,
             "LabPBR data is not misinterpreted as RGB normals");
         Equal(normal, (string)cube.Keyframes["material.normal_texture"][^1].Value, "Sparse normal keys return to template");
+        Equal(normal, (string)cube.Keyframes["material.texture"].Single(k => k.Frame == 5).Value,
+            "Pack-backed animated textures fall back to the default image");
         Check(warnings.Any(w => w.Contains("material-format conversion")), "Unsupported normal packing is explicit");
+        Check(warnings.Any(w => w.Contains("resource pack 'pack' is not an image texture")),
+            "Pack-backed texture choices are reported as unsupported images");
         var character = root.Children.OfType<CharacterSceneObject>().Single();
+        Equal("", character.TextureOverridePath, "Pack template resources are not assigned as model skin overrides");
         Check(character.BoneObjects.Count > 0 && character.SourceMineImatorModel is { } model &&
               model.FullPath.EndsWith("alex.mimodel", StringComparison.OrdinalIgnoreCase),
             "Builtin human model resolves to the requested bundled rig");
+        Check(root.Children.All(o => o.ObjectType != "Item"), "Pack item resources do not create an image-sheet item without an atlas");
+        Check(MiObjectItemSelection.Resolve(source.Templates.Single(t => t.Id == "item"),
+                source.Timelines.Single(t => t.Id == "item"), null,
+                source.Resources.ToDictionary(resource => resource.Id), f.Root) == null,
+            "Pack resources are not selected as item image sheets");
         var camera = root.Children.OfType<CameraSceneObject>().Single();
         Equal(normal, camera.Effects[0].LensDirt.TexturePath, "Camera texture supplies lens dirt image");
         var timeline = new Timeline { Viewport = new Viewport() };
@@ -684,8 +703,10 @@ internal static partial class Program
         timeline.ApplyKeyframesAtCurrentFrame();
         Equal(Path.Combine(f.Root, "lab-normal.png"), camera.Effects[0].LensDirt.TexturePath,
             "Lens dirt image follows the source camera texture track");
+        Equal("", (string)camera.Keyframes["camera.effect.0.lens_dirt.texture"].Single(k => k.Frame == 20).Value,
+            "Pack-backed lens dirt keys are not retained as image paths");
         var (cameraManifest, cameraDirectory) = f.Roundtrip(camera);
-        object cameraValue = cameraManifest.Root.Keyframes["camera.effect.0.lens_dirt.texture"][^1].Value;
+        object cameraValue = cameraManifest.Root.Keyframes["camera.effect.0.lens_dirt.texture"].Single(k => k.Frame == 15).Value;
         string cameraTrack = cameraValue is JsonElement cameraElement ? cameraElement.GetString()! : (string)cameraValue;
         Equal("packed normal resource", File.ReadAllText(Resource(cameraDirectory, cameraTrack)),
             "Lens dirt image tracks are packaged portably");

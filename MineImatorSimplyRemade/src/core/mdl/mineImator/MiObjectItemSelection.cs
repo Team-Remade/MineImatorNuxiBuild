@@ -93,7 +93,8 @@ public static class MiObjectItemSelection
                 string.Equals(reference, "default", StringComparison.OrdinalIgnoreCase) ||
                 !resources.TryGetValue(reference, out MiResource? candidate) ||
                 string.IsNullOrWhiteSpace(candidate?.Filename) ||
-                string.Equals(candidate.Filename, "null", StringComparison.OrdinalIgnoreCase))
+                string.Equals(candidate.Filename, "null", StringComparison.OrdinalIgnoreCase) ||
+                candidate.IsPack)
                 return null;
             return candidate;
         }
