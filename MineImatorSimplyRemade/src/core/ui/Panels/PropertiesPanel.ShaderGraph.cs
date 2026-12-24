@@ -39,6 +39,7 @@ public partial class PropertiesPanel
         obj.SetExplicitMaterialSettings();
         obj.MaterialSettings.CustomShader = graph;
         obj.PropagateMaterialSettingsToChildren();
+        Timeline.Instance?.OnShaderGraphChanged(obj, graph);
         ProjectManager.Instance.SetDirty(true);
     }
 
@@ -118,7 +119,10 @@ public partial class PropertiesPanel
         var ids = NewShaderNodeIds(graph, selected.Length);
         var idMap = selected.Select((node, index) => (Source: node.Id, Target: ids[index]))
             .ToDictionary(item => item.Source, item => item.Target);
-        var copies = selected.Select(node => node with { Id = idMap[node.Id], X = node.X + 24, Y = node.Y + 24 }).ToArray();
+        var copies = selected.Select(node => node with
+        {
+            Id = idMap[node.Id], AnimationId = Guid.NewGuid().ToString("N"), X = node.X + 24, Y = node.Y + 24
+        }).ToArray();
         var links = graph.Links.Where(link => idMap.ContainsKey(link.Source) && idMap.ContainsKey(link.Target))
             .Select(link => link with { Source = idMap[link.Source], Target = idMap[link.Target] });
         graph = graph with { Nodes = [.. graph.Nodes, .. copies], Links = [.. graph.Links, .. links] };
@@ -252,7 +256,10 @@ public partial class PropertiesPanel
     {
         var node = graph.Nodes.FirstOrDefault(n => n.Id == id);
         if (node == null || ShaderGraph.IsOutput(node.Kind)) return graph;
-        return ShaderAddNode(obj, graph, node with { Id = NextShaderNodeId(graph), X = node.X + 24, Y = node.Y + 24 });
+        return ShaderAddNode(obj, graph, node with
+        {
+            Id = NextShaderNodeId(graph), AnimationId = Guid.NewGuid().ToString("N"), X = node.X + 24, Y = node.Y + 24
+        });
     }
 
     private bool ShaderCopyNodes(ShaderGraph graph)
@@ -274,7 +281,8 @@ public partial class PropertiesPanel
         float minX = clipboard.Nodes.Min(node => node.X), minY = clipboard.Nodes.Min(node => node.Y);
         var copies = clipboard.Nodes.Select(node => node with
         {
-            Id = idMap[node.Id], X = at.X + node.X - minX, Y = at.Y + node.Y - minY
+            Id = idMap[node.Id], AnimationId = Guid.NewGuid().ToString("N"),
+            X = at.X + node.X - minX, Y = at.Y + node.Y - minY
         }).ToArray();
         var links = clipboard.Links.Select(link => link with
         {
@@ -343,13 +351,14 @@ public partial class PropertiesPanel
         }
         _shaderError = null;
         SetShaderGraph(obj, candidate);
+        Timeline.Instance?.RecordShaderGraphChanges(obj, candidate, node, replacement);
         return candidate;
     }
 
     private ShaderGraph ShaderResetNode(SceneObject obj, ShaderGraph graph, ShaderNode node)
     {
         node = graph.Nodes.FirstOrDefault(candidate => candidate.Id == node.Id) ?? node;
-        var reset = ShaderGraph.CreateNode(node.Id, node.Kind, node.X, node.Y);
+        var reset = ShaderGraph.CreateNode(node.Id, node.Kind, node.X, node.Y) with { AnimationId = node.AnimationId };
         return ShaderReplaceNode(obj, graph, node, reset);
     }
 
@@ -860,6 +869,29 @@ public partial class PropertiesPanel
                 if (ImGui.IsItemClicked(ImGuiMouseButton.Left) || ImGui.IsItemActive())
                     FocusNode(n.Id, useModifiers: false);
             }
+            bool ColorSwatch(string id, Vector3 color, Vector2 size, out Vector3 selected)
+            {
+                selected = color;
+                ImGui.PushID(n.Id);
+                ImGui.PushID(id);
+                bool clicked = ImGui.ColorButton("##swatch", new Vector4(color, 1f),
+                    ImGuiColorEditFlags.NoTooltip | ImGuiColorEditFlags.NoDragDrop, size);
+                WatchControl();
+                if (clicked) ImGui.OpenPopup("##picker");
+                bool open = ImGui.BeginPopup("##picker");
+                controlPopupOpen |= open;
+                bool changed = false;
+                if (open)
+                {
+                    changed = ImGui.ColorPicker3("##picker", ref selected,
+                        ImGuiColorEditFlags.NoSidePreview | ImGuiColorEditFlags.NoSmallPreview);
+                    WatchControl();
+                    ImGui.EndPopup();
+                }
+                ImGui.PopID();
+                ImGui.PopID();
+                return changed;
+            }
             void PositionControl(int fieldRow, float controlWidth)
             {
                 var (min, max) = Field(fieldRow);
@@ -1039,18 +1071,16 @@ public partial class PropertiesPanel
                 int fieldRow = row;
                 Setting("Color", $"{edited.A:0.##}, {edited.B:0.##}, {edited.C:0.##}");
                 var (min, max) = Field(fieldRow);
-                draw.AddRectFilled(min, max, ColorU32(edited.A, edited.B, edited.C), 4 * s);
-                draw.AddRect(min, max, ShaderRgb(16, 16, 18), 4 * s, ImDrawFlags.None, 1f * s);
-                if (inlineControls)
+                if (!inlineControls)
                 {
-                    ImGui.SetCursorScreenPos(new Vector2(max.X - 42 * s, min.Y));
-                    ImGui.SetNextItemWidth(42 * s);
-                    ImGui.PushID(n.Id);
-                    var color = new Vector3(edited.A, edited.B, edited.C);
-                    if (ImGui.ColorEdit3("##color", ref color, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoOptions))
+                    draw.AddRectFilled(min, max, ColorU32(edited.A, edited.B, edited.C), 4 * s);
+                    draw.AddRect(min, max, ShaderRgb(16, 16, 18), 4 * s, ImDrawFlags.None, 1f * s);
+                }
+                else
+                {
+                    ImGui.SetCursorScreenPos(min);
+                    if (ColorSwatch("color", new Vector3(edited.A, edited.B, edited.C), max - min, out var color))
                         (edited, changedNode) = (edited with { A = color.X, B = color.Y, C = color.Z }, true);
-                    WatchControl();
-                    ImGui.PopID();
                 }
                 row++;
             }
@@ -1082,9 +1112,12 @@ public partial class PropertiesPanel
                 float right = pos.X + (width - 12) * s;
                 if (inputs[i].Type == ShaderSocketType.Color)
                 {
-                    var min = new Vector2(right - 34 * s, pos.Y + (ShaderRowCenter(row + i) - 6) * s);
-                    draw.AddRectFilled(min, min + new Vector2(34, 12) * s, ColorU32(x, vy, z), 3 * s);
-                    draw.AddRect(min, min + new Vector2(34, 12) * s, ShaderRgb(16, 16, 18), 3 * s, ImDrawFlags.None, 1f * s);
+                    if (!inlineControls)
+                    {
+                        var min = new Vector2(right - 34 * s, pos.Y + (ShaderRowCenter(row + i) - 6) * s);
+                        draw.AddRectFilled(min, min + new Vector2(34, 12) * s, ColorU32(x, vy, z), 3 * s);
+                        draw.AddRect(min, min + new Vector2(34, 12) * s, ShaderRgb(16, 16, 18), 3 * s, ImDrawFlags.None, 1f * s);
+                    }
                 }
                 else
                 {
@@ -1094,50 +1127,53 @@ public partial class PropertiesPanel
                 }
                 if (!inlineControls) continue;
                 var (fieldMin, fieldMax) = Field(row + i);
-                float controlWidth = inputs[i].Type == ShaderSocketType.Color ? 42 * s :
-                    inputs[i].Type == ShaderSocketType.Vector ? 100 * s : 84 * s;
-                ImGui.SetCursorScreenPos(new Vector2(fieldMax.X - controlWidth, fieldMin.Y));
-                ImGui.SetNextItemWidth(controlWidth);
-                ImGui.PushID(n.Id);
-                ImGui.PushID("input");
-                ImGui.PushID(i);
                 bool changed;
                 if (inputs[i].Type == ShaderSocketType.Color)
                 {
-                    var color = new Vector3(x, vy, z);
-                    changed = ImGui.ColorEdit3("##value", ref color, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoOptions);
+                    var min = new Vector2(right - 34 * s, pos.Y + (ShaderRowCenter(row + i) - 6) * s);
+                    ImGui.SetCursorScreenPos(min);
+                    changed = ColorSwatch($"input{i}", new Vector3(x, vy, z), new Vector2(34, 12) * s, out var color);
                     (x, vy, z) = (color.X, color.Y, color.Z);
-                }
-                else if (inputs[i].Type == ShaderSocketType.Vector)
-                {
-                    var vector = new Vector3(x, vy, z);
-                    changed = PropertyDragFloat3("##value", ref vector, 0.01f, inputs[i].Min, inputs[i].Max, "%.2f");
-                    (x, vy, z) = (vector.X, vector.Y, vector.Z);
-                }
-                else if (inputs[i].Percent)
-                {
-                    float percent = x * 100f;
-                    changed = PropertyDragFloat("##value", ref percent, 0.25f, inputs[i].Min * 100f, inputs[i].Max * 100f,
-                        "%.1f%%", ImGuiSliderFlags.AlwaysClamp);
-                    x = percent / 100f;
-                    (vy, z) = (x, x);
                 }
                 else
                 {
-                    float range = inputs[i].Max - inputs[i].Min;
-                    changed = PropertyDragFloat("##value", ref x, Math.Max(0.005f, range / 400f), inputs[i].Min,
-                        inputs[i].Max, "%.2f", ImGuiSliderFlags.AlwaysClamp);
-                    (vy, z) = (x, x);
+                    float controlWidth = inputs[i].Type == ShaderSocketType.Vector ? 100 * s : 84 * s;
+                    ImGui.SetCursorScreenPos(new Vector2(fieldMax.X - controlWidth, fieldMin.Y));
+                    ImGui.SetNextItemWidth(controlWidth);
+                    ImGui.PushID(n.Id);
+                    ImGui.PushID("input");
+                    ImGui.PushID(i);
+                    if (inputs[i].Type == ShaderSocketType.Vector)
+                    {
+                        var vector = new Vector3(x, vy, z);
+                        changed = PropertyDragFloat3("##value", ref vector, 0.01f, inputs[i].Min, inputs[i].Max, "%.2f");
+                        (x, vy, z) = (vector.X, vector.Y, vector.Z);
+                    }
+                    else if (inputs[i].Percent)
+                    {
+                        float percent = x * 100f;
+                        changed = PropertyDragFloat("##value", ref percent, 0.25f, inputs[i].Min * 100f, inputs[i].Max * 100f,
+                            "%.1f%%", ImGuiSliderFlags.AlwaysClamp);
+                        x = percent / 100f;
+                        (vy, z) = (x, x);
+                    }
+                    else
+                    {
+                        float range = inputs[i].Max - inputs[i].Min;
+                        changed = PropertyDragFloat("##value", ref x, Math.Max(0.005f, range / 400f), inputs[i].Min,
+                            inputs[i].Max, "%.2f", ImGuiSliderFlags.AlwaysClamp);
+                        (vy, z) = (x, x);
+                    }
+                    WatchControl();
+                    ImGui.PopID();
+                    ImGui.PopID();
+                    ImGui.PopID();
                 }
-                WatchControl();
                 if (changed)
                 {
                     edited = ShaderGraph.WithInputValue(edited, i, x, vy, z);
                     changedNode = true;
                 }
-                ImGui.PopID();
-                ImGui.PopID();
-                ImGui.PopID();
             }
             if (changedNode) graph = ShaderReplaceNode(obj, graph, original, edited);
         }

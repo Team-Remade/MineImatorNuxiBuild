@@ -5,6 +5,7 @@ using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.history;
 using MineImatorSimplyRemade.core.mdl;
+using MineImatorSimplyRemade.core.mdl.material;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
@@ -1146,6 +1147,67 @@ internal static partial class Program
         var saved = ProjectSceneSerializer.SerializeObjectForLibrary(first);
         Equal(3, saved.Keyframes["position.x"].Count, "Project/object persistence");
         Equal("instant", first.Keyframes["position.x"].Single(key => key.Frame == 110).InterpolationType, "Instant preserved");
+    }
+
+    private static void FramesShaderGraphValues(Fixture f)
+    {
+        var source = Node("Source rig");
+        var sourcePath = Node("Path target");
+        source.AddChild(sourcePath);
+        var pathNode = ShaderGraph.CreateNode(2, ShaderNodeKind.Path, 0, 0) with { Target = sourcePath.ObjectId };
+        var image = MakeGraphImage("embedded.png", [255, 0, 0, 255]);
+        var imageNode = ShaderGraph.CreateNode(3, ShaderNodeKind.ImageTexture, 0, 0) with { Image = image };
+        var graph = new ShaderGraph
+        {
+            Enabled = true,
+            Nodes = [ShaderGraph.CreateNode(1, ShaderNodeKind.Output, 360, 60), pathNode, imageNode]
+        };
+        source.SetExplicitMaterialSettings();
+        source.MaterialSettings.CustomShader = graph;
+        string targetPath = $"shader_graph.{pathNode.AnimationId}.target";
+        string imagePath = $"shader_graph.{imageNode.AnimationId}.image";
+        source.Keyframes[targetPath] = [new() { Frame = 10, Value = sourcePath.ObjectId }];
+        var sourceTimeline = FramesTimeline(source);
+        string imageValue = Convert.ToString(sourceTimeline.GetPropertyValue(source, imagePath))!;
+        source.Keyframes[imagePath] = [new() { Frame = 12, Value = imageValue }];
+        sourceTimeline = FramesTimeline(source);
+        SelectFrames(sourceTimeline, (source, targetPath, 10), (source, imagePath, 12));
+        string file = f.NewPath(".nxFrames");
+        sourceTimeline.ExportSelectedKeyframes(file);
+        var saved = NxFramesFile.Read(file);
+        Check(saved.Objects.Single().Tracks.Single(track => track.PropertyPath == imagePath)
+                  .Keyframes.Single().Value.ValueKind == JsonValueKind.String,
+            "Shader Image Texture values export as portable strings");
+        Check(saved.Objects.Single().Tracks.Single(track => track.PropertyPath == targetPath)
+                  .Keyframes.Single().ReferenceNames?.Last() == "Path target",
+            "Shader Path targets export with hierarchy reference names");
+
+        var destination = Node("Different root");
+        var destinationPath = Node("Path target");
+        destination.AddChild(destinationPath);
+        destination.SetExplicitMaterialSettings();
+        destination.MaterialSettings.CustomShader = graph with
+        {
+            Nodes = graph.Nodes.Replace(pathNode, pathNode with { Target = destinationPath.ObjectId })
+        };
+        var destinationTimeline = FramesTimeline(destination);
+        var result = destinationTimeline.ImportKeyframes(file, [destination], 40);
+        Equal(2, result.KeyframesImported, "Shader graph string and reference tracks import");
+        Equal(destinationPath.ObjectId,
+            ((JsonElement)destination.Keyframes[targetPath].Single().Value).GetString(),
+            "Shader Path target references remap to the destination hierarchy");
+        Equal(imageValue, ((JsonElement)destination.Keyframes[imagePath].Single().Value).GetString(),
+            "Embedded Image Texture payload survives frame-file transfer");
+        destinationTimeline.SetCurrentFrame(40);
+        var evaluated = (ShaderGraph)typeof(SceneObject).GetField("_evaluatedCustomShader",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(destination)!;
+        Equal(destinationPath.ObjectId, evaluated.Nodes.Single(node => node.Id == pathNode.Id).Target,
+            "Imported Path target evaluates through its remapped keyframe");
+        destinationTimeline.SetCurrentFrame(42);
+        evaluated = (ShaderGraph)typeof(SceneObject).GetField("_evaluatedCustomShader",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(destination)!;
+        Equal(image, evaluated.Nodes.Single(node => node.Id == imageNode.Id).Image,
+            "Imported image selection evaluates at its frame");
     }
 
     private static void FramesMapping(Fixture f)

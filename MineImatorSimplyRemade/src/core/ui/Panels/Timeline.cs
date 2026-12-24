@@ -12,6 +12,7 @@ using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.audio;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.mdl.meshes;
+using MineImatorSimplyRemade.core.mdl.material;
 using MineImatorSimplyRemade.core.mdl.material.materials;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemadeNuxi.core;
@@ -2680,6 +2681,27 @@ public partial class Timeline : UiPanel
             ImGui.EndMenu();
         }
 
+        if (_ctxAddKeyframeObj.MaterialSettings?.CustomShader is { } shaderGraph)
+        {
+            var shaderChannels = shaderGraph.Nodes
+                .Select(node => (Node: node, Channels: ShaderGraphTimelineChannels.Channels(shaderGraph, node).ToArray()))
+                .Where(entry => entry.Channels.Length > 0)
+                .ToArray();
+            if (shaderChannels.Length > 0 && ImGui.BeginMenu(Localization.T("text.shader_graph.title")))
+            {
+                foreach (var (node, channels) in shaderChannels)
+                {
+                    string nodeLabel = $"{Localization.DisplayText(ShaderGraph.Spec(node.Kind).Label)} #{node.Id}";
+                    if (!ImGui.BeginMenu(nodeLabel)) continue;
+                    foreach (var channel in channels)
+                        if (ImGui.MenuItem($"{Localization.DisplayText(channel.Label)}##{channel.Path}"))
+                            AddShaderGraphKeyframeAtCurrentFrame(_ctxAddKeyframeObj, channel.Path);
+                    ImGui.EndMenu();
+                }
+                ImGui.EndMenu();
+            }
+        }
+
         ImGui.EndPopup();
     }
 
@@ -3054,6 +3076,7 @@ public partial class Timeline : UiPanel
         else if (obj is LightSceneObject { Type: not LightType.Area })
             paths = paths.Where(path => path is not ("light.area_width" or "light.area_height"));
         paths = paths.Concat(MaterialPropertyPaths);
+        paths = paths.Concat(ShaderGraphTimelineChannels.Paths(obj));
         paths = paths.Concat(GetModifierChannels(obj).Select(channel => channel.Path));
         if (obj is PathPointSceneObject)
             paths = paths.Concat(new[] { "path_point.angle", "path_point.scale" });
@@ -3251,6 +3274,7 @@ public partial class Timeline : UiPanel
     {
         var rotatedObjects = new HashSet<string>();
         var animatedModifiers = new Dictionary<(SceneObject Owner, string Id), SceneModifier>();
+        var animatedShaderGraphs = new Dictionary<SceneObject, ShaderGraph>();
         var sampleFrames = new Dictionary<SceneObject, int>();
         var textMeshesToRebuild = new HashSet<SceneObject>();
         // Each bend axis is its own channel; refresh a bone's bend visuals once, after all of them are applied.
@@ -3271,6 +3295,14 @@ public partial class Timeline : UiPanel
 
             var target = objectLookup.GetValueOrDefault(objectId);
             if (target == null) continue;
+            if (ShaderGraphTimelineChannels.IsPath(propertyPath))
+            {
+                ShaderGraph? graph = animatedShaderGraphs.GetValueOrDefault(target) ?? target.MaterialSettings?.CustomShader;
+                if (graph != null && InterpolateKeyframes(keyframes, propertyPath, _currentFrame) is { } graphValue &&
+                    ShaderGraphTimelineChannels.TryApply(graph, propertyPath, graphValue, out var updatedGraph))
+                    animatedShaderGraphs[target] = updatedGraph;
+                continue;
+            }
             if (!sampleFrames.TryGetValue(target, out int sampleFrame))
                 sampleFrames[target] = sampleFrame = GetFrameSkipSampleFrame(target);
 
@@ -3317,6 +3349,19 @@ public partial class Timeline : UiPanel
         }
         foreach (var obj in textMeshesToRebuild)
             TextMeshFactory.Rebuild(obj);
+        foreach (var (obj, graph) in animatedShaderGraphs)
+        {
+            obj.SetEvaluatedCustomShader(graph);
+            _evaluatedShaderGraphObjects.Add(obj);
+        }
+        if (filter == null)
+        {
+            foreach (var obj in _evaluatedShaderGraphObjects.Where(obj => !animatedShaderGraphs.ContainsKey(obj)).ToArray())
+            {
+                obj.SetEvaluatedCustomShader(null);
+                _evaluatedShaderGraphObjects.Remove(obj);
+            }
+        }
     }
 
     /// <summary>
@@ -3336,12 +3381,12 @@ public partial class Timeline : UiPanel
         if (prev == null)
         {
             if (next != null)
-                return path is "text.string" or "text.font" or "material.normal_texture" or "material.texture" or "path_follow.target" or "particle.attractor_target" || path.EndsWith(".lens_dirt.texture", StringComparison.Ordinal) || IsIkReferencePath(path) || IsModifierReferencePath(path) ? next.Value : TryConvertKeyframeValue(next.Value, out float nextBeforeStart) ? nextBeforeStart : null;
+                return ShaderGraphTimelineChannels.IsStringPath(path) || path is "text.string" or "text.font" or "material.normal_texture" or "material.texture" or "path_follow.target" or "particle.attractor_target" || path.EndsWith(".lens_dirt.texture", StringComparison.Ordinal) || IsIkReferencePath(path) || IsModifierReferencePath(path) ? next.Value : TryConvertKeyframeValue(next.Value, out float nextBeforeStart) ? nextBeforeStart : null;
             return null;
         }
 
         // At or after the last keyframe, or exactly on a keyframe.
-        if (path is "text.string" or "text.font" or "material.normal_texture" or "material.texture" or "path_follow.target" or "particle.attractor_target" || path.EndsWith(".lens_dirt.texture", StringComparison.Ordinal) || IsIkReferencePath(path) || IsModifierReferencePath(path)) return prev.Value;
+        if (ShaderGraphTimelineChannels.IsStringPath(path) || path is "text.string" or "text.font" or "material.normal_texture" or "material.texture" or "path_follow.target" or "particle.attractor_target" || path.EndsWith(".lens_dirt.texture", StringComparison.Ordinal) || IsIkReferencePath(path) || IsModifierReferencePath(path)) return prev.Value;
         if (next == null || prev.Frame == frame)
             return TryConvertKeyframeValue(prev.Value, out float prevDirect) ? prevDirect : null;
 
@@ -3355,7 +3400,7 @@ public partial class Timeline : UiPanel
             path == "text.antialiasing" || path == "text.outline_enabled" ||
             path == "particle.emitting" || path == "particle.freeze" || path == "particle.one_shot" || path == "particle.amount" ||
             path == "particle.emission_shape" || path == "particle.directional_emission" || path == "particle.top_level_particles" ||
-            path.EndsWith(".mode", StringComparison.Ordinal) || path == "bone.end_enabled" ||
+            ShaderGraphTimelineChannels.IsDiscretePath(path) || path.EndsWith(".mode", StringComparison.Ordinal) || path == "bone.end_enabled" ||
             path.EndsWith(".lens_dirt.affected_by_bloom", StringComparison.Ordinal) ||
             path.EndsWith(".lens_dirt.affected_by_glow", StringComparison.Ordinal) ||
             path.EndsWith(".chromatic_aberration.distort_rgb", StringComparison.Ordinal) ||
@@ -3698,6 +3743,8 @@ public partial class Timeline : UiPanel
 
     internal object GetPropertyValue(SceneObject obj, string path)
     {
+        if (ShaderGraphTimelineChannels.TryRead(obj, path, out var shaderValue) && shaderValue != null)
+            return shaderValue;
         if (path == "text.string") return obj.TextMeshStringOverride;
         if (path == "material.normal_texture") return obj.NormalTexturePath;
         if (TryGetCameraEffectChannel(obj, path, "enabled", out var toggleEffect)) return toggleEffect.Enabled ? 1f : 0f;
@@ -4129,6 +4176,14 @@ public partial class Timeline : UiPanel
     private void SetPropertyValueCore(SceneObject obj, string path, object rawValue,
         HashSet<SceneObject>? textMeshesToRebuild)
     {
+        if (ShaderGraphTimelineChannels.IsPath(path) && obj.MaterialSettings?.CustomShader is { } currentGraph &&
+            ShaderGraphTimelineChannels.TryApply(currentGraph, path, rawValue, out var updatedGraph))
+        {
+            obj.SetExplicitMaterialSettings();
+            obj.MaterialSettings.CustomShader = updatedGraph;
+            obj.PropagateMaterialSettingsToChildren();
+            return;
+        }
         if (TryGetCameraEffectChannel(obj, path, "lens_dirt.texture", out var textureEffect))
         {
             string texture = rawValue is JsonElement json && json.ValueKind == JsonValueKind.String
@@ -5040,6 +5095,9 @@ public partial class Timeline : UiPanel
             foreach (var (label, path) in MaterialScalarChannels)
                 if (propsWithKeyframes.Contains(path))
                     newRows.Add(MakeSingle(obj, label, path));
+
+            foreach (string path in propsWithKeyframes.Where(ShaderGraphTimelineChannels.IsPath))
+                newRows.Add(MakeSingle(obj, GetShaderGraphChannelLabel(obj, path), path));
 
             if (string.Equals(obj.ObjectType, "Text Mesh", StringComparison.OrdinalIgnoreCase))
             {

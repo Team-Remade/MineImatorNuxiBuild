@@ -181,10 +181,11 @@ public partial class Timeline
     }
 
     private static bool IsFrameReferencePath(string path) =>
-        path is "path_follow.target" or "particle.attractor_target" || IsIkReferencePath(path) || IsModifierReferencePath(path);
+        path is "path_follow.target" or "particle.attractor_target" || ShaderGraphTimelineChannels.IsTargetPath(path) ||
+        IsIkReferencePath(path) || IsModifierReferencePath(path);
 
     private static bool IsFrameStringPath(string path) =>
-        path is "material.texture" or "text.font" || IsFrameReferencePath(path);
+        path is "material.texture" or "text.font" || IsFrameReferencePath(path) || ShaderGraphTimelineChannels.IsStringPath(path);
 
     private static bool IsFrameAssetPath(string path, string value) =>
         value.Length > 0 && (path == "material.texture" ||

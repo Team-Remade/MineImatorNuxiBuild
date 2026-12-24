@@ -56,6 +56,8 @@ public sealed record ShaderNodeSpec(string Label, string Category, ShaderSocket[
 public sealed record ShaderNode(int Id, ShaderNodeKind Kind, float X, float Y,
     float A = 0, float B = 0, float C = 0, float D = 0)
 {
+    /// <summary>Stable identity for timeline channels; unlike the canvas id it is not reused by replacement nodes.</summary>
+    public string AnimationId { get; init; } = Guid.NewGuid().ToString("N");
     public int Mode { get; init; }
     public int Option { get; init; }
     public int Variant { get; init; }
@@ -72,7 +74,7 @@ public sealed record ShaderNode(int Id, ShaderNodeKind Kind, float X, float Y,
 
     public bool Equals(ShaderNode? other) => other is not null && Id == other.Id && Kind == other.Kind &&
         X.Equals(other.X) && Y.Equals(other.Y) && A.Equals(other.A) && B.Equals(other.B) &&
-        C.Equals(other.C) && D.Equals(other.D) && Mode == other.Mode && Option == other.Option &&
+        C.Equals(other.C) && D.Equals(other.D) && AnimationId == other.AnimationId && Mode == other.Mode && Option == other.Option &&
         Variant == other.Variant && Clamp == other.Clamp && string.Equals(Target, other.Target, StringComparison.Ordinal) &&
         Image == other.Image && OwnImageOnly == other.OwnImageOnly &&
         Defaults.AsSpan().SequenceEqual(other.Defaults.AsSpan());
@@ -81,7 +83,7 @@ public sealed record ShaderNode(int Id, ShaderNodeKind Kind, float X, float Y,
     {
         var hash = new HashCode();
         hash.Add(Id); hash.Add(Kind); hash.Add(X); hash.Add(Y); hash.Add(A); hash.Add(B); hash.Add(C); hash.Add(D);
-        hash.Add(Mode); hash.Add(Option); hash.Add(Variant); hash.Add(Clamp); hash.Add(Target);
+        hash.Add(AnimationId); hash.Add(Mode); hash.Add(Option); hash.Add(Variant); hash.Add(Clamp); hash.Add(Target);
         hash.Add(Image); hash.Add(OwnImageOnly);
         foreach (float value in Defaults.AsSpan()) hash.Add(value);
         return hash.ToHashCode();
@@ -391,6 +393,8 @@ public sealed record ShaderGraph
     public static ShaderNode Normalize(ShaderNode node)
     {
         if (!Specs.TryGetValue(node.Kind, out var spec)) return node;
+        if (!Guid.TryParseExact(node.AnimationId, "N", out _))
+            node = node with { AnimationId = Guid.NewGuid().ToString("N") };
         int length = spec.Inputs.Length * 3;
         if (!node.Defaults.IsDefault && node.Defaults.Length >= length) return node;
         bool legacy = node.Defaults.IsDefaultOrEmpty;

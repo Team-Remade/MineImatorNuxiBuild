@@ -279,6 +279,250 @@ internal static partial class Program
               ShaderGraph.InputValue(legacyGraph.Nodes[1], 1).X == 8f, "Old saved graph JSON loads and compiles");
     }
 
+    private static void ShaderGraphAnimation(Fixture fixture)
+    {
+        var node = new ShaderNode(2, ShaderNodeKind.Value, 0, 0, 0.25f);
+        string path = $"shader_graph.{node.AnimationId}.parameter.0";
+        var modeNode = ShaderGraph.CreateNode(3, ShaderNodeKind.Math, 0, 0);
+        var pathNode = ShaderGraph.CreateNode(4, ShaderNodeKind.Path, 0, 0) with { Target = "path-before" };
+        var image0 = MakeGraphImage("first.png", [255, 0, 0, 255]);
+        var image1 = MakeGraphImage("second.png", [0, 255, 0, 255]);
+        var imageNode = ShaderGraph.CreateNode(5, ShaderNodeKind.ImageTexture, 0, 0) with { Image = image0 };
+        string modePath = $"shader_graph.{modeNode.AnimationId}.mode";
+        string targetPath = $"shader_graph.{pathNode.AnimationId}.target";
+        string imagePath = $"shader_graph.{imageNode.AnimationId}.image";
+        var graph = new ShaderGraph
+        {
+            Enabled = true,
+            Nodes = [new(1, ShaderNodeKind.Output, 360, 60), node, modeNode, pathNode, imageNode],
+            Links = [new(2, 1, ShaderGraph.OutputInput("Roughness"))]
+        };
+        Check(ShaderGraphTimelineChannels.IsPath(path) &&
+              ShaderGraphTimelineChannels.TryApply(graph, path, 0.5f, out var directSample) &&
+              directSample.Nodes.Single(candidate => candidate.Id == node.Id).A == 0.5f,
+            "Shader node channels identify and apply a numeric property");
+        var output = graph.Nodes.Single(candidate => candidate.Kind == ShaderNodeKind.Output);
+        string colorXPath = $"shader_graph.{output.AnimationId}.input.0.x";
+        Check(ShaderGraphTimelineChannels.TryApply(graph, colorXPath, 0.2f, out var vectorSample) &&
+              ShaderGraph.InputValue(vectorSample.Nodes.Single(candidate => candidate.Id == output.Id), 0) == (0.2f, 0.7f, 0.7f),
+            "Unlinked vector and color socket components have independent animation channels");
+        var linkedGraph = graph with { Links = graph.Links.Add(new ShaderLink(node.Id, output.Id, 0)) };
+        Check(!ShaderGraphTimelineChannels.Channels(linkedGraph, output).Any(channel => channel.Path == colorXPath) &&
+              !ShaderGraphTimelineChannels.TryApply(linkedGraph, colorXPath, 0.2f, out _),
+            "Linked material-node inputs cannot be overridden by animation tracks");
+        var obj = new SceneObject();
+        obj.ObjectId = Guid.NewGuid().ToString("N");
+        obj.SetExplicitMaterialSettings();
+        obj.MaterialSettings.CustomShader = graph;
+        var mesh = new MineImatorSimplyRemade.core.mdl.Mesh(null!);
+        obj.Visuals.Add(mesh);
+        obj.ApplyMaterialSettingsToMeshes();
+        var child = new SceneObject { ObjectId = Guid.NewGuid().ToString("N"), InheritSurface = true };
+        obj.AddChild(child);
+        var inheritedMesh = new MineImatorSimplyRemade.core.mdl.Mesh(null!);
+        child.AddMesh(inheritedMesh);
+
+        var previousTimeline = Timeline.Instance;
+        var timeline = new Timeline { Viewport = new Viewport() };
+        timeline.Viewport.SceneObjects.Add(obj);
+        typeof(Timeline).GetProperty("Instance", BindingFlags.Static | BindingFlags.Public)!
+            .SetValue(null, timeline);
+        try
+        {
+            timeline.AddKeyframeForProperty(obj, path, 0);
+            timeline.AddKeyframeForProperty(obj, modePath, 0);
+            timeline.AddKeyframeForProperty(obj, targetPath, 0);
+            timeline.AddKeyframeForProperty(obj, imagePath, 0);
+            obj.MaterialSettings.CustomShader = graph with
+            {
+                Nodes = graph.Nodes.Replace(node, node with { A = 0.75f })
+                    .Replace(modeNode, modeNode with { Mode = 2 })
+                    .Replace(pathNode, pathNode with { Target = "path-after" })
+                    .Replace(imageNode, imageNode with { Image = image1 })
+            };
+            obj.ApplyMaterialSettingsToMeshes();
+            timeline.AddKeyframeForProperty(obj, path, 10);
+            timeline.AddKeyframeForProperty(obj, modePath, 10);
+            timeline.AddKeyframeForProperty(obj, targetPath, 10);
+            timeline.AddKeyframeForProperty(obj, imagePath, 10);
+            var tracks = (Dictionary<string, List<TimelineKeyframe>>)typeof(Timeline)
+                .GetField("_propertyKeyframes", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(timeline)!;
+            var stored = tracks[$"{obj.ObjectId}.{path}"];
+            Check(stored.Count == 2 && Convert.ToSingle(stored[0].Value) == 0.25f &&
+                  Convert.ToSingle(stored[1].Value) == 0.75f,
+                "Shader node keyframe values are stored on their animation channel");
+
+            timeline.SetCurrentFrame(5);
+            Check((bool)typeof(SceneObject).GetField("_hasEvaluatedCustomShader",
+                      BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(obj)!,
+                "Timeline evaluation installs a shader graph override on the owner");
+            Near(0.5f, mesh.CustomShader!.Nodes.Single(candidate => candidate.Id == node.Id).A,
+                "Shader node numeric properties interpolate on the timeline");
+            Near(0.5f, inheritedMesh.CustomShader!.Nodes.Single(candidate => candidate.Id == node.Id).A,
+                "Animated shader graphs propagate through inherited materials");
+            var lateMesh = new MineImatorSimplyRemade.core.mdl.Mesh(null!);
+            child.AddMesh(lateMesh);
+            Near(0.5f, lateMesh.CustomShader!.Nodes.Single(candidate => candidate.Id == node.Id).A,
+                "Meshes added after sampling receive the evaluated inherited shader graph");
+            Check(ShaderGraphTimelineChannels.IsDiscretePath(modePath) &&
+                  mesh.CustomShader.Nodes.Single(candidate => candidate.Id == modeNode.Id).Mode == 0,
+                $"Shader node mode holds until its next key (got {mesh.CustomShader.Nodes.Single(candidate => candidate.Id == modeNode.Id).Mode})");
+            Check(mesh.CustomShader.Nodes.Single(candidate => candidate.Id == pathNode.Id).Target == "path-before",
+                $"Shader Path target holds until its next key (got {mesh.CustomShader.Nodes.Single(candidate => candidate.Id == pathNode.Id).Target})");
+            Check(mesh.CustomShader.Nodes.Single(candidate => candidate.Id == imageNode.Id).Image == image0,
+                $"Shader Image Texture holds until its next key (got {mesh.CustomShader.Nodes.Single(candidate => candidate.Id == imageNode.Id).Image?.Name})");
+            Check(obj.MaterialSettings.CustomShader!.Nodes.Single(candidate => candidate.Id == node.Id).A == 0.75f,
+                "Sampling animated node properties does not overwrite the authored graph");
+
+            timeline.SetCurrentFrame(10);
+            Check(mesh.CustomShader!.Nodes.Single(candidate => candidate.Id == modeNode.Id).Mode == 2 &&
+                  mesh.CustomShader.Nodes.Single(candidate => candidate.Id == pathNode.Id).Target == "path-after" &&
+                  mesh.CustomShader.Nodes.Single(candidate => candidate.Id == imageNode.Id).Image == image1,
+                "Shader node choices, path targets and images evaluate on their keyed frame");
+            timeline.SetCurrentFrame(5);
+            Near(0.5f, mesh.CustomShader!.Nodes.Single(candidate => candidate.Id == node.Id).A,
+                "Shader node values reproduce after a backward seek");
+
+            var (archive, _) = fixture.Roundtrip(obj);
+            Check(archive.Root.CustomShader!.Nodes.Single(candidate => candidate.Id == node.Id).AnimationId == node.AnimationId &&
+                  archive.Root.Keyframes[path].Count == 2 && archive.Root.Keyframes[imagePath].Count == 2,
+                "Shader graph animation identities and portable node tracks survive project round-trips");
+
+            timeline.ToggleKeyframeAtCurrentFrame(obj, path);
+            Equal(0.5f, Convert.ToSingle(obj.Keyframes[path].Single(key => key.Frame == 5).Value),
+                "Adding a key between existing keys records the interpolated property value");
+            timeline.ToggleKeyframeAtCurrentFrame(obj, path);
+
+            foreach (string animatedPath in new[] { path, modePath, targetPath, imagePath })
+            {
+                timeline.SetCurrentFrame(0);
+                timeline.ToggleKeyframeAtCurrentFrame(obj, animatedPath);
+                timeline.SetCurrentFrame(10);
+                timeline.ToggleKeyframeAtCurrentFrame(obj, animatedPath);
+            }
+            Check(!(bool)typeof(SceneObject).GetField("_hasEvaluatedCustomShader",
+                      BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(obj)! &&
+                  ReferenceEquals(mesh.CustomShader, obj.MaterialSettings.CustomShader),
+                "Removing the last shader node tracks restores the authored graph");
+
+            var baseGraph = obj.MaterialSettings.CustomShader!;
+            var beforeAutoKey = baseGraph.Nodes.Single(candidate => candidate.Id == node.Id);
+            var afterAutoKey = beforeAutoKey with { A = 0.9f };
+            var autoKeyGraph = baseGraph with { Nodes = baseGraph.Nodes.Replace(beforeAutoKey, afterAutoKey) };
+            obj.MaterialSettings.CustomShader = autoKeyGraph;
+            typeof(Timeline).GetField("_autoKeyframe", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(timeline, true);
+            timeline.RecordShaderGraphChanges(obj, autoKeyGraph, beforeAutoKey, afterAutoKey);
+            typeof(Timeline).GetField("_autoKeyframe", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(timeline, false);
+            Check(obj.Keyframes[path].Single().Frame == 10 && Convert.ToSingle(obj.Keyframes[path].Single().Value) == 0.9f,
+                "Auto-key records edited shader node properties at the current frame");
+            timeline.ToggleKeyframeAtCurrentFrame(obj, path);
+
+            obj.Keyframes[path] = [new ObjectKeyframe { Frame = 5, Value = 0.5f }];
+            var authoredGraph = obj.MaterialSettings.CustomShader!;
+            var authoredNode = authoredGraph.Nodes.Single(candidate => candidate.Id == node.Id);
+            timeline.OnShaderGraphChanged(obj, authoredGraph with
+            {
+                Nodes = authoredGraph.Nodes.Replace(authoredNode,
+                    authoredNode with { AnimationId = Guid.NewGuid().ToString("N") })
+            });
+            Check(!obj.Keyframes.ContainsKey(path), "Replacing a node does not bind stale animation tracks to its new identity");
+
+            var remapped = new SceneObject();
+            remapped.SetExplicitMaterialSettings();
+            remapped.MaterialSettings.CustomShader = new ShaderGraph
+            {
+                Nodes = [ShaderGraph.CreateNode(1, ShaderNodeKind.Output, 0, 0), pathNode]
+            };
+            remapped.Keyframes[targetPath] = [new ObjectKeyframe { Frame = 0, Value = "path-before" }];
+            ProjectSceneSerializer.RemapObjectReferences(remapped,
+                new Dictionary<string, string> { ["path-before"] = "path-remapped" });
+            Check(remapped.MaterialSettings.CustomShader!.Nodes.Single(candidate => candidate.Id == pathNode.Id).Target == "path-remapped" &&
+                  Equals(remapped.Keyframes[targetPath][0].Value, "path-remapped"),
+                "Project import remaps static and animated Path node targets");
+        }
+        finally
+        {
+            typeof(Timeline).GetProperty("Instance", BindingFlags.Static | BindingFlags.Public)!
+                .SetValue(null, previousTimeline);
+        }
+    }
+
+    private static unsafe void ShaderGraphTimelineControls(Fixture fixture)
+    {
+        var previousContext = ImGui.GetCurrentContext();
+        var context = ImGui.CreateContext();
+        var previousTimeline = Timeline.Instance;
+        try
+        {
+            var io = ImGui.GetIO();
+            io.IniFilename = null;
+            io.DisplaySize = new System.Numerics.Vector2(800, 600);
+            io.DeltaTime = 1f / 60f;
+            io.BackendFlags |= ImGuiBackendFlags.RendererHasTextures;
+            var node = ShaderGraph.CreateNode(2, ShaderNodeKind.Value, 0, 0) with { A = 0.2f };
+            var graph = new ShaderGraph
+            {
+                Enabled = true,
+                Nodes = [ShaderGraph.CreateNode(1, ShaderNodeKind.Output, 360, 60), node]
+            };
+            var obj = new SceneObject { ObjectId = Guid.NewGuid().ToString("N") };
+            obj.SetExplicitMaterialSettings();
+            obj.MaterialSettings.CustomShader = graph;
+            var timeline = new Timeline { Viewport = new Viewport() };
+            timeline.Viewport.SceneObjects.Add(obj);
+            string path = $"shader_graph.{node.AnimationId}.parameter.0";
+            timeline.AddKeyframeForProperty(obj, path, 0);
+            obj.MaterialSettings.CustomShader = graph with
+            {
+                Nodes = graph.Nodes.Replace(node, node with { A = 0.8f })
+            };
+            timeline.AddKeyframeForProperty(obj, path, 10);
+            timeline.SetCurrentFrame(5);
+            timeline.AddShaderGraphKeyframeAtCurrentFrame(obj, path);
+            Check(obj.Keyframes.TryGetValue(path, out var keys) && keys.Count == 3 &&
+                  keys.Single(key => key.Frame == 5).Value is float sampled && Math.Abs(sampled - 0.5f) < 0.0001f,
+                "Timeline Add Keyframe records the sampled shader-node value between existing keys");
+
+            typeof(Timeline).GetProperty("Instance", BindingFlags.Static | BindingFlags.Public)!
+                .SetValue(null, timeline);
+            var panel = new PropertiesPanel();
+            typeof(PropertiesPanel).GetField("_shaderSelected", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .SetValue(panel, node.Id);
+            var drawInspector = typeof(PropertiesPanel).GetMethod("DrawShaderNodeInspector",
+                BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Check(ShaderGraphTimelineChannels.TryRead(obj, path, out var channelValue) &&
+                  Convert.ToSingle(channelValue) == 0.8f, "Shader timeline channel still reads its authored value");
+            float DrawInspector(Timeline? activeTimeline)
+            {
+                typeof(Timeline).GetProperty("Instance", BindingFlags.Static | BindingFlags.Public)!
+                    .SetValue(null, activeTimeline);
+                ImGui.NewFrame();
+                ImGui.SetNextWindowPos(new(10, 10), ImGuiCond.Always);
+                ImGui.SetNextWindowSize(new(500, 500), ImGuiCond.Always);
+                ImGui.Begin("Shader node inspector", ImGuiWindowFlags.NoScrollbar);
+                drawInspector.Invoke(panel, [obj, graph]);
+                float bottom = ImGui.GetCursorScreenPos().Y;
+                ImGui.End();
+                ImGui.Render();
+                return bottom;
+            }
+
+            float withoutTimeline = DrawInspector(null);
+            float withTimeline = DrawInspector(timeline);
+            Check(withoutTimeline == withTimeline,
+                "Shader-node inspector layout is unchanged when a timeline is available; animation controls stay in the timeline");
+        }
+        finally
+        {
+            typeof(Timeline).GetProperty("Instance", BindingFlags.Static | BindingFlags.Public)!
+                .SetValue(null, previousTimeline);
+            ImGui.DestroyContext(context);
+            ImGui.SetCurrentContext(previousContext);
+        }
+    }
+
     private static void ShaderGraphProjectImages(Fixture fixture) => WithTextureSheetProject(fixture, manager =>
     {
         string source = fixture.NewPath(".png");
@@ -334,13 +578,14 @@ internal static partial class Program
             };
             System.Numerics.Vector2 origin = default;
             var mouse = new System.Numerics.Vector2(30, 80);
-            void Frame(bool left = false, bool right = false, bool ctrl = false, bool shift = false)
+            void Frame(bool left = false, bool right = false, bool ctrl = false, bool shift = false, bool escape = false)
             {
                 io.AddMousePosEvent(mouse.X, mouse.Y);
                 io.AddMouseButtonEvent(0, left);
                 io.AddMouseButtonEvent(1, right);
                 io.AddKeyEvent(ImGuiKey.ModCtrl, ctrl);
                 io.AddKeyEvent(ImGuiKey.ModShift, shift);
+                io.AddKeyEvent(ImGuiKey.Escape, escape);
                 ImGui.NewFrame();
                 io.KeyCtrl = ctrl;
                 io.KeyShift = shift;
@@ -352,6 +597,32 @@ internal static partial class Program
                 ImGui.End();
                 ImGui.Render();
             }
+            Frame();
+            var colorGraph = graph;
+            mouse = origin + new System.Numerics.Vector2(28 + 100, 60 + 61) * UiTheme.Scale;
+            Frame(); Frame(left: true); Frame();
+            Check(ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopupId | ImGuiPopupFlags.AnyPopupLevel),
+                "Clicking the RGB color bar away from the old small button opens its picker");
+            Frame(escape: true); Frame();
+            Check(graph.Nodes.Single(node => node.Id == 2) is { X: 28, Y: 60 },
+                "Clicking the RGB color bar does not move its node");
+
+            var mix = ShaderGraph.CreateNode(2, ShaderNodeKind.Mix, 28, 60);
+            graph = new ShaderGraph
+            {
+                Enabled = true,
+                Nodes = [ShaderGraph.CreateNode(1, ShaderNodeKind.Output, 360, 60), mix]
+            };
+            Frame();
+            mouse = origin + new System.Numerics.Vector2(28 + 200 - 14, 60 + 28 + 22 * 4.5f) * UiTheme.Scale;
+            Frame(); Frame(left: true); Frame();
+            Check(ImGui.IsPopupOpen("", ImGuiPopupFlags.AnyPopupId | ImGuiPopupFlags.AnyPopupLevel),
+                "Clicking the unlinked color socket swatch opens its picker");
+            Frame(escape: true); Frame();
+            Check(graph.Nodes.Single(node => node.Id == 2) is { X: 28, Y: 60 },
+                "Clicking the unlinked color socket swatch does not move its node");
+
+            graph = colorGraph;
             Frame();
             var output = origin + new System.Numerics.Vector2(28 + 200, 60 + 39) * UiTheme.Scale;
             var input = origin + new System.Numerics.Vector2(360, 60 + 39) * UiTheme.Scale;
@@ -760,22 +1031,66 @@ internal static partial class Program
             };
             viewport.Camera.Distance = 1.24f;
             using var sphere = new SphereMesh(gl, segments: 72, rings: 48);
-            var obj = new SceneObject { PivotOffset = vec3.Zero };
+            var obj = new SceneObject { ObjectId = Guid.NewGuid().ToString("N"), PivotOffset = vec3.Zero };
             obj.AddMesh(sphere);
             viewport.SceneObjects.Add(obj);
             obj.SetExplicitMaterialSettings();
             obj.MaterialSettings.AlbedoColor = new vec4(0.35f, 0.63f, 0.25f, 1f);
             var subject = obj;
-            byte[] Render(ShaderGraph? graph, bool quality = true)
+            byte[] ReadPreview(bool quality = true)
             {
-                subject.MaterialSettings.CustomShader = graph;
-                subject.ApplyMaterialSettingsToMeshes();
                 preview.RenderScenePublic(viewport.Camera, null, size, size, highQuality: quality);
                 var pixels = new byte[size * size * 4];
                 gl.BindTexture(GLEnum.Texture2D, preview.ColorTexture);
                 fixed (byte* data = pixels) gl.GetTexImage(GLEnum.Texture2D, 0, GLEnum.Rgba, GLEnum.UnsignedByte, data);
                 Equal(GLEnum.NoError, gl.GetError(), "Graph draw/readback GL status");
                 return pixels;
+            }
+            byte[] Render(ShaderGraph? graph, bool quality = true)
+            {
+                subject.MaterialSettings.CustomShader = graph;
+                subject.ApplyMaterialSettingsToMeshes();
+                return ReadPreview(quality);
+            }
+
+            var animatedOutput = ShaderGraph.WithInputValue(
+                ShaderGraph.CreateNode(1, ShaderNodeKind.Output, 360, 60), "Emission", 1f, 0f, 0f);
+            var animatedValue = ShaderGraph.CreateNode(2, ShaderNodeKind.Value, 0, 0) with { A = 0f };
+            var animatedGraph = new ShaderGraph
+            {
+                Enabled = true,
+                Nodes = [animatedOutput, animatedValue],
+                Links = [new(animatedValue.Id, animatedOutput.Id, ShaderGraph.OutputInput("Emission Strength"))]
+            };
+            byte[] expectedAnimation = Render(animatedGraph with
+            {
+                Nodes = animatedGraph.Nodes.Replace(animatedValue, animatedValue with { A = 0.5f })
+            });
+            var animationPreviousTimeline = Timeline.Instance;
+            var animationTimeline = new Timeline { Viewport = viewport };
+            typeof(Timeline).GetProperty("Instance", BindingFlags.Static | BindingFlags.Public)!
+                .SetValue(null, animationTimeline);
+            try
+            {
+                obj.MaterialSettings.CustomShader = animatedGraph;
+                obj.ApplyMaterialSettingsToMeshes();
+                string path = $"shader_graph.{animatedValue.AnimationId}.parameter.0";
+                animationTimeline.AddKeyframeForProperty(obj, path, 0);
+                obj.MaterialSettings.CustomShader = animatedGraph with
+                {
+                    Nodes = animatedGraph.Nodes.Replace(animatedValue, animatedValue with { A = 1f })
+                };
+                obj.ApplyMaterialSettingsToMeshes();
+                animationTimeline.AddKeyframeForProperty(obj, path, 10);
+                animationTimeline.SetCurrentFrame(5);
+                Check(ReadPreview().SequenceEqual(expectedAnimation),
+                    "Animated material-node values render the same pixels as their interpolated static graph");
+                animationTimeline.OnShaderGraphChanged(obj, null);
+            }
+            finally
+            {
+                typeof(Timeline).GetProperty("Instance", BindingFlags.Static | BindingFlags.Public)!
+                    .SetValue(null, animationPreviousTimeline);
             }
 
             var imageGraph = OwnedImageGraph();

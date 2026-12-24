@@ -4,6 +4,7 @@ using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core;
 using MineImatorSimplyRemade.core.history;
 using MineImatorSimplyRemade.core.mdl;
+using MineImatorSimplyRemade.core.mdl.material;
 using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.ui.Panels;
@@ -26,7 +27,8 @@ public static class ProjectSceneSerializer
             _imported.Add((obj, obj is BoneSceneObject bone ? bone.Constraints.ToArray() : Array.Empty<BoneConstraint>(),
                 obj.CopyConstraints.ToArray(),
                 obj.Keyframes.Where(pair => pair.Key.StartsWith("constraint.", StringComparison.Ordinal) ||
-                        pair.Key.StartsWith("copy_constraint.", StringComparison.Ordinal))
+                        pair.Key.StartsWith("copy_constraint.", StringComparison.Ordinal) ||
+                        pair.Key.StartsWith("shader_graph.", StringComparison.Ordinal) && pair.Key.EndsWith(".target", StringComparison.Ordinal))
                     .ToDictionary(pair => pair.Key, pair => pair.Value)));
             foreach (var child in obj.Children)
                 CaptureHierarchy(child);
@@ -1588,6 +1590,14 @@ public static class ProjectSceneSerializer
         }
         if (objectIds.TryGetValue(obj.CameraTextureObjectId, out string? cameraId))
             obj.CameraTextureObjectId = cameraId;
+        if (obj.MaterialSettings?.CustomShader is { } graph)
+        {
+            var nodes = graph.Nodes.Select(node => node.Kind == ShaderNodeKind.Path &&
+                objectIds.TryGetValue(node.Target ?? "", out string? target)
+                    ? node with { Target = target } : node).ToArray();
+            if (!nodes.SequenceEqual(graph.Nodes))
+                obj.MaterialSettings.CustomShader = graph with { Nodes = [.. nodes] };
+        }
         foreach (var pair in obj.Keyframes)
             RemapConstraintTrackReferences(pair.Key, pair.Value, objectIds);
         foreach (var constraint in obj.CopyConstraints)
@@ -1619,10 +1629,18 @@ public static class ProjectSceneSerializer
             (key.EndsWith(".ik.target", StringComparison.Ordinal) || key.EndsWith(".ik.pole", StringComparison.Ordinal));
         bool isCopyReference = key.StartsWith("copy_constraint.", StringComparison.Ordinal) &&
             key.EndsWith(".target", StringComparison.Ordinal);
-        if ((!isIkReference && !isCopyReference && !Timeline.IsModifierReferencePath(key) && key is not ("path_follow.target" or "particle.attractor_target")) || track == null)
+        bool isShaderGraphReference = key.StartsWith("shader_graph.", StringComparison.Ordinal) &&
+            key.EndsWith(".target", StringComparison.Ordinal);
+        if ((!isIkReference && !isCopyReference && !isShaderGraphReference && !Timeline.IsModifierReferencePath(key) &&
+             key is not ("path_follow.target" or "particle.attractor_target")) || track == null)
             return;
         foreach (var keyframe in track)
         {
+            if (isShaderGraphReference && ShaderGraphTimelineChannels.TryRemapTarget(key, objectIds, keyframe.Value, out var remapped))
+            {
+                keyframe.Value = remapped ?? "";
+                continue;
+            }
             string? id = keyframe.Value is JsonElement { ValueKind: JsonValueKind.String } json
                 ? json.GetString()
                 : keyframe.Value as string;

@@ -411,7 +411,9 @@ public class SceneObject
         {
             Visuals.Add(mesh);
             mesh.DepthWriteDisabled = IgnoreDepth;
-            if (_materialSettings?.CustomShader is { } shader)
+            MaterialSettings? settings = UsePropertyInheritance ? GetEffectiveMaterialSettings() : _materialSettings;
+            ShaderGraph? shader = GetRenderedCustomShader(settings?.CustomShader);
+            if (shader != null || _hasEvaluatedCustomShader)
                 mesh.CustomShader = shader;
         }
     }
@@ -760,6 +762,8 @@ public class SceneObject
     // ── MaterialSettings ──────────────────────────────────────────────────────
 
     private MaterialSettings _materialSettings;
+    private ShaderGraph? _evaluatedCustomShader;
+    private bool _hasEvaluatedCustomShader;
 
     /// <summary>
     /// Material settings applied to this object's meshes.  Setting this propagates
@@ -1110,7 +1114,7 @@ public class SceneObject
         ApplyAuxiliaryTextures();
         var settings = UsePropertyInheritance ? GetEffectiveMaterialSettings() : _materialSettings;
         foreach (var mesh in Visuals)
-            mesh.CustomShader = settings?.CustomShader;
+            mesh.CustomShader = GetRenderedCustomShader(settings?.CustomShader);
         if (settings == null) return;
 
         uint glintTexture = 0;
@@ -1219,6 +1223,58 @@ public class SceneObject
                 material.GlintStrength = settings.GlintStrength;
             }
         }
+    }
+
+    internal void SetEvaluatedCustomShader(ShaderGraph? graph)
+    {
+        bool active = graph != null;
+        if (_hasEvaluatedCustomShader == active &&
+            (!_hasEvaluatedCustomShader || ShaderGraphsEqual(_evaluatedCustomShader, graph)))
+            return;
+        _hasEvaluatedCustomShader = active;
+        _evaluatedCustomShader = graph;
+        if (UsePropertyInheritance)
+        {
+            ApplyMaterialSettingsToMeshes();
+            foreach (var child in _children)
+                child.RefreshInheritedMaterials();
+        }
+        else
+        {
+            PropagateMaterialSettingsToChildren();
+        }
+    }
+
+    private static bool ShaderGraphsEqual(ShaderGraph? left, ShaderGraph? right) =>
+        ReferenceEquals(left, right) || left != null && right != null && left.Enabled == right.Enabled &&
+        left.Nodes.SequenceEqual(right.Nodes) && left.Links.SequenceEqual(right.Links);
+
+    private ShaderGraph? GetRenderedCustomShader(ShaderGraph? authored)
+    {
+        if (_hasEvaluatedCustomShader)
+            return _evaluatedCustomShader;
+
+        if (UsePropertyInheritance)
+        {
+            SceneObject current = this;
+            while (current.Parent != null && current.InheritSurface)
+            {
+                current = current.Parent;
+                if (current._hasEvaluatedCustomShader)
+                    return current._evaluatedCustomShader;
+            }
+        }
+        else
+        {
+            for (SceneObject? current = this; current != null; current = current.Parent)
+            {
+                if (current._hasEvaluatedCustomShader)
+                    return current._evaluatedCustomShader;
+                if (current._hasExplicitMaterialSettings)
+                    break;
+            }
+        }
+        return authored;
     }
 
     // ── Keyframes ─────────────────────────────────────────────────────────────
