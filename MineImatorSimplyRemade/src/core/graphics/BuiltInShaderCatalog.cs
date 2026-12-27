@@ -35,11 +35,21 @@ public static class BuiltInShaderCatalog
     public static bool IsComputeProgram(string key) =>
         key is ComputeProgramKey or BasicComputeProgramKey or SurfaceGraphComputeProgramKey;
 
-    public static IReadOnlyList<ShaderStageSource> GetRasterSources(BuiltInRasterShader shader) =>
-    [
-        new(GLEnum.VertexShader, shader.VertexShader, ShaderSourceLoader.Load(shader.VertexShader)),
-        new(GLEnum.FragmentShader, shader.FragmentShader, ShaderSourceLoader.Load(shader.FragmentShader))
-    ];
+    public static IReadOnlyList<ShaderStageSource> GetRasterSources(BuiltInRasterShader shader)
+    {
+        string Load(string name)
+        {
+            string source = ShaderSourceLoader.Load(name);
+            return shader.ExcludeShaderGraphs
+                ? source.Insert(source.IndexOf('\n') + 1, "#define NX_VELDRID_NO_SHADER_GRAPH\n")
+                : source;
+        }
+        return
+        [
+            new(GLEnum.VertexShader, shader.VertexShader, Load(shader.VertexShader)),
+            new(GLEnum.FragmentShader, shader.FragmentShader, Load(shader.FragmentShader))
+        ];
+    }
 
     public static ShaderStageSource GetComputeSource() =>
         new(GLEnum.ComputeShader, ComputeShader, ShaderSourceLoader.Load(ComputeShader));

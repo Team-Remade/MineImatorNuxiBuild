@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using MineImatorSimplyRemade.core.diagnostics;
 using MineImatorSimplyRemade.core.math;
 using Veldrid;
 
@@ -136,7 +137,9 @@ public class VeldridInstancedBatch : IDisposable
 
         if (Mesh.IsIndexed && Mesh.IndexBuffer != null)
         {
-            cl.SetIndexBuffer(Mesh.IndexBuffer, IndexFormat.UInt32);
+            cl.SetIndexBuffer(Mesh.IndexBuffer, Mesh.IndexElementFormat);
+            if (Mesh.IndexElementFormat == IndexFormat.UInt16)
+                FrameProfiler.Shared.Count(ProfileCounter.VeldridUInt16IndexDrawCalls);
             cl.DrawIndexed(Mesh.IndexCount, InstanceCount, 0, 0, 0);
         }
         else

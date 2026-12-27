@@ -1,8 +1,8 @@
 namespace MineImatorSimplyRemade.core.graphics;
 
-public readonly record struct BuiltInRasterShader(string VertexShader, string FragmentShader)
+public readonly record struct BuiltInRasterShader(string VertexShader, string FragmentShader, bool ExcludeShaderGraphs = false)
 {
-    public string Key => $"{VertexShader}:{FragmentShader}";
+    public string Key => $"{VertexShader}:{FragmentShader}" + (ExcludeShaderGraphs ? ":no-graphs" : "");
 }
 
 public static class BuiltInRasterShaderCatalog
@@ -10,6 +10,7 @@ public static class BuiltInRasterShaderCatalog
     public static IReadOnlyList<BuiltInRasterShader> RasterShaders { get; } =
     [
         new("simple.vert", "simple.frag"),
+        new("simple.vert", "simple.frag", ExcludeShaderGraphs: true),
         new("gizmo.vert", "gizmo.frag"),
         new("edge.vert", "alpha_resolve.frag"),
         new("edge.vert", "ambient_occlusion.frag"),

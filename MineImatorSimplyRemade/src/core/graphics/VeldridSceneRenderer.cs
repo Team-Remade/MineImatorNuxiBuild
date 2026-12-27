@@ -180,6 +180,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         TrimMaterialResources();
         _view = output;
         _seenStaticGeometry.Clear();
+        _seenCombinedGeometry.Clear();
+        _seenStaticSceneGeometry.Clear();
         _updatedDynamicGeometry.Clear();
         if (output == View.Main) _completedMain = null;
         width = Math.Max(1, width);
@@ -215,6 +217,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _recording = true;
         _nativeScenePass?.ClearUniforms();
         _nativeFastPreviewPass?.ClearUniforms();
+        _nativeStaticScenePass?.ClearUniforms();
+        _nativeStaticFastPreviewPass?.ClearUniforms();
         _nativeInstancedScenePass?.ClearUniforms();
         _nativeInstancedFastPreviewPass?.ClearUniforms();
         _hasDirectionalShadow = _hasFillShadow = false;
@@ -224,6 +228,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         UpdateNativeSceneData(fillLights);
         if (_nativeScenePass is { } scenePass) BindSceneFrameState(scenePass);
         if (_nativeFastPreviewPass is { } fastPreviewPass) BindSceneFrameState(fastPreviewPass);
+        if (_nativeStaticScenePass is { } staticScenePass) BindSceneFrameState(staticScenePass);
+        if (_nativeStaticFastPreviewPass is { } staticFastPreviewPass) BindSceneFrameState(staticFastPreviewPass);
         if (_nativeInstancedScenePass is { } instancedScenePass)
             BindSceneFrameState(instancedScenePass, useInstancing: true);
         if (_nativeInstancedFastPreviewPass is { } instancedFastPreviewPass)
@@ -736,6 +742,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _submittedProcessor = null;
         _nativeScenePass?.ReleaseFrame();
         _nativeFastPreviewPass?.ReleaseFrame();
+        _nativeStaticScenePass?.ReleaseFrame();
+        _nativeStaticFastPreviewPass?.ReleaseFrame();
         _nativeInstancedScenePass?.ReleaseFrame();
         _nativeInstancedFastPreviewPass?.ReleaseFrame();
         ReleaseMaterialFrame();
@@ -844,6 +852,22 @@ public sealed partial class VeldridSceneRenderer : IDisposable
             _dynamicGeometry[mesh].Dispose();
             _dynamicGeometry.Remove(mesh);
         }
+        foreach (var mesh in _combinedStaticGeometry.Keys.Where(mesh =>
+            !_combinedGeometryByView[0].Contains(mesh) && !_combinedGeometryByView[1].Contains(mesh) &&
+            !_combinedGeometryByView[2].Contains(mesh) && !_combinedGeometryByView[3].Contains(mesh)).ToArray())
+        {
+            var cached = _combinedStaticGeometry[mesh];
+            cached.FullGpuMesh?.Dispose();
+            cached.CompactGpuMesh?.Dispose();
+            _combinedStaticGeometry.Remove(mesh);
+        }
+        foreach (var mesh in _staticSceneGeometry.Keys.Where(mesh =>
+            !_staticSceneGeometryByView[0].Contains(mesh) && !_staticSceneGeometryByView[1].Contains(mesh) &&
+            !_staticSceneGeometryByView[2].Contains(mesh) && !_staticSceneGeometryByView[3].Contains(mesh)).ToArray())
+        {
+            _staticSceneGeometry[mesh].Mesh.Dispose();
+            _staticSceneGeometry.Remove(mesh);
+        }
     }
 
     public void Dispose()
@@ -875,6 +899,14 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         foreach (var cached in _staticGeometry.Values) cached.Mesh.Dispose();
         _staticGeometry.Clear();
         _staticGeometryBendKeys.Clear();
+        foreach (var cached in _combinedStaticGeometry.Values)
+        {
+            cached.FullGpuMesh?.Dispose();
+            cached.CompactGpuMesh?.Dispose();
+        }
+        _combinedStaticGeometry.Clear();
+        foreach (var cached in _staticSceneGeometry.Values) cached.Mesh.Dispose();
+        _staticSceneGeometry.Clear();
         foreach (var geometry in _dynamicGeometry.Values) geometry.Dispose();
         _dynamicGeometry.Clear();
         foreach (var pipeline in _pipelines.Values) pipeline.Dispose();

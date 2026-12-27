@@ -85,11 +85,12 @@ internal static class VeldridGlslAdapter
         public required ShaderStages UniformStages { get; init; }
         public bool HasUniforms => UniformSize > 0;
 
-        public ResourceLayoutDescription CreateLayoutDescription()
+        public ResourceLayoutDescription CreateLayoutDescription(bool dynamicUniformBuffer = false)
         {
             var elements = new List<ResourceLayoutElementDescription>();
             if (HasUniforms)
-                elements.Add(new ResourceLayoutElementDescription(UniformBlockName, ResourceKind.UniformBuffer, UniformStages));
+                elements.Add(new ResourceLayoutElementDescription(UniformBlockName, ResourceKind.UniformBuffer,
+                    UniformStages, dynamicUniformBuffer ? ResourceLayoutElementOptions.DynamicBinding : ResourceLayoutElementOptions.None));
             foreach (var block in UniformBlocks)
                 elements.Add(new ResourceLayoutElementDescription(block.Name, ResourceKind.UniformBuffer, block.Stages));
             foreach (var sampler in Samplers)

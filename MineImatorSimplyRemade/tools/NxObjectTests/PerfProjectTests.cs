@@ -203,6 +203,8 @@ internal static partial class Program
             Mesh.InstancingEnabled = Environment.GetEnvironmentVariable("NX_NO_INSTANCING") == null;
             Mesh.InstancingReorder = Environment.GetEnvironmentVariable("NX_REORDER") != null;
             Mesh.BatchStateReuse = Environment.GetEnvironmentVariable("NX_NO_STATE_REUSE") == null;
+            Mesh.GeometryBatchingEnabled = Environment.GetEnvironmentVariable("NX_NO_GEOMETRY_BATCHING") == null;
+            Mesh.ShaderSpecializationEnabled = Environment.GetEnvironmentVariable("NX_NO_SHADER_SPECIALIZATION") == null;
             Console.WriteLine($"Instancing: {(Mesh.InstancingEnabled ? "on" : "off")}, reorder {(Mesh.InstancingReorder ? "on" : "off")}, batch state reuse {(Mesh.BatchStateReuse ? "on" : "off")}");
             var (camera, sceneCamera) = preview.GetRenderOutputCamera(preview.GetSpawnedCamerasPublic());
             var playhead = typeof(Timeline).GetField("_currentFrame", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -218,6 +220,7 @@ internal static partial class Program
                 (nativeBackend is { } selectedBackend ? $", backend {selectedBackend}, {(nativeOnly ? "native offscreen (no UI/present)" : "OpenGL bridge")}" : ", backend OpenGL"));
             var prepareCamera = typeof(Viewport).GetMethod("PrepareCameraScene", BindingFlags.Instance | BindingFlags.NonPublic)!;
             long keyframeTicks = 0;
+            bool posePrepared = false;
             void WaitForRender()
             {
                 if (nativeRenderer != null) VeldridContext.GraphicsDevice!.WaitForIdle();
@@ -225,10 +228,14 @@ internal static partial class Program
             }
             void Render(int frame)
             {
-                playhead.SetValue(timeline, Math.Clamp(frame, 0, maxFrame));
-                long started = Stopwatch.GetTimestamp();
-                timeline.ApplyKeyframesAtCurrentFrame();
-                keyframeTicks += Stopwatch.GetTimestamp() - started;
+                if (playing || !posePrepared)
+                {
+                    playhead.SetValue(timeline, Math.Clamp(playing ? frame : startFrame, 0, maxFrame));
+                    long started = Stopwatch.GetTimestamp();
+                    timeline.ApplyKeyframesAtCurrentFrame();
+                    keyframeTicks += Stopwatch.GetTimestamp() - started;
+                    posePrepared = true;
+                }
                 if (nativeRenderer is not null)
                 {
                     if (nativeOnly)

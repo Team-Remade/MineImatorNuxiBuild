@@ -23,6 +23,12 @@ namespace MineImatorSimplyRemade.core.graphics;
 /// </summary>
 public sealed class VeldridFullscreenPass : IDisposable
 {
+    private sealed class DynamicUniformChunk(DeviceBuffer buffer, uint uniformSize)
+    {
+        public DeviceBuffer Buffer { get; } = buffer;
+        public BindableResource Range { get; } = new DeviceBufferRange(buffer, 0, uniformSize);
+    }
+
     private sealed class ResourceSetSlot(BindableResource[] resources, ResourceSet set)
     {
         public BindableResource[] Resources { get; } = resources;
@@ -82,6 +88,10 @@ public sealed class VeldridFullscreenPass : IDisposable
     private readonly Shader[] _shaders;
     private readonly ResourceLayout _layout;
     private readonly byte[] _uniformData;
+    private readonly bool _useDynamicUniformBuffer;
+    private readonly uint _dynamicUniformStride;
+    private readonly List<DynamicUniformChunk> _dynamicUniformChunks = new();
+    private readonly uint[] _dynamicUniformOffsets = new uint[1];
     private readonly Dictionary<string, VeldridGlslAdapter.UniformMember> _uniforms = new(StringComparer.Ordinal);
     private readonly Dictionary<string, VeldridGlslAdapter.SamplerMember> _samplerMembers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DeviceBuffer?> _uniformBlockBuffers = new(StringComparer.Ordinal);
@@ -97,6 +107,11 @@ public sealed class VeldridFullscreenPass : IDisposable
     private readonly List<ResourceSetSlot> _cachedResourceSetSlots = new();
     private int _uniformBuffersUsed;
     private int _resourceSetsUsed;
+    private int _dynamicUniformSlotsUsed;
+    private byte[]? _lastDynamicUniformSnapshot;
+    private DynamicUniformChunk? _lastDynamicUniformChunk;
+    private uint _lastDynamicUniformOffset;
+    private bool _hasLastDynamicUniformSnapshot;
     private bool _disposed;
 
     public string Name { get; }
@@ -134,12 +149,15 @@ public sealed class VeldridFullscreenPass : IDisposable
         _remapClipZ = remapClipZ;
         Name = name;
         _program = program;
+        _useDynamicUniformBuffer = ReuseResources && device.BackendType == GraphicsBackend.Vulkan &&
+            program.HasUniforms;
         if (vertexBytecode == null || fragmentBytecode == null)
             (vertexBytecode, fragmentBytecode) = VeldridRasterBinaries.Load(program.VertexSource, program.FragmentSource);
         _shaders = CreateShaders(device, vertexBytecode, fragmentBytecode);
         try
         {
-            _layout = device.ResourceFactory.CreateResourceLayout(_program.CreateLayoutDescription());
+            _layout = device.ResourceFactory.CreateResourceLayout(
+                _program.CreateLayoutDescription(_useDynamicUniformBuffer));
         }
         catch
         {
@@ -147,6 +165,12 @@ public sealed class VeldridFullscreenPass : IDisposable
             throw;
         }
         _uniformData = new byte[Math.Max(16, _program.UniformSize)];
+        if (_useDynamicUniformBuffer)
+        {
+            uint alignment = Math.Max(1u, device.UniformBufferMinOffsetAlignment);
+            uint size = checked((uint)_uniformData.Length);
+            _dynamicUniformStride = checked((size + alignment - 1) / alignment * alignment);
+        }
         foreach (var member in _program.Uniforms) _uniforms[member.Name] = member;
         ApplyDefaults();
         foreach (var block in _program.UniformBlocks)
@@ -385,12 +409,12 @@ public sealed class VeldridFullscreenPass : IDisposable
         if ((_vertexLayouts.Length > 0) != (vertexBuffer != null))
             throw new InvalidOperationException($"Shader '{Name}' {(_vertexLayouts.Length > 0 ? "needs" : "takes no")} a vertex buffer.");
         int resourceCount = 0;
+        uint dynamicUniformOffset = 0;
         if (_program.HasUniforms)
         {
             using (FrameProfiler.Shared.Measure(ProfileStage.VeldridUniformUpload))
             {
-                var buffer = GetUniformBuffer(commands);
-                _resourceScratch[resourceCount++] = buffer;
+                _resourceScratch[resourceCount++] = GetUniformBinding(commands, out dynamicUniformOffset);
             }
         }
         foreach (var block in _program.UniformBlocks)
@@ -427,13 +451,25 @@ public sealed class VeldridFullscreenPass : IDisposable
             commands.SetPipeline(GetPipeline(target.OutputDescription, blend, depthTest, depthWrite, cull, fill,
                 writeAuxiliaryAttachments, colorMask, topology));
             if (vertexBuffer != null) commands.SetVertexBuffer(0, vertexBuffer);
-            commands.SetGraphicsResourceSet(0, set);
+            if (_useDynamicUniformBuffer)
+            {
+                _dynamicUniformOffsets[0] = dynamicUniformOffset;
+                commands.SetGraphicsResourceSet(0, set, _dynamicUniformOffsets);
+            }
+            else
+            {
+                commands.SetGraphicsResourceSet(0, set);
+            }
         }
         if (issueDraw) commands.Draw(vertexCount, 1, vertexStart, 0);
     }
 
-    private DeviceBuffer GetUniformBuffer(CommandList commands)
+    private BindableResource GetUniformBinding(CommandList commands, out uint dynamicOffset)
     {
+        dynamicOffset = 0;
+        if (_useDynamicUniformBuffer)
+            return GetDynamicUniformBinding(out dynamicOffset);
+
         // Only the last snapshot may be shared; earlier buffers can still be read by recorded draws.
         if (ReuseResources && _uniformBuffersUsed > 0 &&
             _uniformSnapshots[_uniformBuffersUsed - 1] is { } previous &&
@@ -469,6 +505,41 @@ public sealed class VeldridFullscreenPass : IDisposable
                 _uniformSnapshots[index] = null;
         }
         return buffer;
+    }
+
+    private BindableResource GetDynamicUniformBinding(out uint dynamicOffset)
+    {
+        if (ReuseResources && _hasLastDynamicUniformSnapshot &&
+            _uniformData.AsSpan().SequenceEqual(_lastDynamicUniformSnapshot))
+        {
+            dynamicOffset = _lastDynamicUniformOffset;
+            return _lastDynamicUniformChunk!.Range;
+        }
+
+        const int slotsPerChunk = 256;
+        int slot = _dynamicUniformSlotsUsed++;
+        int chunkIndex = slot / slotsPerChunk;
+        int slotInChunk = slot % slotsPerChunk;
+        while (_dynamicUniformChunks.Count <= chunkIndex)
+        {
+            uint bufferSize = checked(_dynamicUniformStride * slotsPerChunk);
+            var buffer = _device.ResourceFactory.CreateBuffer(new BufferDescription(
+                bufferSize, BufferUsage.UniformBuffer | BufferUsage.Dynamic));
+            _dynamicUniformChunks.Add(new DynamicUniformChunk(buffer, (uint)_uniformData.Length));
+        }
+
+        var chunk = _dynamicUniformChunks[chunkIndex];
+        dynamicOffset = checked((uint)slotInChunk * _dynamicUniformStride);
+        _device.UpdateBuffer(chunk.Buffer, dynamicOffset, _uniformData);
+        if (ReuseResources)
+        {
+            _lastDynamicUniformSnapshot ??= new byte[_uniformData.Length];
+            _uniformData.CopyTo(_lastDynamicUniformSnapshot, 0);
+            _lastDynamicUniformChunk = chunk;
+            _lastDynamicUniformOffset = dynamicOffset;
+            _hasLastDynamicUniformSnapshot = true;
+        }
+        return chunk.Range;
     }
 
     private ResourceSet GetResourceSet(int resourceCount)
@@ -589,6 +660,10 @@ public sealed class VeldridFullscreenPass : IDisposable
             _resourceSetSlots[i].Set?.Dispose();
             _resourceSetSlots.RemoveAt(i);
         }
+        _dynamicUniformSlotsUsed = 0;
+        _hasLastDynamicUniformSnapshot = false;
+        _lastDynamicUniformChunk = null;
+        _lastDynamicUniformOffset = 0;
         _uniformBuffersUsed = 0;
         _resourceSetsUsed = 0;
         Array.Clear(_textures);
@@ -610,6 +685,8 @@ public sealed class VeldridFullscreenPass : IDisposable
         foreach (var buffer in _uniformBuffers) buffer.Dispose();
         _uniformBuffers.Clear();
         _uniformSnapshots.Clear();
+        foreach (var chunk in _dynamicUniformChunks) chunk.Buffer.Dispose();
+        _dynamicUniformChunks.Clear();
         _layout.Dispose();
         foreach (var shader in _shaders) shader.Dispose();
     }

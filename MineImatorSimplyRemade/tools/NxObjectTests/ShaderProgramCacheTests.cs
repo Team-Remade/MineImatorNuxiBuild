@@ -20,6 +20,12 @@ internal static partial class Program
             Check(sources.All(source => !source.Source.Contains("#include", StringComparison.Ordinal)),
                 $"Built-in includes are expanded: {shader.Key}");
         }
+        var graphCapableShader = new BuiltInRasterShader("simple.vert", "simple.frag");
+        var graphFreeShader = graphCapableShader with { ExcludeShaderGraphs = true };
+        Check(graphCapableShader.Key != graphFreeShader.Key &&
+              ShaderProgramBinaryCache.FingerprintSources(graphCapableShader.Key, BuiltInShaderCatalog.GetRasterSources(graphCapableShader)) !=
+              ShaderProgramBinaryCache.FingerprintSources(graphFreeShader.Key, BuiltInShaderCatalog.GetRasterSources(graphFreeShader)),
+            "Graph-free raster programs have independent binary cache keys and source fingerprints");
         ShaderStageSource computeSource = BuiltInShaderCatalog.GetComputeSource();
         Check(BuiltInShaderCatalog.ComputeProgramKey == "compute:nuxt.comp" &&
               !computeSource.Source.Contains("#include", StringComparison.Ordinal),

@@ -95,9 +95,13 @@ public static class InverseKinematicsSolver
 
     private static bool SafeHierarchy(SceneObject obj)
     {
-        var visited = new HashSet<SceneObject>();
-        for (SceneObject? current = obj; current != null; current = current.Parent)
-            if (!visited.Add(current)) return false;
+        SceneObject? slow = obj, fast = obj;
+        while (fast?.Parent != null)
+        {
+            slow = slow?.Parent;
+            fast = fast.Parent.Parent;
+            if (ReferenceEquals(slow, fast)) return false;
+        }
         return true;
     }
 

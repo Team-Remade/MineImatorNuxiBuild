@@ -1,5 +1,7 @@
 ﻿using System;
+using System.Buffers;
 using System.Runtime.InteropServices;
+using MineImatorSimplyRemade.core.diagnostics;
 using MineImatorSimplyRemade.core.math;
 using Veldrid;
 
@@ -44,6 +46,20 @@ public struct VeldridVertex
     internal static readonly VertexLayoutDescription InstancedBendLayoutDescription = new(VertexStride, 0,
         new VertexElementDescription("BendSourceSegmentPosition", VertexElementSemantic.TextureCoordinate,
             VertexElementFormat.Float1, 128));
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct VeldridStaticSceneVertex
+{
+    public vec3 Position;
+    public vec3 Normal;
+    public vec2 TexCoord;
+
+    internal static readonly VertexLayoutDescription LayoutDescription = new(
+        (uint)Marshal.SizeOf<VeldridStaticSceneVertex>(), 0,
+        new VertexElementDescription("Position", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float3, 0),
+        new VertexElementDescription("Normal", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float3, 12),
+        new VertexElementDescription("TexCoord", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float2, 24));
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -96,6 +112,7 @@ public class VeldridMesh : IDisposable
 
     public uint VertexCount { get; private set; }
     public uint IndexCount { get; private set; }
+    public IndexFormat IndexElementFormat { get; private set; } = IndexFormat.UInt32;
     public bool IsIndexed => IndexBuffer != null && IndexCount > 0;
     public bool IsSkinned => SkinningBuffer != null;
 
@@ -103,12 +120,18 @@ public class VeldridMesh : IDisposable
         => UploadVertices(gd, vertices.AsSpan());
 
     public void UploadVertices(GraphicsDevice gd, ReadOnlySpan<VeldridVertex> vertices)
+        => UploadVertexData(gd, vertices);
+
+    internal void UploadStaticSceneVertices(GraphicsDevice gd, ReadOnlySpan<VeldridStaticSceneVertex> vertices)
+        => UploadVertexData(gd, vertices);
+
+    private void UploadVertexData<T>(GraphicsDevice gd, ReadOnlySpan<T> vertices) where T : unmanaged
     {
         VertexBuffer?.Dispose();
         VertexCount = (uint)vertices.Length;
         if (VertexCount == 0) return;
 
-        uint sizeInBytes = (uint)(VertexCount * Marshal.SizeOf<VeldridVertex>());
+        uint sizeInBytes = checked(VertexCount * (uint)Marshal.SizeOf<T>());
         VertexBuffer = gd.ResourceFactory.CreateBuffer(new BufferDescription(
             sizeInBytes,
             BufferUsage.VertexBuffer));
@@ -117,17 +140,42 @@ public class VeldridMesh : IDisposable
     }
 
     public void UploadIndices(GraphicsDevice gd, uint[] indices)
+        => UploadIndices(gd, indices.AsSpan());
+
+    public void UploadIndices(GraphicsDevice gd, ReadOnlySpan<uint> indices)
     {
         IndexBuffer?.Dispose();
+        IndexBuffer = null;
         IndexCount = (uint)indices.Length;
         if (IndexCount == 0) return;
 
-        uint sizeInBytes = (uint)(IndexCount * sizeof(uint));
+        bool useUInt16 = FitsUInt16(indices);
+        uint elementSize = useUInt16 ? (uint)sizeof(ushort) : (uint)sizeof(uint);
+        uint sizeInBytes = checked(IndexCount * elementSize);
         IndexBuffer = gd.ResourceFactory.CreateBuffer(new BufferDescription(
             sizeInBytes,
             BufferUsage.IndexBuffer));
 
-        gd.UpdateBuffer(IndexBuffer, 0, indices);
+        if (useUInt16)
+        {
+            ushort[] packed = ArrayPool<ushort>.Shared.Rent(indices.Length);
+            try
+            {
+                for (int i = 0; i < indices.Length; i++)
+                    packed[i] = checked((ushort)indices[i]);
+                gd.UpdateBuffer(IndexBuffer, 0, packed.AsSpan(0, indices.Length));
+            }
+            finally
+            {
+                ArrayPool<ushort>.Shared.Return(packed);
+            }
+            IndexElementFormat = IndexFormat.UInt16;
+        }
+        else
+        {
+            gd.UpdateBuffer(IndexBuffer, 0, indices);
+            IndexElementFormat = IndexFormat.UInt32;
+        }
     }
 
     internal void UpdateDynamic(GraphicsDevice gd, ReadOnlySpan<VeldridVertex> vertices, ReadOnlySpan<uint> indices)
@@ -135,7 +183,10 @@ public class VeldridMesh : IDisposable
         VertexCount = checked((uint)vertices.Length);
         IndexCount = checked((uint)indices.Length);
         uint vertexBytes = checked(VertexCount * (uint)Marshal.SizeOf<VeldridVertex>());
-        uint indexBytes = checked(IndexCount * sizeof(uint));
+        bool useUInt16 = FitsUInt16(indices);
+        IndexFormat elementFormat = useUInt16 ? IndexFormat.UInt16 : IndexFormat.UInt32;
+        uint indexElementSize = useUInt16 ? (uint)sizeof(ushort) : (uint)sizeof(uint);
+        uint indexBytes = checked(IndexCount * indexElementSize);
         if (vertexBytes > 0)
         {
             if (VertexBuffer == null || VertexBuffer.SizeInBytes < vertexBytes)
@@ -148,14 +199,41 @@ public class VeldridMesh : IDisposable
         }
         if (indexBytes > 0)
         {
-            if (IndexBuffer == null || IndexBuffer.SizeInBytes < indexBytes)
+            if (IndexBuffer == null || IndexBuffer.SizeInBytes < indexBytes ||
+                IndexElementFormat != elementFormat)
             {
                 IndexBuffer?.Dispose();
                 IndexBuffer = gd.ResourceFactory.CreateBuffer(new BufferDescription(indexBytes,
                     BufferUsage.IndexBuffer | BufferUsage.Dynamic));
             }
-            gd.UpdateBuffer(IndexBuffer, 0, indices);
+            if (useUInt16)
+            {
+                ushort[] packed = ArrayPool<ushort>.Shared.Rent(indices.Length);
+                try
+                {
+                    for (int i = 0; i < indices.Length; i++)
+                        packed[i] = checked((ushort)indices[i]);
+                    gd.UpdateBuffer(IndexBuffer, 0, packed.AsSpan(0, indices.Length));
+                }
+                finally
+                {
+                    ArrayPool<ushort>.Shared.Return(packed);
+                }
+            }
+            else
+            {
+                gd.UpdateBuffer(IndexBuffer, 0, indices);
+            }
+            IndexElementFormat = elementFormat;
         }
+    }
+
+    private static bool FitsUInt16(ReadOnlySpan<uint> indices)
+    {
+        foreach (uint index in indices)
+            if (index > ushort.MaxValue)
+                return false;
+        return true;
     }
 
     public void UploadSkinning(GraphicsDevice gd, VeldridSkinningData[] skinning)
@@ -183,7 +261,9 @@ public class VeldridMesh : IDisposable
 
         if (IsIndexed && IndexBuffer != null)
         {
-            cl.SetIndexBuffer(IndexBuffer, IndexFormat.UInt32);
+            cl.SetIndexBuffer(IndexBuffer, IndexElementFormat);
+            if (IndexElementFormat == IndexFormat.UInt16)
+                FrameProfiler.Shared.Count(ProfileCounter.VeldridUInt16IndexDrawCalls);
             cl.DrawIndexed(IndexCount, instanceCount, 0, 0, 0);
         }
         else
@@ -206,7 +286,9 @@ public class VeldridMesh : IDisposable
 
         if (IsIndexed && IndexBuffer != null)
         {
-            cl.SetIndexBuffer(IndexBuffer, IndexFormat.UInt32);
+            cl.SetIndexBuffer(IndexBuffer, IndexElementFormat);
+            if (IndexElementFormat == IndexFormat.UInt16)
+                FrameProfiler.Shared.Count(ProfileCounter.VeldridUInt16IndexDrawCalls);
             cl.DrawIndexed(IndexCount, instanceCount, 0, 0, instanceStart);
         }
         else
@@ -225,7 +307,9 @@ public class VeldridMesh : IDisposable
         cl.SetVertexBuffer(2, VertexBuffer);
         if (IsIndexed && IndexBuffer != null)
         {
-            cl.SetIndexBuffer(IndexBuffer, IndexFormat.UInt32);
+            cl.SetIndexBuffer(IndexBuffer, IndexElementFormat);
+            if (IndexElementFormat == IndexFormat.UInt16)
+                FrameProfiler.Shared.Count(ProfileCounter.VeldridUInt16IndexDrawCalls);
             cl.DrawIndexed(IndexCount, instanceCount, 0, 0, instanceStart);
         }
         else

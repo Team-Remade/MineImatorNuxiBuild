@@ -11,6 +11,8 @@ public sealed partial class VeldridSceneRenderer
     private const int NativePointLightCount = 32;
     private VeldridFullscreenPass? _nativeScenePass;
     private VeldridFullscreenPass? _nativeFastPreviewPass;
+    private VeldridFullscreenPass? _nativeStaticScenePass;
+    private VeldridFullscreenPass? _nativeStaticFastPreviewPass;
     private VeldridFullscreenPass? _nativeInstancedScenePass;
     private VeldridFullscreenPass? _nativeInstancedFastPreviewPass;
     private DeviceBuffer? _nativeSceneDataBuffer;
@@ -28,6 +30,7 @@ public sealed partial class VeldridSceneRenderer
     private readonly float[] _nativePointLightOuterAngles = new float[NativePointLightCount];
     private readonly float[] _nativePointLightInnerAngles = new float[NativePointLightCount];
     private Mesh? _lastMaterialUniformMesh;
+    private VeldridFullscreenPass? _lastMaterialUniformPass;
     private bool _lastMaterialUniformHasUvs;
     private bool _lastMaterialBlurTexture;
 
@@ -47,6 +50,12 @@ public sealed partial class VeldridSceneRenderer
             _nativeFastPreviewPass = new VeldridFullscreenPass(_device, "simple.frag", "simple.vert",
                 VeldridVertex.LayoutDescription, disableShaderGraphs: true, remapClipZ: true,
                 defines: ["NX_VELDRID_FAST_PREVIEW"]);
+            _nativeStaticScenePass = new VeldridFullscreenPass(_device, "simple.frag", "simple.vert",
+                VeldridStaticSceneVertex.LayoutDescription, disableShaderGraphs: true, remapClipZ: true,
+                defines: ["NX_VELDRID_STATIC_GEOMETRY"]);
+            _nativeStaticFastPreviewPass = new VeldridFullscreenPass(_device, "simple.frag", "simple.vert",
+                VeldridStaticSceneVertex.LayoutDescription, disableShaderGraphs: true, remapClipZ: true,
+                defines: ["NX_VELDRID_FAST_PREVIEW", "NX_VELDRID_STATIC_GEOMETRY"]);
             var instanceLayouts = new[]
             {
                 VeldridInstanceTransform.LayoutDescription,
@@ -69,6 +78,10 @@ public sealed partial class VeldridSceneRenderer
         }
         catch
         {
+            _nativeStaticFastPreviewPass?.Dispose();
+            _nativeStaticFastPreviewPass = null;
+            _nativeStaticScenePass?.Dispose();
+            _nativeStaticScenePass = null;
             _nativeInstancedFastPreviewPass?.Dispose();
             _nativeInstancedFastPreviewPass = null;
             _nativeInstancedScenePass?.Dispose();
@@ -141,8 +154,11 @@ public sealed partial class VeldridSceneRenderer
 
     private void DrawNativeScene(Mesh mesh, mat4 model, bool forceUnshaded, Framebuffer? target = null)
     {
-        var gpuMesh = GetDrawGeometry(mesh);
-        var pass = _fastPreview ? _nativeFastPreviewPass! : _nativeScenePass!;
+        bool staticGeometry = CanUseStaticVertexLayout(mesh);
+        var gpuMesh = staticGeometry ? GetStaticSceneGeometry(mesh) : GetDrawGeometry(mesh);
+        var pass = staticGeometry
+            ? _fastPreview ? _nativeStaticFastPreviewPass! : _nativeStaticScenePass!
+            : _fastPreview ? _nativeFastPreviewPass! : _nativeScenePass!;
         using (FrameProfiler.Shared.Measure(ProfileStage.VeldridMaterialBinding))
             BindSceneMaterial(pass, mesh, model, forceUnshaded, frameStateBound: true);
         pass.Draw(_commands, target ?? _target!.Framebuffer, MaterialBlend(mesh), gpuMesh.VertexBuffer, gpuMesh.VertexCount,
@@ -152,6 +168,8 @@ public sealed partial class VeldridSceneRenderer
             writeAuxiliaryAttachments: _writeAuxiliaryAttachments && !mesh.RequiresTranslucentPass, issueDraw: false);
         using (FrameProfiler.Shared.Measure(ProfileStage.VeldridMeshDraw))
             gpuMesh.Draw(_commands);
+        if (staticGeometry)
+            FrameProfiler.Shared.Count(ProfileCounter.VeldridStaticVertexDrawCalls);
         _hasDraws = true;
     }
 
@@ -209,7 +227,7 @@ public sealed partial class VeldridSceneRenderer
         bool frameStateBound = false)
     {
         bool hasUvs = mesh.TexCoords.Count == mesh.Vertices.Count;
-        bool reuseMaterialUniforms = frameStateBound &&
+        bool reuseMaterialUniforms = frameStateBound && ReferenceEquals(_lastMaterialUniformPass, pass) &&
             _lastMaterialUniformMesh is { } previous &&
             previous.MaterialStateEquals(mesh) && _lastMaterialUniformHasUvs == hasUvs;
         bool reuseMaterialTextures = reuseMaterialUniforms && _lastMaterialBlurTexture == mesh.BlurTexture;
@@ -248,6 +266,10 @@ public sealed partial class VeldridSceneRenderer
             SetGeometryUniforms(pass, mesh, model, reuseMaterialUniforms);
             pass.Set("uMVP", _viewProjection * model);
             pass.Set("uModel", model);
+            if (ReferenceEquals(pass, _nativeStaticScenePass) ||
+                ReferenceEquals(pass, _nativeStaticFastPreviewPass))
+                pass.Set("uNormalMatrix", MathF.Abs(model.Determinant) > 1e-12f
+                    ? model.Inverse.Transposed : mat4.Identity);
             if (!frameStateBound)
             {
                 pass.Set("uBendSharp", false);
@@ -265,6 +287,7 @@ public sealed partial class VeldridSceneRenderer
             SetSurfaceUniforms(pass, mesh, forceUnshaded, frameStateBound, reuseMaterialUniforms);
         if (frameStateBound)
         {
+            _lastMaterialUniformPass = pass;
             _lastMaterialUniformMesh = mesh;
             _lastMaterialUniformHasUvs = hasUvs;
             _lastMaterialBlurTexture = mesh.BlurTexture;
@@ -467,6 +490,10 @@ public sealed partial class VeldridSceneRenderer
         _nativeScenePass = null;
         _nativeFastPreviewPass?.Dispose();
         _nativeFastPreviewPass = null;
+        _nativeStaticFastPreviewPass?.Dispose();
+        _nativeStaticFastPreviewPass = null;
+        _nativeStaticScenePass?.Dispose();
+        _nativeStaticScenePass = null;
         _nativeInstancedScenePass?.Dispose();
         _nativeInstancedScenePass = null;
         _nativeInstancedFastPreviewPass?.Dispose();

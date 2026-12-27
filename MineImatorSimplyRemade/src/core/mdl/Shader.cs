@@ -40,9 +40,10 @@ public class Shader : IDisposable
     /// <summary>
     /// Gets a built-in OpenGL program from the shared cache, or compiles it from the embedded source.
     /// </summary>
-    public unsafe void CompileShader(string vertShader, string fragShader)
+    public unsafe void CompileShader(string vertShader, string fragShader, bool excludeShaderGraphs = false)
     {
-        ShaderProgram = ShaderProgramCompiler.CreateBuiltInRasterProgram(_gl, new BuiltInRasterShader(vertShader, fragShader));
+        ShaderProgram = ShaderProgramCompiler.CreateBuiltInRasterProgram(_gl,
+            new BuiltInRasterShader(vertShader, fragShader, excludeShaderGraphs));
         _uniformLocations.Clear();
         _literalLocations.Clear();
     }

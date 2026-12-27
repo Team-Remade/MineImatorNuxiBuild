@@ -49,6 +49,13 @@ public partial class Viewport : UiPanel
         SolidColors
     }
 
+    private sealed class RenderBoneDictionary(SceneObject root)
+    {
+        private Dictionary<string, BoneSceneObject>? _value;
+
+        public Dictionary<string, BoneSceneObject> Value => _value ??= BuildBoneDictionary(root);
+    }
+
     // ── Scene ──────────────────────────────────────────────────────────────────
 
     public List<SceneObject> SceneObjects { get; } = new();
@@ -57,16 +64,15 @@ public partial class Viewport : UiPanel
     private void ResetModifierEvaluation() =>
         (MainViewport ?? this)._modifierEvaluation = new ModifierEvaluation((MainViewport ?? this).SceneObjects);
 
-    private int _lastPreviewItemCount, _lastPreviewNoAoCount;
-
-    private IEnumerable<mat4> GetModifiedWorldMatrices(SceneObject obj, mat4 source, vec3? cameraPos = null)
+    private IEnumerable<mat4> GetModifiedWorldMatrices(SceneObject obj, mat4 source, vec3? cameraPos = null,
+        bool sourcePrepared = false)
     {
         var owner = MainViewport ?? this;
         owner._modifierEvaluation ??= new ModifierEvaluation(owner.SceneObjects);
         if (string.Equals(obj.SpawnCategory, "Items", StringComparison.OrdinalIgnoreCase))
             cameraPos ??= Mesh.GlobalCameraPosition;
         foreach (var delta in owner._modifierEvaluation.GetDeltas(obj))
-            yield return cameraPos.HasValue
+            yield return sourcePrepared && delta == mat4.Identity ? source : cameraPos.HasValue
                 ? GetRenderableWorldMatrixForInstance(obj, cameraPos.Value, delta)
                 : delta * source;
     }
@@ -3817,8 +3823,9 @@ public partial class Viewport : UiPanel
         var fills = CollectFillLights(SceneObjects, renderMode, shadows);
 
         bool combinedPass = pass == RenderedPassMode.Combined;
-        CollectRenderPairs(SceneObjects, camera.Position, renderMode, frustum,
-            _cachedRenderItems, _cachedRenderItemsNoAo, _cachedOverlays);
+        using (FrameProfiler.Shared.Measure(ProfileStage.SceneCollection))
+            CollectRenderPairs(SceneObjects, camera.Position, renderMode, frustum,
+                _cachedRenderItems, _cachedRenderItemsNoAo, _cachedOverlays);
         bool needsAuxiliaryAttachments = rendered || !forceUnshaded &&
             (_cachedRenderItems.Any(item => item.mesh.UsesScreenSpaceOptics) ||
              _cachedRenderItemsNoAo.Any(item => item.mesh.UsesScreenSpaceOptics)) ||
@@ -3958,7 +3965,9 @@ public partial class Viewport : UiPanel
         void DrawItems(List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> items,
             bool? translucentOnly)
         {
-            SortRenderItems(items, camera.Position, translucentOnly);
+            using var drawScope = FrameProfiler.Shared.Measure(ProfileStage.SceneDraw);
+            using (FrameProfiler.Shared.Measure(ProfileStage.SceneSort))
+                SortRenderItems(items, camera.Position, translucentOnly);
             bool sharedLights = _cachedAllPointLights.Count <= MaxLightsPerMesh;
             if (sharedLights && Mesh.InstancingEnabled && Mesh.InstancingReorder && !forceUnshaded)
                 GatherInstanceRuns(items);
@@ -3971,6 +3980,42 @@ public partial class Viewport : UiPanel
                 item.mesh.IncludeInFog = item.includeFog;
                 SelectPointLightsForMesh(new vec3(item.model.m30, item.model.m31, item.model.m32), _cachedAllPointLights,
                     cacheSelection: true);
+                int combinedEnd = orderIndex + 1;
+                _combinedMeshes.Clear();
+                _combinedMeshes.Add(item.mesh);
+                int combinedVertices = item.mesh.Vertices.Count;
+                if (renderer.CanCombineScene(item.mesh))
+                {
+                    while (combinedEnd < _renderOrder.Count)
+                    {
+                        var next = items[_renderOrder[combinedEnd].index];
+                        if (next.model != item.model || next.includeFog != item.includeFog ||
+                            next.blurTexture != item.blurTexture || next.textureMipmaps != item.textureMipmaps ||
+                            next.mesh.Vertices.Count > 1_000_000 - combinedVertices)
+                            break;
+
+                        bool compatible = renderer.CanCombineScene(next.mesh) &&
+                            item.mesh.CanCombineGeometryWithInDrawOrder(next.mesh);
+                        if (!compatible) break;
+                        _combinedMeshes.Add(next.mesh);
+                        combinedVertices += next.mesh.Vertices.Count;
+                        combinedEnd++;
+                    }
+                }
+                if (combinedEnd - orderIndex > 1)
+                {
+                    try
+                    {
+                        renderer.DrawCombinedScene(item.mesh, _combinedMeshes, item.model, forceUnshaded);
+                    }
+                    finally
+                    {
+                        item.mesh.BlurTexture = previousBlur;
+                        item.mesh.IncludeInFog = previousIncludeFog;
+                    }
+                    orderIndex = combinedEnd;
+                    continue;
+                }
                 int runEnd = orderIndex + 1;
                 bool canBatch = sharedLights && Mesh.InstancingEnabled && !forceUnshaded &&
                     runEnd < _renderOrder.Count && renderer.CanInstanceScene(item.mesh);
@@ -6257,13 +6302,18 @@ public partial class Viewport : UiPanel
         vec3 cameraPosition, bool? translucentOnly)
     {
         _renderOrder.Clear();
+        bool sorted = true;
         for (int i = 0; i < items.Count; i++)
         {
             var item = items[i];
             if (!translucentOnly.HasValue || item.mesh.RequiresTranslucentPass == translucentOnly.Value)
-                _renderOrder.Add(item.mesh.GetRenderSortKey(item.model, cameraPosition, item.sortDepth, i));
+            {
+                var key = item.mesh.GetRenderSortKey(item.model, cameraPosition, item.sortDepth, i);
+                if (sorted && _renderOrder.Count > 0 && _renderOrder[^1].CompareTo(key) > 0) sorted = false;
+                _renderOrder.Add(key);
+            }
         }
-        _renderOrder.Sort();
+        if (!sorted) _renderOrder.Sort();
     }
 
     /// <summary>
@@ -6364,6 +6414,37 @@ public partial class Viewport : UiPanel
                 cachedBlendMode = null;
             }
             SelectPointLightsForMesh(new vec3(model.m30, model.m31, model.m32), allLights, cacheSelection: true);
+            int combinedEnd = orderIndex + 1;
+            _combinedMeshes.Clear();
+            _combinedMeshes.Add(mesh);
+            int combinedVertices = mesh.Vertices.Count;
+            while (combinedEnd < _renderOrder.Count)
+            {
+                var next = renderItems[_renderOrder[combinedEnd].index];
+                if (next.model != model || next.includeFog != includeFog || next.blurTexture != blurTexture ||
+                    next.textureMipmaps != textureMipmaps || !mesh.CanCombineGeometryWith(next.mesh) ||
+                    next.mesh.Vertices.Count > 1_000_000 - combinedVertices)
+                    break;
+                _combinedMeshes.Add(next.mesh);
+                combinedVertices += next.mesh.Vertices.Count;
+                combinedEnd++;
+            }
+            if (combinedEnd - orderIndex > 1)
+            {
+                mesh.PrepareCombinedGeometry(_combinedMeshes);
+                try
+                {
+                    RenderMeshWithModeOverride(mesh, model, view, proj, forceUnshaded, includeFog, blurTexture,
+                        textureMipmaps, _preparedMipmaps);
+                }
+                finally { Mesh.ClearPendingCombinedGeometry(); }
+                FrameProfiler.Shared.Count(ProfileCounter.CombinedGeometryDrawCalls);
+                FrameProfiler.Shared.Count(ProfileCounter.CombinedGeometryMeshes, combinedEnd - orderIndex);
+                FrameProfiler.Shared.Count(ProfileCounter.MeshesSubmitted, combinedEnd - orderIndex - 1);
+                orderIndex = combinedEnd - 1;
+                if (mesh.DepthWriteDisabled || mesh.DepthTestDisabled) cachedDepthMask = null;
+                continue;
+            }
             // Consecutive identical meshes (same geometry and shading state) draw as one instanced call.
             // Instances render in submission order, so blending and depth results are unchanged.
             int runEnd = orderIndex + 1;
@@ -6421,6 +6502,7 @@ public partial class Viewport : UiPanel
     }
 
     private readonly Dictionary<object, List<int>> _instanceGroups = new();
+    private readonly List<Mesh> _combinedMeshes = new();
     private readonly List<List<int>> _instanceGroupPool = new();
     private readonly List<(bool ignoresDepth, bool translucent, float depth, float distance, int index)> _gatheredOrder = new();
     private bool[] _gathered = [];
@@ -6794,7 +6876,7 @@ public partial class Viewport : UiPanel
         List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> renderItems,
         List<(mat4 model, Mesh mesh, float sortDepth, bool includeFog, bool blurTexture, bool textureMipmaps)> renderItemsNoAo,
         List<(mat4 model, Mesh mesh)> overlays,
-        Dictionary<string, BoneSceneObject>? boneDict = null)
+        RenderBoneDictionary? boneDict = null)
     {
         foreach (var obj in objects)
         {
@@ -6804,7 +6886,7 @@ public partial class Viewport : UiPanel
             obj.UpdateBevelGeometry();
 
             // Hidden nodes suppress only their own meshes, not explicitly shown descendants.
-            var localBoneDict = boneDict ?? BuildBoneDictionary(obj);
+            var localBoneDict = boneDict ?? new RenderBoneDictionary(obj);
             if (!IsObjectVisible(obj))
             {
                 CollectRenderPairs(obj.Children, camPos, renderMode, frustum, renderItems, renderItemsNoAo, overlays, localBoneDict);
@@ -6812,8 +6894,16 @@ public partial class Viewport : UiPanel
             }
 
             mat4 sourceModel = GetRenderableWorldMatrix(obj, camPos);
-            foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel, camPos))
+            bool invertFaces = obj.GetEffectiveInvertFaces();
+            var modifierOwner = MainViewport ?? this;
+            modifierOwner._modifierEvaluation ??= new ModifierEvaluation(modifierOwner.SceneObjects);
+            var deltas = modifierOwner._modifierEvaluation.GetDeltas(obj);
+            for (int deltaIndex = 0; deltaIndex < deltas.Count; deltaIndex++)
             {
+                mat4 delta = deltas[deltaIndex];
+                mat4 model = delta == mat4.Identity
+                    ? sourceModel
+                    : GetRenderableWorldMatrixForInstance(obj, camPos, delta);
                 float scale = MathF.Max(
                     new vec3(model.m00, model.m10, model.m20).Length,
                     MathF.Max(
@@ -6827,7 +6917,7 @@ public partial class Viewport : UiPanel
                     var mesh = visuals[visualIndex];
                     if (mesh.PickOnly) continue;
                     mesh.DepthWriteDisabled = obj.IgnoreDepth;
-                    mesh.CullFrontFaces = obj.GetEffectiveInvertFaces();
+                    mesh.CullFrontFaces = invertFaces;
 
                     // Frustum culling: test mesh bounding sphere against the view frustum.
                     // Overlay / always-visible meshes skip the test.
@@ -6839,8 +6929,8 @@ public partial class Viewport : UiPanel
                             continue;
                     }
 
-                    if (mesh.IsSkinned && localBoneDict != null)
-                        UpdateBoneMatrices(mesh, sourceModel, localBoneDict);
+                    if (mesh.IsSkinned)
+                        UpdateBoneMatrices(mesh, sourceModel, localBoneDict.Value);
 
                     // Overlay meshes (e.g. camera icon) are collected separately so
                     // they can be shown/hidden with the Overlays toggle and are never
@@ -8910,18 +9000,17 @@ public partial class Viewport : UiPanel
             RenderMeshWithModeOverride(MainViewport.GroundPlane, MainViewport.GroundPlaneModel, view, proj, forceUnshaded);
         }
 
-        // Presize from the previous frame so large scenes do not regrow these lists by doubling every frame.
-        // The combined list also receives the no-AO items later, so it is sized for both.
-        var renderItems = new List<(mat4, Mesh, float, bool, bool, bool)>(_lastPreviewItemCount + _lastPreviewNoAoCount);
-        var renderItemsNoAo = new List<(mat4, Mesh, float, bool, bool, bool)>(_lastPreviewNoAoCount);
-        var overlays = new List<(mat4, Mesh)>();
+        var renderItems = _cachedRenderItems;
+        var renderItemsNoAo = _cachedRenderItemsNoAo;
+        var overlays = _cachedOverlays;
+        renderItems.Clear();
+        renderItemsNoAo.Clear();
+        overlays.Clear();
         Frustum previewFrustum = Frustum.FromViewProj(proj * view);
         {
             using var collectionScope = FrameProfiler.Shared.Measure(ProfileStage.SceneCollection);
             CollectRenderPairs(MainViewport.SceneObjects, camPos, rasterRenderMode, previewFrustum, renderItems, renderItemsNoAo, overlays);
         }
-        _lastPreviewItemCount = renderItems.Count;
-        _lastPreviewNoAoCount = renderItemsNoAo.Count;
 
         bool splitAoObjects = rasterRenderMode == SceneRenderMode.Rendered &&
                               _ambientOcclusionShader != null &&

@@ -740,6 +740,16 @@ when `uUseInstancing` is set; everything else comes from the first mesh's unifor
 - Per-mesh submission cost dominates large scenes. Instancing removes it only for merged
   runs. Mine-imator character parts with an active bend remain individual draws.
 
+Consecutive OpenGL parts with identical model matrices and shading state can also
+join one indexed geometry draw, even when their geometry differs
+(`Mesh.GeometryBatching.cs`). This preserves triangle order and leaves the original
+meshes available for editing, picking and shadows. Deforming parts stay separate.
+The head mesh owns the extra GPU buffers; source identity/order and `GeometryVersion`
+invalidate them. Runs are bounded to one million vertices.
+`CombinedGeometryDrawCalls` and `CombinedGeometryMeshes` report this separately from
+instancing. `--instancing-graphics` checks partial alpha, indexed/non-indexed geometry,
+material edits, source removal and upload invalidation.
+
 ### Render batch state reuse
 
 Inside `Mesh.BeginRenderBatch`, `Mesh.Render` avoids re-sending state the previous mesh
@@ -763,16 +773,28 @@ neighbour's, and checking them one by one was the largest per-mesh cost.
   batch per map or cube face. Each point-light face culls casters against that face's
   frustum.
 
+OpenGL meshes without an enabled custom graph or screen-space optics use the graph-free `simple.*` variant;
+enabling a graph selects the full interpreter again. The bodies and lighting remain
+shared, but the variants have separate source fingerprints and binary cache keys.
+Native shaders already specialize this way. Native material reuse must also match the
+actual `VeldridFullscreenPass`, not just the material: individual and instanced
+programs have independent uniform and texture state.
+
 ### Playback performance
 
 - `--perf-project "path\to\project.nxProj" [frames] [width] [height] [startFrame]` renders
   real frames of a saved project and prints the `FrameProfiler` stage table and counters.
   It registers the timeline, marks it as playing and applies each frame's keyframes
   (`Keyframe application` line) before rendering, like playback in the editor. Switches:
-  `NX_PAUSED=1` measures the paused editor, `NX_RENDERED=1` renders the Rendered view
+  `NX_PAUSED=1` applies the start-frame pose once and holds it while measuring the paused
+  scene; it does not repeatedly apply advancing keyframes. `NX_RENDERED=1` renders the Rendered view
   (shadows and lighting passes), `NX_NO_INSTANCING=1`, `NX_REORDER=1` and
   `NX_NO_STATE_REUSE=1` turn individual optimizations off for A/B runs. Use a Release
   build. A bare frame counter without keyframe application hides the animation cost.
+  `NX_NO_GEOMETRY_BATCHING=1` and `NX_NO_SHADER_SPECIALIZATION=1` disable the new
+  OpenGL geometry and graph-free shader optimizations independently for A/B runs.
+  The harness waits for GPU completion but excludes editor UI and presentation;
+  its scene FPS is not a guarantee of the full editor's framerate.
 - `Timeline.ApplyKeyframeChannels` resolves track owners through one id lookup per call
   (`BuildObjectLookup`, same precedence as `FindObjectById`). Searching the scene for each
   of thousands of tracks made playback cost tracks x objects per frame.
@@ -1063,6 +1085,26 @@ What the Veldrid viewport covers:
 - A frame switches to the OpenGL scene, with the reason shown above the viewport, for custom
   shader-graph materials and screen-space reflection/refraction (`Viewport.GetVeldridFallbackReason`). Watermark and
   cinematic bars use OpenGL only when the configured watermark image cannot be imported.
+
+The Vulkan scene renderer batches adjacent compatible meshes with identical model matrices
+into indexed draws without changing their order. Batch buffers are cached by source identity
+and geometry version, and runs are limited to one million vertices. Static, non-deforming
+meshes use a compact position/normal/UV vertex layout in both full and fast-preview passes;
+other meshes retain the general layout. `CombinedGeometryDrawCalls`,
+`CombinedGeometryMeshes` and `VeldridStaticVertexDrawCalls` expose the corresponding work
+in the frame profiler.
+
+On a paused copy of the 17,801-mesh / 25,015,584-vertex model, Vulkan preview rendering at
+1406x455 on an RX 7800 XT measured 49.6 ms mean, 47.6 ms p50 and 60.5 ms p95 across 95
+frames (about 20 FPS), down from 82.2 ms mean before native geometry batching. Repeated
+runs varied from 47.3 to 60.3 ms mean, so treat whole-frame timing as approximate. The
+captured frame was byte-identical to the pre-optimization baseline. This isolated,
+native-offscreen benchmark excludes editor UI and presentation and still does not meet a
+30 FPS target. The order-preserving scene-collection path avoids per-object modifier
+iterator allocations, builds bone lookup only when a skinned mesh needs it, and skips
+bevel reset work unless that object previously had an active Bevel modifier. One
+before/after run measured SceneCollection at 6.39 ms / 1,232,640 B and 5.79 ms / 475,656 B
+per frame, respectively.
 
 How the port works:
 

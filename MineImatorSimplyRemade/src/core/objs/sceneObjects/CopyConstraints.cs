@@ -91,6 +91,7 @@ public static class CopyConstraintSolver
     {
         foreach (var owner in objects)
         {
+            if (owner.CopyConstraints.Count == 0) continue;
             var constraints = owner.CopyConstraints.Where(c => c.Enabled && float.IsFinite(c.Blend) && c.Blend > 0f &&
                 (c.Type != CopyConstraintType.RotationToBend || owner is MiBoneSceneObject { BendParameters: not null }) &&
                 (c.Type != CopyConstraintType.BendIk || owner is MiBoneSceneObject { BendParameters: not null }) &&

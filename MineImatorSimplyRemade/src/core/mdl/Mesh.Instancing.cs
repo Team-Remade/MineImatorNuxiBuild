@@ -95,7 +95,13 @@ public partial class Mesh
     /// meshes keep per-mesh draws because their GPU inputs are per mesh.
     /// </summary>
     internal bool IsInstanceable =>
-        InstancingEnabled && _vao != 0 && _baseVertexData != null && Vertices.Count > 0 &&
+        InstancingEnabled && HasBatchableGeometry;
+
+    internal bool SupportsStaticVertexLayout =>
+        HasBatchableGeometry && GpuBend == null;
+
+    private bool HasBatchableGeometry =>
+        _vao != 0 && _baseVertexData != null && Vertices.Count > 0 &&
         ShapeKeys.Count == 0 && !HasClothGeometry && !IsSkinned && (GpuBend == null || GpuBend.Angle == vec3.Zero) &&
         !WindActive && !UsesDefaultWaterMaterial &&
         string.IsNullOrEmpty(AnimationKey) && CustomShader is not { Enabled: true } &&
@@ -136,6 +142,8 @@ public partial class Mesh
     /// </summary>
     internal bool MaterialStateEquals(Mesh other)
     {
+        if (ReferenceEquals(this, other)) return true;
+
         // Wind, bend and custom-shader state only matter when active, which IsInstanceable rules out,
         // except that CustomShader is compared by reference in case a disabled graph is re-enabled.
         if (AnimationKey != other.AnimationKey || EndPortalSurface != other.EndPortalSurface ||

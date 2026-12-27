@@ -175,6 +175,7 @@ public class SceneObject
     private mat4 _evaluatedWorldMatrix;
     private mat4 _evaluatedWorldMatrixNoPivot;
     private bool _evaluatedVisibility;
+    private bool _bevelWasActive;
 
     // Public transform fields can change without notifications, so reuse is bounded
     // to explicit renderer read phases, never an entire editor frame or idle period.
@@ -1667,12 +1668,22 @@ public class SceneObject
 
     internal void UpdateBevelGeometry()
     {
-        SceneModifier? modifier = Modifiers.FirstOrDefault(item => item.Type == SceneModifierType.Bevel && item.Enabled);
+        SceneModifier? modifier = null;
+        for (int i = 0; i < Modifiers.Count; i++)
+        {
+            var candidate = Modifiers[i];
+            if (candidate.Type != SceneModifierType.Bevel || !candidate.Enabled) continue;
+            modifier = candidate;
+            break;
+        }
         if (modifier == null)
         {
+            if (!_bevelWasActive) return;
             foreach (Mesh mesh in Visuals) mesh.SetBevelGeometry(null, 0);
+            _bevelWasActive = false;
             return;
         }
+        _bevelWasActive = true;
 
         string? objectReason = null;
         if (Modifiers.Any(item => item.Type == SceneModifierType.Cloth && item.Enabled))

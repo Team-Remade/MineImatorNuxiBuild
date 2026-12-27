@@ -34,6 +34,8 @@ public partial class Mesh : IDisposable
 
     private uint _vbo, _ebo, _vao, _skinVbo;
     private Shader _shader;
+    private Shader? _graphShader, _noGraphShader;
+    public static bool ShaderSpecializationEnabled = true;
     private int _shadowGeometryVersion;
     private BevelSourceGeometry? _bevelSourceGeometry;
     private BevelGeometryData? _bevelGeneratedGeometry;
@@ -341,9 +343,9 @@ public partial class Mesh : IDisposable
     internal (bool ignoresDepth, bool translucent, float depth, float distance, int index) GetRenderSortKey(
         mat4 model, vec3 cameraPosition, float depth, int index)
     {
-        vec3 center = (model * new vec4(BoundingSphereCenter, 1f)).xyz;
-        return (DepthWriteDisabled, RequiresTranslucentPass, depth,
-            RequiresTranslucentPass ? -(center - cameraPosition).LengthSqr : 0f, index);
+        bool translucent = RequiresTranslucentPass;
+        float distance = translucent ? -((model * new vec4(BoundingSphereCenter, 1f)).xyz - cameraPosition).LengthSqr : 0f;
+        return (DepthWriteDisabled, translucent, depth, distance, index);
     }
 
     internal (vec3 center, float radius) GetShadowBounds()
@@ -1759,6 +1761,8 @@ public partial class Mesh : IDisposable
     {
         var instances = _pendingInstances;
         _pendingInstances = null;
+        var combinedGeometry = _pendingCombinedGeometry;
+        _pendingCombinedGeometry = null;
         if (Vertices.Count == 0) return;
         if (_vao == 0)
         {
@@ -1766,12 +1770,17 @@ public partial class Mesh : IDisposable
             return;
         }
         // Veldrid also uploads compatibility geometry; only a GL scene draw needs this driver program.
-        if (_shader == null)
+        bool needsGraphShader = !ShaderSpecializationEnabled || CustomShader is { Enabled: true } || UsesScreenSpaceOptics;
+        var selectedShader = needsGraphShader ? _graphShader : _noGraphShader;
+        if (selectedShader == null)
         {
             var shader = new Shader(_gl);
-            shader.CompileShader("simple.vert", "simple.frag");
-            _shader = shader;
+            shader.CompileShader("simple.vert", "simple.frag", excludeShaderGraphs: !needsGraphShader);
+            if (needsGraphShader) _graphShader = shader;
+            else _noGraphShader = shader;
+            selectedShader = shader;
         }
+        _shader = selectedShader;
 
         // Apply any pending shape-key weight changes to the GPU VBO before drawing.
         if (HasShapeKeys)
@@ -2006,13 +2015,16 @@ public partial class Mesh : IDisposable
         }
 
         // Shape keys rewrite buffers through the bound vertex array, so they never reuse the tracked binding.
-        if (!reuse || _batchVao != _vao || HasShapeKeys)
+        uint drawVao = combinedGeometry?.Vao ?? _vao;
+        if (!reuse || _batchVao != drawVao || HasShapeKeys)
         {
-            _gl.BindVertexArray(_vao);
-            _batchVao = reuse ? _vao : 0;
+            _gl.BindVertexArray(drawVao);
+            _batchVao = reuse ? drawVao : 0;
         }
 
-        if (instances != null)
+        if (combinedGeometry != null)
+            combinedGeometry.Draw();
+        else if (instances != null)
         {
             DrawInstanced(instances);
             SetUniformBool("uUseInstancing", false);
@@ -2978,6 +2990,8 @@ public partial class Mesh : IDisposable
 
     public void Dispose()
     {
+        _combinedGeometry?.Dispose();
+        _combinedGeometry = null;
         if (_vao != 0) _gl.DeleteVertexArrays(1, in _vao);
         if (_vbo != 0) _gl.DeleteBuffers(1, in _vbo);
         if (_ebo != 0) _gl.DeleteBuffers(1, in _ebo);

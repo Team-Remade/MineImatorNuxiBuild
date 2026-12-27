@@ -3,6 +3,7 @@
 layout (location = 0) in vec3 aPos;
 layout (location = 1) in vec3 aNormal;
 layout (location = 2) in vec2 aTexCoord;
+#ifndef NX_VELDRID_STATIC_GEOMETRY
 layout (location = 3) in ivec4 aBoneIndices;
 layout (location = 4) in vec4 aBoneWeights;
 
@@ -25,10 +26,12 @@ layout (location = 7) in vec4 aInstanceM2;
 layout (location = 8) in vec4 aInstanceM3;
 layout (location = 9) in float aBendSourceSegmentPosition;
 #endif
+#endif
 
 uniform mat4  uMVP;
 uniform mat4  uViewProj;
 uniform mat4  uModel;
+uniform mat4  uNormalMatrix;
 uniform vec2  uTexOffset;
 uniform float uTexScaleV;
 uniform vec2  uTexUvOffset;
@@ -100,6 +103,7 @@ out vec3 vShaderPosition;
 out vec2 vTexCoord;
 out vec4 vShadowCoord;
 
+#ifndef NX_VELDRID_STATIC_GEOMETRY
 float bendComponent(vec3 value, int axis) {
     return axis == 0 ? value.x : axis == 1 ? value.y : value.z;
 }
@@ -152,6 +156,7 @@ void applyBend(inout vec3 position, inout vec3 normal) {
     position = uBendPivot + rotation * (scale * (localPosition - uBendPivot)) + uBendShapePosition;
     normal = normalize(rotation * (scale * normal));
 }
+#endif
 
 vec2 applyUvTransform(vec2 uv)
 {
@@ -172,13 +177,24 @@ void main() {
 #ifndef NX_VELDRID_NO_SHADER_GRAPH
     vShaderPosition = aPos;
 #endif
+#ifdef NX_VELDRID_STATIC_GEOMETRY
+    mat4 modelMat = uModel;
+#else
     mat4 modelMat = uUseInstancing
         ? mat4(aInstanceM0, aInstanceM1, aInstanceM2, aInstanceM3)
         : uModel;
+#endif
 #ifdef NX_VELDRID_INSTANCED
     mat4 instanceMvp = mat4(aInstanceMvp0, aInstanceMvp1, aInstanceMvp2, aInstanceMvp3);
 #endif
 
+#ifdef NX_VELDRID_STATIC_GEOMETRY
+    vec3 bentPosition = aPos;
+    vec3 bentNormal = aNormal;
+    vec2 transformedUv = applyUvTransform(aTexCoord);
+    vec4 pos = vec4(bentPosition, 1.0);
+    vec3 normal = bentNormal;
+#else
     vec3 bentPosition = aPos;
     vec3 bentNormal = aNormal;
     applyBend(bentPosition, bentNormal);
@@ -225,13 +241,24 @@ void main() {
 
     normal = windNormal(pos, normal, aTexCoord);
     pos = windPosition(pos, aTexCoord);
+#endif
     vec4 worldPos   = modelMat * pos;
     vFragPos        = worldPos.xyz;
+#ifdef NX_VELDRID_STATIC_GEOMETRY
+    vNormal         = normalize(mat3(uNormalMatrix) * normal);
+#else
     vNormal         = normalize(mat3(transpose(inverse(modelMat))) * normal);
+#endif
     vTexCoord       = transformedUv;
+#ifdef NX_VELDRID_FAST_PREVIEW
+    vShadowCoord    = vec4(0.0);
+#else
     vShadowCoord    = uLightSpaceMatrix * worldPos;
+#endif
 #ifdef NX_VELDRID_INSTANCED
     gl_Position     = uUseInstancing ? instanceMvp * pos : uMVP * pos;
+#elif defined(NX_VELDRID_STATIC_GEOMETRY)
+    gl_Position     = uMVP * pos;
 #else
     gl_Position     = uUseInstancing ? uViewProj * worldPos : uMVP * pos;
 #endif

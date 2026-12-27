@@ -17,6 +17,7 @@ internal static partial class Program
         var viewport = oracle.Viewport;
         bool previousInstancing = Mesh.InstancingEnabled;
         bool previousReorder = Mesh.InstancingReorder;
+        bool previousGeometryBatching = Mesh.GeometryBatchingEnabled;
         var camera = new Camera { Target = vec3.Zero, Pitch = 0.15f, Yaw = 0f, Distance = 4f };
         var sceneCamera = new CameraSceneObject { Near = 0.1f, Far = 30f, Fov = 48f };
         using var cubeA = new CubeMesh(oracle.Gl) { Unlit = true, DoubleSided = true, Albedo = new vec3(0.9f, 0.2f, 0.15f) };
@@ -43,10 +44,11 @@ internal static partial class Program
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         uint target = (uint)typeof(Viewport).GetField("_colorTex", flags)!.GetValue(viewport)!;
         byte[] Render(bool instancing, float shift, bool reorder = false, bool interleaved = false,
-            bool highQuality = false)
+            bool highQuality = false, bool geometryBatching = true)
         {
             Mesh.InstancingEnabled = instancing;
             Mesh.InstancingReorder = reorder;
+            Mesh.GeometryBatchingEnabled = geometryBatching;
             cubeLeft.Position = new vec3((interleaved ? -1.1f : -0.55f) - shift, 0f, 0f);
             cubeRight.Position = new vec3((interleaved ? 1.1f : 0.55f) + shift, 0f, interleaved ? -0.4f : 0f);
             differentMaterial.Position = interleaved ? new vec3(0f, 0f, -0.3f) : new vec3(-0.55f, 0f, 0f);
@@ -100,11 +102,64 @@ internal static partial class Program
                 "Full-quality native instance shader preserves indexed and non-indexed mesh pixels");
             Equal(2, renderer.NativeInstancedDrawCalls, "Full-quality rendering submits both compatible groups as instances");
             Equal(4, renderer.NativeInstancedMeshes, "Full-quality batches keep the differing material separate");
+
+            triangleA.Albedo = cubeA.Albedo;
+            triangleA.TexCoords.AddRange([vec2.Zero, new vec2(1f, 0f), new vec2(0.5f, 1f)]);
+            triangleA.Upload();
+            triangleA.SortDepth = -1f;
+            viewport.SceneObjects.Clear();
+            viewport.SceneObjects.AddRange([triangleLeft, cubeLeft, cubeRight]);
+            byte[] sameMaterialBaseline = Render(false, 0f);
+            byte[] sameMaterialInstanced = Render(true, 0f);
+            Check(sameMaterialBaseline.SequenceEqual(sameMaterialInstanced),
+                "Switching between individual and instanced programs binds identical materials to each program");
+            Equal(1, renderer.NativeInstancedDrawCalls, "The same-material scene includes both individual and instanced draws");
+
+            triangleA.IsTranslucent = true;
+            triangleB.IsTranslucent = true;
+            triangleA.Alpha = triangleB.Alpha = 0.7f;
+            triangleB.Albedo = triangleA.Albedo;
+            triangleB.TexCoords.AddRange([vec2.Zero, new vec2(1f, 0f), new vec2(0.5f, 1f)]);
+            triangleB.Vertices[0] += new vec3(0.08f, 0f, -0.1f);
+            triangleB.Vertices[1] += new vec3(0.08f, 0f, -0.1f);
+            triangleB.Vertices[2] += new vec3(0.08f, 0f, -0.1f);
+            triangleB.Indices = [0, 2, 1];
+            triangleB.Upload();
+            var combinedA = new SceneObject();
+            var combinedB = new SceneObject();
+            combinedA.Visuals.Add(triangleA);
+            combinedB.Visuals.Add(triangleB);
+            viewport.SceneObjects.Clear();
+            viewport.SceneObjects.AddRange([combinedA, combinedB]);
+            int combinedDraws = renderer.NativeCombinedDrawCalls;
+            byte[] separateGeometry = Render(false, 0f, geometryBatching: false);
+            byte[] batchedGeometry = Render(false, 0f);
+            Check(separateGeometry.SequenceEqual(batchedGeometry),
+                "Order-preserving native geometry batching matches separate translucent indexed and non-indexed draws");
+            Equal(combinedDraws + 1, renderer.NativeCombinedDrawCalls,
+                "Compatible same-transform meshes submit as one native geometry draw");
+            Equal(2, renderer.NativeCombinedMeshes, "The native geometry draw retains both source meshes");
+
+            triangleB.Vertices[0] += new vec3(0f, 0.1f, 0f);
+            triangleB.Upload();
+            byte[] changedSeparateGeometry = Render(false, 0f, geometryBatching: false);
+            byte[] changedBatchedGeometry = Render(false, 0f);
+            Check(changedSeparateGeometry.SequenceEqual(changedBatchedGeometry),
+                "Native combined geometry refreshes after a source mesh changes");
+            Equal(combinedDraws + 2, renderer.NativeCombinedDrawCalls,
+                "Changed source geometry still uses one refreshed combined draw");
+
+            viewport.SceneObjects.Remove(combinedB);
+            int drawsAfterRemoval = renderer.NativeCombinedDrawCalls;
+            Render(false, 0f);
+            Equal(drawsAfterRemoval, renderer.NativeCombinedDrawCalls,
+                "Removing a source mesh stops using the stale combined draw");
         }
         finally
         {
             Mesh.InstancingEnabled = previousInstancing;
             Mesh.InstancingReorder = previousReorder;
+            Mesh.GeometryBatchingEnabled = previousGeometryBatching;
             viewport.SceneObjects.Clear();
         }
     }

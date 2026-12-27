@@ -20,6 +20,8 @@ internal static partial class Program
         var previous = ImGui.GetCurrentContext();
         var context = ImGui.CreateContext();
         bool instancing = Mesh.InstancingEnabled, reorder = Mesh.InstancingReorder, stateReuse = Mesh.BatchStateReuse;
+        bool geometryBatching = Mesh.GeometryBatchingEnabled;
+        bool specialization = Mesh.ShaderSpecializationEnabled;
         try
         {
             var io = ImGui.GetIO();
@@ -69,10 +71,12 @@ internal static partial class Program
                     gl.GetTexImage(GLEnum.Texture2D, 0, GLEnum.Rgba, GLEnum.UnsignedByte, data);
                 return pixels;
             }
-            (byte[] Pixels, double Draws, double Meshes) Render(bool enabled, bool allowReorder)
+            (byte[] Pixels, double Draws, double Meshes, double CombinedDraws, double CombinedMeshes) Render(
+                bool enabled, bool allowReorder, bool combineGeometry = false)
             {
                 Mesh.InstancingEnabled = enabled;
                 Mesh.InstancingReorder = allowReorder;
+                Mesh.GeometryBatchingEnabled = combineGeometry;
                 var profiler = FrameProfiler.Shared;
                 bool wasEnabled = profiler.Enabled;
                 profiler.StartCapture(1, "Instancing regression");
@@ -84,7 +88,8 @@ internal static partial class Program
                 var counters = profiler.GetCaptureSummary().Counters;
                 double Counter(ProfileCounter counter) => counters.Where(c => c.Counter == counter).Select(c => c.MeanValue).FirstOrDefault();
                 return (Read(preview.ColorTexture), Counter(ProfileCounter.InstancedDrawCalls),
-                    Counter(ProfileCounter.InstancedMeshes));
+                    Counter(ProfileCounter.InstancedMeshes), Counter(ProfileCounter.CombinedGeometryDrawCalls),
+                    Counter(ProfileCounter.CombinedGeometryMeshes));
             }
             int Covered(byte[] pixels) => Enumerable.Range(0, pixels.Length / 4).Count(i => pixels[i * 4 + 3] == 255);
 
@@ -144,6 +149,55 @@ internal static partial class Program
             Mesh.BatchStateReuse = true;
             Check(!fullState.Pixels.SequenceEqual(changedFull.Pixels), "The edited materials change the image");
             Check(changedFull.Pixels.SequenceEqual(changedReused.Pixels), "Edited materials render the same pixels with reuse");
+            Mesh.ShaderSpecializationEnabled = false;
+            var graphCapable = Render(false, false);
+            Mesh.ShaderSpecializationEnabled = true;
+            var graphFree = Render(false, false);
+            Check(graphCapable.Pixels.SequenceEqual(graphFree.Pixels),
+                "Graph-free shaders preserve PBR, emission and mixed-material pixels");
+            Mesh.ShaderSpecializationEnabled = false;
+            Check(graphCapable.Pixels.SequenceEqual(Render(false, false).Pixels),
+                "Returning to the graph-capable program restores its material and texture bindings");
+            Mesh.ShaderSpecializationEnabled = true;
+
+            Build(i => i == 4 ? blue : red, 9);
+            var combinedObject = new SceneObject();
+            for (int i = 0; i < meshes.Count; i++)
+            {
+                var cube = meshes[i];
+                vec3 offset = viewport.SceneObjects[i].Position;
+                for (int vertex = 0; vertex < cube.Vertices.Count; vertex++)
+                    cube.Vertices[vertex] += offset;
+                cube.SortDepth = i;
+                cube.Alpha = 0.65f;
+                // Exercise both indexed and non-indexed geometry in the same ordered draw.
+                if (i % 2 == 0)
+                    cube.Indices = Enumerable.Range(0, cube.Vertices.Count).Select(index => (uint)index).ToArray();
+                cube.Upload();
+                combinedObject.Visuals.Add(cube);
+            }
+            viewport.SceneObjects.Clear();
+            viewport.SceneObjects.Add(combinedObject);
+            var separateGeometry = Render(false, false);
+            var combinedGeometry = Render(false, false, combineGeometry: true);
+            Check(separateGeometry.Pixels.SequenceEqual(combinedGeometry.Pixels),
+                "Joined geometry preserves indexed/non-indexed pixels and partial alpha");
+            Equal(2.0, combinedGeometry.CombinedDraws, "A material change separates geometry into two joined runs");
+            Equal(8.0, combinedGeometry.CombinedMeshes, "Eight same-transform meshes join geometry draws");
+            meshes[1].Vertices[0] += new vec3(0f, 1.2f, 0f);
+            meshes[1].Upload();
+            var editedCombined = Render(false, false, combineGeometry: true);
+            var editedSeparate = Render(false, false);
+            Check(!separateGeometry.Pixels.SequenceEqual(editedSeparate.Pixels), "An uploaded geometry edit changes pixels");
+            Check(editedCombined.Pixels.SequenceEqual(editedSeparate.Pixels), "Geometry edits invalidate the joined GPU buffer");
+            meshes[1].Albedo = blue;
+            var materialCombined = Render(false, false, combineGeometry: true);
+            var materialSeparate = Render(false, false);
+            Check(materialCombined.Pixels.SequenceEqual(materialSeparate.Pixels), "Material edits split cached geometry runs");
+            combinedObject.Visuals.Remove(meshes[2]);
+            var removedCombined = Render(false, false, combineGeometry: true);
+            var removedSeparate = Render(false, false);
+            Check(removedCombined.Pixels.SequenceEqual(removedSeparate.Pixels), "Removing a source mesh rebuilds joined geometry");
 
             // Every setting that reaches the GPU must stop two meshes from sharing a draw.
             Build(_ => red, 2);
@@ -217,6 +271,8 @@ internal static partial class Program
             Mesh.InstancingEnabled = instancing;
             Mesh.InstancingReorder = reorder;
             Mesh.BatchStateReuse = stateReuse;
+            Mesh.GeometryBatchingEnabled = geometryBatching;
+            Mesh.ShaderSpecializationEnabled = specialization;
             ImGui.DestroyContext(context);
             ImGui.SetCurrentContext(previous);
             glContext!.Dispose();

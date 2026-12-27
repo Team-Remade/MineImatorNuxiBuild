@@ -10,6 +10,7 @@ internal static class VeldridRasterShaderSources
         yield return ("Scene", scene.Vertex, scene.Fragment);
         foreach (BuiltInRasterShader shader in BuiltInRasterShaderCatalog.RasterShaders)
         {
+            if (shader.ExcludeShaderGraphs) continue; // Native scene shaders already exclude graphs.
             string vertexName = shader.VertexShader;
             string fragmentName = shader.FragmentShader;
             bool remapClipZ = vertexName is "billboard.vert" or "gizmo.vert" or "lightring.vert" or "pick.vert" or
@@ -27,6 +28,16 @@ internal static class VeldridRasterShaderSources
                         disableShaderGraphs: true, defines: ["NX_VELDRID_FAST_PREVIEW"]);
                     yield return ($"{vertexName}/{fragmentName} fast preview (flip Y: {flipClipY})",
                         fastPreview.VertexSource, fastPreview.FragmentSource);
+
+                    var staticScene = VeldridGlslAdapter.Adapt(vertexSource, fragmentSource, flipClipY, remapClipZ,
+                        disableShaderGraphs: true, defines: ["NX_VELDRID_STATIC_GEOMETRY"]);
+                    yield return ($"{vertexName}/{fragmentName} static scene (flip Y: {flipClipY})",
+                        staticScene.VertexSource, staticScene.FragmentSource);
+
+                    var staticFastPreview = VeldridGlslAdapter.Adapt(vertexSource, fragmentSource, flipClipY, remapClipZ,
+                        disableShaderGraphs: true, defines: ["NX_VELDRID_FAST_PREVIEW", "NX_VELDRID_STATIC_GEOMETRY"]);
+                    yield return ($"{vertexName}/{fragmentName} static fast preview (flip Y: {flipClipY})",
+                        staticFastPreview.VertexSource, staticFastPreview.FragmentSource);
 
                     var instanced = VeldridGlslAdapter.Adapt(vertexSource, fragmentSource, flipClipY, remapClipZ,
                         disableShaderGraphs: true, defines: ["NX_VELDRID_INSTANCED"]);
