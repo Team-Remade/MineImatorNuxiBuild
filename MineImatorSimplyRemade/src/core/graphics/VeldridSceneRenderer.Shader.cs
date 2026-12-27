@@ -11,6 +11,8 @@ public sealed partial class VeldridSceneRenderer
     private const int NativePointLightCount = 32;
     private VeldridFullscreenPass? _nativeScenePass;
     private VeldridFullscreenPass? _nativeFastPreviewPass;
+    private VeldridFullscreenPass? _nativeInstancedScenePass;
+    private VeldridFullscreenPass? _nativeInstancedFastPreviewPass;
     private DeviceBuffer? _nativeSceneDataBuffer;
     private Texture? _nativeEmptyCube;
     private TextureView? _nativeEmptyCubeView;
@@ -45,6 +47,18 @@ public sealed partial class VeldridSceneRenderer
             _nativeFastPreviewPass = new VeldridFullscreenPass(_device, "simple.frag", "simple.vert",
                 VeldridVertex.LayoutDescription, disableShaderGraphs: true, remapClipZ: true,
                 defines: ["NX_VELDRID_FAST_PREVIEW"]);
+            var instanceLayouts = new[]
+            {
+                VeldridInstanceTransform.LayoutDescription,
+                VeldridVertex.InstancedBendLayoutDescription
+            };
+            _nativeInstancedScenePass = new VeldridFullscreenPass(_device, "simple.frag", "simple.vert",
+                VeldridVertex.InstancedBaseLayoutDescription, disableShaderGraphs: true, remapClipZ: true,
+                defines: ["NX_VELDRID_INSTANCED"], additionalVertexLayouts: instanceLayouts);
+            _nativeInstancedFastPreviewPass = new VeldridFullscreenPass(_device, "simple.frag", "simple.vert",
+                VeldridVertex.InstancedBaseLayoutDescription, disableShaderGraphs: true, remapClipZ: true,
+                defines: ["NX_VELDRID_INSTANCED", "NX_VELDRID_FAST_PREVIEW"],
+                additionalVertexLayouts: instanceLayouts);
             _nativeSceneDataBuffer = _device.ResourceFactory.CreateBuffer(new BufferDescription(
                 (uint)System.Runtime.CompilerServices.Unsafe.SizeOf<SceneUniformData>(),
                 BufferUsage.UniformBuffer | BufferUsage.Dynamic));
@@ -55,6 +69,10 @@ public sealed partial class VeldridSceneRenderer
         }
         catch
         {
+            _nativeInstancedFastPreviewPass?.Dispose();
+            _nativeInstancedFastPreviewPass = null;
+            _nativeInstancedScenePass?.Dispose();
+            _nativeInstancedScenePass = null;
             _nativeFastPreviewPass?.Dispose();
             _nativeFastPreviewPass = null;
             _nativeEmptyCubeView?.Dispose();
@@ -137,13 +155,13 @@ public sealed partial class VeldridSceneRenderer
         _hasDraws = true;
     }
 
-    private void BindSceneFrameState(VeldridFullscreenPass pass)
+    private void BindSceneFrameState(VeldridFullscreenPass pass, bool useInstancing = false)
     {
         using (FrameProfiler.Shared.Measure(ProfileStage.VeldridSceneFrameBinding))
         {
             pass.SetUniformBlock("SceneData", _nativeSceneDataBuffer!);
             pass.Set("uViewProj", _viewProjection);
-            pass.Set("uUseInstancing", false);
+            pass.Set("uUseInstancing", useInstancing);
             pass.Set("uBendSharp", false);
             pass.Set("uSSSEnabled", Mesh.SssEnabled);
             pass.Set("uSSSBlurSamples", Mesh.SssBlurSamples);
@@ -449,6 +467,10 @@ public sealed partial class VeldridSceneRenderer
         _nativeScenePass = null;
         _nativeFastPreviewPass?.Dispose();
         _nativeFastPreviewPass = null;
+        _nativeInstancedScenePass?.Dispose();
+        _nativeInstancedScenePass = null;
+        _nativeInstancedFastPreviewPass?.Dispose();
+        _nativeInstancedFastPreviewPass = null;
         _nativeEmptyCubeView?.Dispose();
         _nativeEmptyCubeView = null;
         _nativeEmptyCube?.Dispose();

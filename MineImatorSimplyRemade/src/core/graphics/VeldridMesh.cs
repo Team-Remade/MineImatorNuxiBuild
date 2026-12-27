@@ -31,6 +31,49 @@ public struct VeldridVertex
         new VertexElementDescription("InstanceM3", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4),
         new VertexElementDescription("BendSourceSegmentPosition", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float1)
     );
+
+    private static readonly uint VertexStride = (uint)Marshal.SizeOf<VeldridVertex>();
+
+    internal static readonly VertexLayoutDescription InstancedBaseLayoutDescription = new(VertexStride, 0,
+        new VertexElementDescription("Position", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float3, 0),
+        new VertexElementDescription("Normal", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float3, 12),
+        new VertexElementDescription("TexCoord", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float2, 24),
+        new VertexElementDescription("BoneIndices", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Int4, 32),
+        new VertexElementDescription("BoneWeights", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4, 48));
+
+    internal static readonly VertexLayoutDescription InstancedBendLayoutDescription = new(VertexStride, 0,
+        new VertexElementDescription("BendSourceSegmentPosition", VertexElementSemantic.TextureCoordinate,
+            VertexElementFormat.Float1, 128));
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct VeldridInstanceTransform
+{
+    public vec4 Model0, Model1, Model2, Model3;
+    public vec4 Mvp0, Mvp1, Mvp2, Mvp3;
+
+    public static readonly VertexLayoutDescription LayoutDescription = new(
+        (uint)Marshal.SizeOf<VeldridInstanceTransform>(), 1,
+        new VertexElementDescription("InstanceModel0", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4, 0),
+        new VertexElementDescription("InstanceModel1", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4, 16),
+        new VertexElementDescription("InstanceModel2", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4, 32),
+        new VertexElementDescription("InstanceModel3", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4, 48),
+        new VertexElementDescription("InstanceMvp0", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4, 64),
+        new VertexElementDescription("InstanceMvp1", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4, 80),
+        new VertexElementDescription("InstanceMvp2", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4, 96),
+        new VertexElementDescription("InstanceMvp3", VertexElementSemantic.TextureCoordinate, VertexElementFormat.Float4, 112));
+
+    public static VeldridInstanceTransform FromMatrices(mat4 model, mat4 mvp) => new()
+    {
+        Model0 = new vec4(model.m00, model.m01, model.m02, model.m03),
+        Model1 = new vec4(model.m10, model.m11, model.m12, model.m13),
+        Model2 = new vec4(model.m20, model.m21, model.m22, model.m23),
+        Model3 = new vec4(model.m30, model.m31, model.m32, model.m33),
+        Mvp0 = new vec4(mvp.m00, mvp.m01, mvp.m02, mvp.m03),
+        Mvp1 = new vec4(mvp.m10, mvp.m11, mvp.m12, mvp.m13),
+        Mvp2 = new vec4(mvp.m20, mvp.m21, mvp.m22, mvp.m23),
+        Mvp3 = new vec4(mvp.m30, mvp.m31, mvp.m32, mvp.m33)
+    };
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -161,6 +204,25 @@ public class VeldridMesh : IDisposable
         }
         cl.SetVertexBuffer(instanceSlot, instanceBuffer);
 
+        if (IsIndexed && IndexBuffer != null)
+        {
+            cl.SetIndexBuffer(IndexBuffer, IndexFormat.UInt32);
+            cl.DrawIndexed(IndexCount, instanceCount, 0, 0, instanceStart);
+        }
+        else
+        {
+            cl.Draw(VertexCount, instanceCount, 0, instanceStart);
+        }
+    }
+
+    internal void DrawInstancedScene(CommandList cl, DeviceBuffer instanceBuffer, uint instanceCount, uint instanceStart)
+    {
+        if (VertexBuffer == null || VertexCount == 0 || instanceCount == 0) return;
+
+        cl.SetVertexBuffer(0, VertexBuffer);
+        cl.SetVertexBuffer(1, instanceBuffer);
+        // The last vertex-layout slot reads the bend coordinate from the regular vertex stream.
+        cl.SetVertexBuffer(2, VertexBuffer);
         if (IsIndexed && IndexBuffer != null)
         {
             cl.SetIndexBuffer(IndexBuffer, IndexFormat.UInt32);

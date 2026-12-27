@@ -97,6 +97,7 @@ public partial class Viewport
                 gl.Enable(GLEnum.DepthTest);
                 gl.Enable(GLEnum.ScissorTest);
                 gl.Disable(GLEnum.CullFace);
+                var casters = CollectShadowCasters(objects, SceneRenderMode.Rendered);
                 for (int i = 0; i < lights.Count; i++)
                 {
                     vec4 direction = lights.DirectionAndShadowSlot(i);
@@ -107,11 +108,12 @@ public partial class Viewport
                     gl.Viewport(x, 0, (uint)size, (uint)size);
                     gl.Scissor(x, 0, (uint)size, (uint)size);
                     mat4 matrix = _customFillShadowMatrices[slot - 1];
+                    var visibleCasters = casters.Select(matrix);
                     RenderShadowPassWithOptionalTransparency(_customFillShadowFbo, GLEnum.Texture2D,
                         _customFillShadowColor, transparent, () =>
                         {
                             using var batch = Mesh.BeginRenderBatch(gl);
-                            RenderShadowCasters(objects, matrix, shader, SceneRenderMode.Rendered);
+                            DrawShadowCasters(visibleCasters, matrix, shader, casters);
                         });
                 }
 

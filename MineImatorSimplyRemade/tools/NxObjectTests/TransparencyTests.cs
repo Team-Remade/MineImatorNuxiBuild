@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
@@ -18,6 +19,72 @@ using StbImageSharp;
 
 internal static partial class Program
 {
+    private static void ShadowTraversalSelection()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var viewport = new Viewport();
+        var root = ShadowObject("root", vec3.Zero);
+        Mesh rootMesh = AddShadowMesh(root);
+        var child = ShadowObject("child", vec3.Zero);
+        Mesh childMesh = AddShadowMesh(child);
+        root.AddChild(child);
+        var secondRoot = ShadowObject("second", vec3.Zero);
+        Mesh secondMesh = AddShadowMesh(secondRoot);
+        var outsideFrustum = ShadowObject("outside", new vec3(3f, 0f, 0f));
+        AddShadowMesh(outsideFrustum);
+        var outOfRange = ShadowObject("range", new vec3(0.8f, 0f, 0f));
+        Mesh rangeMesh = AddShadowMesh(outOfRange);
+        var noShadow = ShadowObject("no shadow", vec3.Zero);
+        noShadow.CastShadow = false;
+        AddShadowMesh(noShadow);
+        var pickOnly = ShadowObject("pick only", vec3.Zero);
+        Mesh pickMesh = AddShadowMesh(pickOnly);
+        pickMesh.PickOnly = true;
+        viewport.SceneObjects.AddRange([root, secondRoot, outsideFrustum, outOfRange, noShadow, pickOnly]);
+
+        MethodInfo collect = typeof(Viewport).GetMethod("CollectShadowCasters", flags)!;
+        object BuildSet() => collect.Invoke(viewport,
+            [viewport.SceneObjects, Enum.Parse(collect.GetParameters()[1].ParameterType, "Rendered")])!;
+        IList Select(object casterSet, vec3? light = null, float range = 0f)
+        {
+            MethodInfo select = casterSet.GetType().GetMethod("Select")!;
+            return (IList)select.Invoke(casterSet, [mat4.Identity, light, range])!;
+        }
+        Mesh SelectedMesh(IList selected, int index) =>
+            (Mesh)selected[index]!.GetType().GetProperty("Mesh")!.GetValue(selected[index])!;
+
+        object firstSet = BuildSet();
+        IList selected = Select(firstSet);
+        Equal(4, selected.Count, "Frustum selection keeps only eligible casters in traversal order");
+        Check(ReferenceEquals(rootMesh, SelectedMesh(selected, 0)), "Parent caster stays before child caster");
+        Check(ReferenceEquals(childMesh, SelectedMesh(selected, 1)), "Child caster follows its parent");
+        Check(ReferenceEquals(secondMesh, SelectedMesh(selected, 2)), "Next root preserves scene order");
+        Check(ReferenceEquals(rangeMesh, SelectedMesh(selected, 3)), "In-frustum point-range candidate is retained");
+
+        IList pointSelected = Select(firstSet, vec3.Zero, 0.5f);
+        Equal(3, pointSelected.Count, "Point-light range filtering removes distant spheres");
+        Check(!pointSelected.Cast<object>().Any(item => ReferenceEquals(rangeMesh,
+            item.GetType().GetProperty("Mesh")!.GetValue(item))), "Out-of-range mesh is excluded");
+
+        outsideFrustum.Position = vec3.Zero;
+        IList rebuilt = Select(BuildSet());
+        Equal(5, rebuilt.Count, "Rebuilding prepared casters observes a changed object transform");
+    }
+
+    private static SceneObject ShadowObject(string name, vec3 position) => new()
+    {
+        Name = name,
+        Position = position,
+        PivotOffset = vec3.Zero
+    };
+
+    private static Mesh AddShadowMesh(SceneObject owner)
+    {
+        var mesh = new Mesh(null!) { BoundingSphereCenter = vec3.Zero, BoundingSphereRadius = 0.1f };
+        owner.AddMesh(mesh);
+        return mesh;
+    }
+
     private static void TransparencySettings(Fixture fixture)
     {
         var defaults = JsonSerializer.Deserialize("{}", AppJsonContext.Default.ProjectRenderSettings)!;

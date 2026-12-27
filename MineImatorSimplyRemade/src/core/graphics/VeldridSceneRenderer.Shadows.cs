@@ -12,6 +12,7 @@ public sealed partial class VeldridSceneRenderer
     private ShadowTarget? _directionalShadow, _fillShadow;
     private readonly mat4[] _fillShadowMatrices = new mat4[FillLightUniforms.ShadowCapacity];
     private readonly ShadowTarget?[] _pointShadows = new ShadowTarget?[8];
+    private readonly List<List<(Mesh Mesh, mat4 Model, bool CullFrontFaces)>> _shadowCastersByTile = new();
     private bool _hasDirectionalShadow, _hasFillShadow;
     private int _pointShadowCount;
     private bool _usedDirectional, _usedFill;
@@ -125,6 +126,19 @@ public sealed partial class VeldridSceneRenderer
         var framebuffer = target.Faces[face];
         _commands.SetFramebuffer(framebuffer);
         if (framebuffer.ColorTargets.Count > 0) _commands.ClearColorTarget(0, RgbaFloat.White);
+        if (target.Transparent)
+        {
+            while (_shadowCastersByTile.Count < tiles.Length)
+                _shadowCastersByTile.Add(new List<(Mesh Mesh, mat4 Model, bool CullFrontFaces)>());
+            for (int tile = 0; tile < tiles.Length; tile++)
+            {
+                var selected = _shadowCastersByTile[tile];
+                selected.Clear();
+                mat4 matrix = tiles[tile];
+                visitCasters(matrix, (mesh, model) => selected.Add((mesh, model, mesh.CullFrontFaces)));
+            }
+        }
+
         for (int channel = 0; channel < (target.Transparent ? 3 : 1); channel++)
         {
             _commands.ClearDepthStencil(1f);
@@ -132,8 +146,17 @@ public sealed partial class VeldridSceneRenderer
             {
                 mat4 matrix = tiles[tile];
                 var region = new Viewport(tile * target.Size, 0, target.Size, target.Size, 0, 1);
-                visitCasters(matrix, (mesh, model) => DrawShadowCaster(pass, framebuffer, region, matrix, position,
-                    far, target.Transparent, channel, mesh, model));
+                if (target.Transparent)
+                {
+                    foreach (var (mesh, model, cullFrontFaces) in _shadowCastersByTile[tile])
+                    {
+                        mesh.CullFrontFaces = cullFrontFaces;
+                        DrawShadowCaster(pass, framebuffer, region, matrix, position, far, true, channel, mesh, model);
+                    }
+                }
+                else
+                    visitCasters(matrix, (mesh, model) => DrawShadowCaster(pass, framebuffer, region, matrix, position,
+                        far, false, channel, mesh, model));
             }
         }
     }

@@ -206,12 +206,17 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _fastPreview = fastPreview;
         _lastMaterialUniformMesh = null;
         _hasDraws = false;
+        _instanceTransforms.Clear();
+        NativeInstancedDrawCalls = 0;
+        NativeInstancedMeshes = 0;
         if (Mesh.AnimatedTextureTimelineTimeSeconds == null && Mesh.AdvanceAnimatedTextures)
             _animationTime += Mesh.DeltaTime * Mesh.AnimatedTextureSpeedScale;
         _commands.Begin();
         _recording = true;
         _nativeScenePass?.ClearUniforms();
         _nativeFastPreviewPass?.ClearUniforms();
+        _nativeInstancedScenePass?.ClearUniforms();
+        _nativeInstancedFastPreviewPass?.ClearUniforms();
         _hasDirectionalShadow = _hasFillShadow = false;
         _pointShadowCount = 0;
         recordShadowMaps?.Invoke();
@@ -219,6 +224,10 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         UpdateNativeSceneData(fillLights);
         if (_nativeScenePass is { } scenePass) BindSceneFrameState(scenePass);
         if (_nativeFastPreviewPass is { } fastPreviewPass) BindSceneFrameState(fastPreviewPass);
+        if (_nativeInstancedScenePass is { } instancedScenePass)
+            BindSceneFrameState(instancedScenePass, useInstancing: true);
+        if (_nativeInstancedFastPreviewPass is { } instancedFastPreviewPass)
+            BindSceneFrameState(instancedFastPreviewPass, useInstancing: true);
         _commands.SetFramebuffer(_target!.Framebuffer);
         _commands.SetFullViewports();
         _commands.SetFullScissorRects();
@@ -687,6 +696,7 @@ public sealed partial class VeldridSceneRenderer : IDisposable
                 Stage(_commands, final.ColorTexture);
             }
             else if (destinationGlTexture.HasValue) Stage(_commands, final.ColorTexture);
+            UploadInstanceTransforms();
             _commands.End();
             _recording = false;
             _device.SubmitCommands(_commands, _frameFence);
@@ -726,6 +736,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _submittedProcessor = null;
         _nativeScenePass?.ReleaseFrame();
         _nativeFastPreviewPass?.ReleaseFrame();
+        _nativeInstancedScenePass?.ReleaseFrame();
+        _nativeInstancedFastPreviewPass?.ReleaseFrame();
         ReleaseMaterialFrame();
         _directionalCasters?.ReleaseFrame();
         _pointCasters?.ReleaseFrame();
@@ -857,6 +869,8 @@ public sealed partial class VeldridSceneRenderer : IDisposable
         _shadowSampler.Dispose();
         _frameFence.Dispose();
         _commands.Dispose();
+        _instanceTransformBuffer?.Dispose();
+        _instanceTransformBuffer = null;
         ReleaseFrame();
         foreach (var cached in _staticGeometry.Values) cached.Mesh.Dispose();
         _staticGeometry.Clear();

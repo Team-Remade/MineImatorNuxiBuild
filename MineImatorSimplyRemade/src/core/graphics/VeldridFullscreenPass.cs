@@ -77,7 +77,7 @@ public sealed class VeldridFullscreenPass : IDisposable
 
     private readonly GraphicsDevice _device;
     private readonly bool _remapClipZ;
-    private readonly VertexLayoutDescription? _vertexLayout;
+    private readonly VertexLayoutDescription[] _vertexLayouts;
     private readonly VeldridGlslAdapter.Program _program;
     private readonly Shader[] _shaders;
     private readonly ResourceLayout _layout;
@@ -110,12 +110,13 @@ public sealed class VeldridFullscreenPass : IDisposable
 
     public VeldridFullscreenPass(GraphicsDevice device, string fragmentShader, string vertexShader = "edge.vert",
         VertexLayoutDescription? vertexLayout = null, bool disableShaderGraphs = false, bool remapClipZ = false,
-        IEnumerable<string>? defines = null, Func<string, string>? transform = null)
+        IEnumerable<string>? defines = null, Func<string, string>? transform = null,
+        VertexLayoutDescription[]? additionalVertexLayouts = null)
         : this(device, fragmentShader, VeldridGlslAdapter.Adapt(
                 MineImatorSimplyRemade.core.mdl.Shader.LoadShaderSource(vertexShader),
                 MineImatorSimplyRemade.core.mdl.Shader.LoadShaderSource(fragmentShader),
                 FlipClipY(device ?? throw new ArgumentNullException(nameof(device))), remapClipZ, disableShaderGraphs, defines, transform),
-            null, null, vertexLayout, remapClipZ)
+            null, null, vertexLayout, remapClipZ, additionalVertexLayouts)
     {
     }
 
@@ -124,10 +125,12 @@ public sealed class VeldridFullscreenPass : IDisposable
     /// are loaded using the adapted source fingerprint.
     /// </summary>
     internal VeldridFullscreenPass(GraphicsDevice device, string name, VeldridGlslAdapter.Program program,
-        byte[]? vertexBytecode, byte[]? fragmentBytecode, VertexLayoutDescription? vertexLayout, bool remapClipZ)
+        byte[]? vertexBytecode, byte[]? fragmentBytecode, VertexLayoutDescription? vertexLayout, bool remapClipZ,
+        VertexLayoutDescription[]? additionalVertexLayouts = null)
     {
         _device = device ?? throw new ArgumentNullException(nameof(device));
-        _vertexLayout = vertexLayout;
+        _vertexLayouts = (vertexLayout.HasValue ? new[] { vertexLayout.Value } : [])
+            .Concat(additionalVertexLayouts ?? []).ToArray();
         _remapClipZ = remapClipZ;
         Name = name;
         _program = program;
@@ -379,8 +382,8 @@ public sealed class VeldridFullscreenPass : IDisposable
         Viewport? region = null, PrimitiveTopology topology = PrimitiveTopology.TriangleList, uint vertexStart = 0)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if ((_vertexLayout != null) != (vertexBuffer != null))
-            throw new InvalidOperationException($"Shader '{Name}' {(_vertexLayout != null ? "needs" : "takes no")} a vertex buffer.");
+        if ((_vertexLayouts.Length > 0) != (vertexBuffer != null))
+            throw new InvalidOperationException($"Shader '{Name}' {(_vertexLayouts.Length > 0 ? "needs" : "takes no")} a vertex buffer.");
         int resourceCount = 0;
         if (_program.HasUniforms)
         {
@@ -559,7 +562,7 @@ public sealed class VeldridFullscreenPass : IDisposable
                 depthClipEnabled: _remapClipZ || depthTest || depthWrite, scissorTestEnabled: true),
             PrimitiveTopology = topology,
             ResourceLayouts = [_layout],
-            ShaderSet = new ShaderSetDescription(_vertexLayout is { } layout ? [layout] : Array.Empty<VertexLayoutDescription>(), _shaders),
+            ShaderSet = new ShaderSetDescription(_vertexLayouts, _shaders),
             Outputs = output
         });
         _pipelines.Add(key, pipeline);

@@ -791,6 +791,7 @@ internal static partial class Program
             ("Biome catalog, independent custom colors, project persistence and reset", BiomeSettings),
             ("Opaque leaf defaults, persistence, texture selection and pixels", OpaqueLeavesSettings),
             ("Transparent shadows defaults, project persistence, cache invalidation and ImGui checkbox", TransparentShadowSettings),
+            ("Shadow traversal order, frustum/range filtering and transform refresh", _ => ShadowTraversalSelection()),
             ("Indirect lighting defaults and project persistence", IndirectLightingSettings),
             ("Textured sky defaults, project persistence and background animation", SkySettings),
             ("Transparent background defaults, persistence and MOV extension", TransparencySettings),
@@ -1004,6 +1005,8 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Visibility", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--transparent-shadows", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Transparent shadows ", StringComparison.Ordinal)).ToArray();
+        if (args.Contains("--shadow-traversal", StringComparer.Ordinal))
+            tests = tests.Where(test => test.Name.StartsWith("Shadow traversal ", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--indirect-lighting", StringComparer.Ordinal))
             tests = tests.Where(test => test.Name.StartsWith("Indirect lighting ", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--property-reset", StringComparer.Ordinal))
@@ -1192,6 +1195,8 @@ internal static partial class Program
             tests = tests.Where(test => test.Name.StartsWith("Veldrid GLSL", StringComparison.Ordinal)).ToArray();
         if (args.Contains("--veldrid-post-graphics", StringComparer.Ordinal))
             tests = [("Veldrid post-process effects match their OpenGL references pixel for pixel", VeldridPostGraphics)];
+        if (args.Contains("--veldrid-instancing-graphics", StringComparer.Ordinal))
+            tests = [("Veldrid batches compatible scene meshes without changing pixels", _ => RunVeldridGraphics(VeldridChecks.Instancing))];
         if (args.Contains("--veldrid-overlay-graphics", StringComparer.Ordinal))
             tests = [("Veldrid editor overlays match the OpenGL reference", _ => RunVeldridGraphics(VeldridChecks.Overlays))];
         if (args.Contains("--veldrid-picking-graphics", StringComparer.Ordinal))

@@ -27,6 +27,16 @@ internal static class VeldridRasterShaderSources
                         disableShaderGraphs: true, defines: ["NX_VELDRID_FAST_PREVIEW"]);
                     yield return ($"{vertexName}/{fragmentName} fast preview (flip Y: {flipClipY})",
                         fastPreview.VertexSource, fastPreview.FragmentSource);
+
+                    var instanced = VeldridGlslAdapter.Adapt(vertexSource, fragmentSource, flipClipY, remapClipZ,
+                        disableShaderGraphs: true, defines: ["NX_VELDRID_INSTANCED"]);
+                    yield return ($"{vertexName}/{fragmentName} instanced (flip Y: {flipClipY})",
+                        instanced.VertexSource, instanced.FragmentSource);
+
+                    var instancedFastPreview = VeldridGlslAdapter.Adapt(vertexSource, fragmentSource, flipClipY, remapClipZ,
+                        disableShaderGraphs: true, defines: ["NX_VELDRID_INSTANCED", "NX_VELDRID_FAST_PREVIEW"]);
+                    yield return ($"{vertexName}/{fragmentName} instanced fast preview (flip Y: {flipClipY})",
+                        instancedFastPreview.VertexSource, instancedFastPreview.FragmentSource);
                 }
             }
         }

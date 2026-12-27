@@ -242,7 +242,7 @@ internal static partial class Program
     }
 
     /// <summary>Runs every Veldrid pixel check on Vulkan.</summary>
-    private enum VeldridChecks { Full, Overlays, Picking, Materials }
+    private enum VeldridChecks { Full, Overlays, Picking, Materials, Instancing }
 
     private static void VeldridPostGraphics(Fixture fixture) => RunVeldridGraphics(VeldridChecks.Full);
 
@@ -263,6 +263,12 @@ internal static partial class Program
             Console.WriteLine($"  == {backend} ==");
             using var harness = new VeldridPostHarness(backend);
             using var renderer = new VeldridSceneRenderer(harness.Device, oracle.Gl);
+            if (checks == VeldridChecks.Instancing)
+            {
+                VeldridInstancingParity(renderer, harness, oracle);
+                ran++;
+                continue;
+            }
             if (checks == VeldridChecks.Materials)
             {
                 sceneFailures.AddRange(VeldridMaterialParity(renderer, harness, oracle).Select(message => $"{backend}: {message}"));

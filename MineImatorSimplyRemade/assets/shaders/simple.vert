@@ -5,13 +5,26 @@ layout (location = 1) in vec3 aNormal;
 layout (location = 2) in vec2 aTexCoord;
 layout (location = 3) in ivec4 aBoneIndices;
 layout (location = 4) in vec4 aBoneWeights;
-layout (location = 9) in float aBendSourceSegmentPosition;
 
-// Instance model matrix (4 consecutive vec4 attributes, divisor = 1).
+#ifdef NX_VELDRID_INSTANCED
+// Vulkan instance transforms occupy a separate per-instance vertex stream.
 layout (location = 5) in vec4 aInstanceM0;
 layout (location = 6) in vec4 aInstanceM1;
 layout (location = 7) in vec4 aInstanceM2;
 layout (location = 8) in vec4 aInstanceM3;
+layout (location = 9) in vec4 aInstanceMvp0;
+layout (location = 10) in vec4 aInstanceMvp1;
+layout (location = 11) in vec4 aInstanceMvp2;
+layout (location = 12) in vec4 aInstanceMvp3;
+layout (location = 13) in float aBendSourceSegmentPosition;
+#else
+// OpenGL instance model matrix (4 consecutive vec4 attributes, divisor = 1).
+layout (location = 5) in vec4 aInstanceM0;
+layout (location = 6) in vec4 aInstanceM1;
+layout (location = 7) in vec4 aInstanceM2;
+layout (location = 8) in vec4 aInstanceM3;
+layout (location = 9) in float aBendSourceSegmentPosition;
+#endif
 
 uniform mat4  uMVP;
 uniform mat4  uViewProj;
@@ -162,6 +175,9 @@ void main() {
     mat4 modelMat = uUseInstancing
         ? mat4(aInstanceM0, aInstanceM1, aInstanceM2, aInstanceM3)
         : uModel;
+#ifdef NX_VELDRID_INSTANCED
+    mat4 instanceMvp = mat4(aInstanceMvp0, aInstanceMvp1, aInstanceMvp2, aInstanceMvp3);
+#endif
 
     vec3 bentPosition = aPos;
     vec3 bentNormal = aNormal;
@@ -214,5 +230,9 @@ void main() {
     vNormal         = normalize(mat3(transpose(inverse(modelMat))) * normal);
     vTexCoord       = transformedUv;
     vShadowCoord    = uLightSpaceMatrix * worldPos;
+#ifdef NX_VELDRID_INSTANCED
+    gl_Position     = uUseInstancing ? instanceMvp * pos : uMVP * pos;
+#else
     gl_Position     = uUseInstancing ? uViewProj * worldPos : uMVP * pos;
+#endif
 }

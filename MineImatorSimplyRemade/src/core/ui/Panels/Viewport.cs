@@ -318,6 +318,7 @@ public partial class Viewport : UiPanel
     private uint _shadowMapSize = 2048;
     private uint _allocatedShadowMapSize;
     private Shader? _shadowShader;
+    private ShadowCasterSet? _shadowCasterSet;
     private uint _pointShadowFbo;
     private Shader? _pointShadowShader;
     // Must match MAX_POINT_SHADOWS in simple.frag.
@@ -3847,6 +3848,9 @@ public partial class Viewport : UiPanel
         }
         bool aoOnly = rendered && pass == RenderedPassMode.AmbientOcclusion;
         bool splitAo = rendered && PropertiesPanel?.AmbientOcclusionEnabled == true;
+        if (Mesh.InstancingEnabled)
+            renderer.ReserveInstanceTransforms(checked((_cachedRenderItems.Count + _cachedRenderItemsNoAo.Count) *
+                (splitAo ? 2 : 1)));
         if (splitAo)
         {
             DrawItems(_cachedRenderItems, translucentOnly: false);
@@ -3955,22 +3959,67 @@ public partial class Viewport : UiPanel
             bool? translucentOnly)
         {
             SortRenderItems(items, camera.Position, translucentOnly);
-            foreach (var key in _renderOrder)
+            bool sharedLights = _cachedAllPointLights.Count <= MaxLightsPerMesh;
+            if (sharedLights && Mesh.InstancingEnabled && Mesh.InstancingReorder && !forceUnshaded)
+                GatherInstanceRuns(items);
+            for (int orderIndex = 0; orderIndex < _renderOrder.Count;)
             {
-                var item = items[key.index];
+                var item = items[_renderOrder[orderIndex].index];
                 bool previousBlur = item.mesh.BlurTexture;
                 bool previousIncludeFog = item.mesh.IncludeInFog;
                 item.mesh.BlurTexture = item.blurTexture;
                 item.mesh.IncludeInFog = item.includeFog;
                 SelectPointLightsForMesh(new vec3(item.model.m30, item.model.m31, item.model.m32), _cachedAllPointLights,
                     cacheSelection: true);
-                try { renderer.Draw(item.mesh, item.model, forceUnshaded); }
+                int runEnd = orderIndex + 1;
+                bool canBatch = sharedLights && Mesh.InstancingEnabled && !forceUnshaded &&
+                    runEnd < _renderOrder.Count && renderer.CanInstanceScene(item.mesh);
+                if (canBatch)
+                {
+                    _instanceModels.Clear();
+                    _instanceModels.Add(item.model);
+                    while (runEnd < _renderOrder.Count)
+                    {
+                        var next = items[_renderOrder[runEnd].index];
+                        if (next.includeFog != item.includeFog || next.blurTexture != item.blurTexture ||
+                            next.textureMipmaps != item.textureMipmaps)
+                            break;
+
+                        bool nextBlur = next.mesh.BlurTexture;
+                        bool nextIncludeFog = next.mesh.IncludeInFog;
+                        next.mesh.BlurTexture = next.blurTexture;
+                        next.mesh.IncludeInFog = next.includeFog;
+                        bool compatible;
+                        try
+                        {
+                            compatible = renderer.CanInstanceScene(next.mesh) && item.mesh.CanInstanceWith(next.mesh);
+                        }
+                        finally
+                        {
+                            next.mesh.BlurTexture = nextBlur;
+                            next.mesh.IncludeInFog = nextIncludeFog;
+                        }
+                        if (!compatible) break;
+                        _instanceModels.Add(next.model);
+                        runEnd++;
+                    }
+                }
+                try
+                {
+                    if (runEnd - orderIndex > 1)
+                        renderer.DrawInstanced(item.mesh, _instanceModels, forceUnshaded);
+                    else
+                    {
+                        renderer.Draw(item.mesh, item.model, forceUnshaded);
+                        FrameProfiler.Shared.Count(ProfileCounter.MeshesSubmitted);
+                    }
+                }
                 finally
                 {
                     item.mesh.BlurTexture = previousBlur;
                     item.mesh.IncludeInFog = previousIncludeFog;
                 }
-                FrameProfiler.Shared.Count(ProfileCounter.MeshesSubmitted);
+                orderIndex = runEnd;
             }
         }
     }
@@ -4320,13 +4369,15 @@ public partial class Viewport : UiPanel
         Gl.Viewport(0, 0, _shadowMapSize, _shadowMapSize);
         Gl.Enable(GLEnum.DepthTest);
         Gl.Disable(GLEnum.CullFace);
+        var casters = CollectShadowCasters(SceneObjects, SceneRenderMode.Rendered);
+        var visibleCasters = casters.Select(lightViewProj);
 
         RenderShadowPassWithOptionalTransparency(_shadowFbo, GLEnum.Texture2D,
             transparentShadows ? Mesh.ShadowMapTexture : 0, transparentShadows, () =>
             {
                 // Neighbouring casters mostly share material state; a batch lets RenderShadow skip repeated uniforms.
                 using (Mesh.BeginRenderBatch(Gl))
-                    RenderShadowCasters(SceneObjects, lightViewProj, _shadowShader!, SceneRenderMode.Rendered);
+                    DrawShadowCasters(visibleCasters, lightViewProj, _shadowShader!, casters);
             });
 
         Gl.Enable(GLEnum.CullFace);
@@ -4382,6 +4433,9 @@ public partial class Viewport : UiPanel
         bool refreshShadowMaps = !canReuseShadows ||
             !_hasPointShadowCache ||
             _pointShadowCacheSignature != cacheSignature;
+        ShadowCasterSet? shadowCasters = refreshShadowMaps
+            ? CollectShadowCasters(SceneObjects, SceneRenderMode.Rendered)
+            : null;
 
         for (int lightIndex = 0; lightIndex < lightCount; lightIndex++)
         {
@@ -4406,6 +4460,7 @@ public partial class Viewport : UiPanel
             {
                 mat4 view = mat4.LookAt(position, position + PointShadowFaceDirections[face], PointShadowFaceUps[face]);
                 mat4 lightViewProj = projection * view;
+                var visible = shadowCasters!.Select(lightViewProj, position, farPlane);
 
                 Gl.BindFramebuffer(GLEnum.Framebuffer, _pointShadowFbo);
                 Gl.FramebufferTexture2D(
@@ -4422,7 +4477,7 @@ public partial class Viewport : UiPanel
                     transparentShadows ? pointShadowTexture : 0, transparentShadows, () =>
                     {
                         using (Mesh.BeginRenderBatch(Gl))
-                            RenderPointShadowCasters(SceneObjects, lightViewProj, position, farPlane, _pointShadowShader!, SceneRenderMode.Rendered);
+                            DrawPointShadowCasters(visible, lightViewProj, position, farPlane, _pointShadowShader!, shadowCasters!);
                     });
             }
         }
@@ -4650,56 +4705,99 @@ public partial class Viewport : UiPanel
         return MathF.Sqrt(MathF.Max(xx + xy + xz, MathF.Max(yy + xy + yz, zz + xz + yz))) * 1.000001f;
     }
 
-    private void RenderShadowCasters(IEnumerable<SceneObject> objects, mat4 lightViewProj, Shader shadowShader, SceneRenderMode renderMode, Dictionary<string, BoneSceneObject>? boneDict = null) =>
-        VisitShadowCasters(objects, Frustum.FromViewProj(lightViewProj), renderMode,
-            (mesh, model) => mesh.RenderShadow(shadowShader, lightViewProj, model), boneDict);
+    private readonly record struct ShadowCaster(SceneObject Root, SceneObject Owner, Mesh Mesh, mat4 SourceModel,
+        mat4 Model, vec3 WorldCenter, float WorldRadius, bool InvertFaces);
 
-    private void VisitShadowCasters(IEnumerable<SceneObject> objects, Frustum frustum, SceneRenderMode renderMode,
-        Action<Mesh, mat4> draw, Dictionary<string, BoneSceneObject>? boneDict = null, vec3? light = null, float range = 0f)
+    private sealed class ShadowCasterSet
     {
-        foreach (var obj in objects)
+        private readonly List<ShadowCaster> _casters = new();
+        private readonly Dictionary<SceneObject, Dictionary<string, BoneSceneObject>> _boneDictionaries = new();
+        private readonly HashSet<(SceneObject Owner, Mesh Mesh)> _updatedBoneMeshes = new();
+        private readonly List<ShadowCaster> _visible = new();
+
+        public void Clear()
         {
-            if (!obj.GetEffectiveVisibility())
-                continue;
-            if (!ShouldRenderInQuality(obj, renderMode))
-                continue;
+            _casters.Clear();
+            _boneDictionaries.Clear();
+            _updatedBoneMeshes.Clear();
+            _visible.Clear();
+        }
+
+        public void Add(ShadowCaster caster) => _casters.Add(caster);
+
+        public List<ShadowCaster> Select(mat4 lightViewProj, vec3? light = null, float range = 0f)
+        {
+            _visible.Clear();
+            Frustum frustum = Frustum.FromViewProj(lightViewProj);
+            foreach (var caster in _casters)
+                if ((light is not { } position || (caster.WorldCenter - position).Length - caster.WorldRadius <= range) &&
+                    frustum.TestSphere(caster.WorldCenter, caster.WorldRadius))
+                    _visible.Add(caster);
+            return _visible;
+        }
+
+        public void Draw(List<ShadowCaster> visible, Action<Mesh, mat4> draw)
+        {
+            foreach (var caster in visible)
+            {
+                caster.Mesh.CullFrontFaces = caster.InvertFaces;
+                if (caster.Mesh.IsSkinned)
+                {
+                    if (!_boneDictionaries.TryGetValue(caster.Root, out var bones))
+                        _boneDictionaries.Add(caster.Root, bones = BuildBoneDictionary(caster.Root));
+                    if (_updatedBoneMeshes.Add((caster.Owner, caster.Mesh)))
+                        UpdateBoneMatrices(caster.Mesh, caster.SourceModel, bones);
+                }
+                draw(caster.Mesh, caster.Model);
+            }
+        }
+
+        public void Visit(mat4 lightViewProj, Action<Mesh, mat4> draw, vec3? light = null, float range = 0f) =>
+            Draw(Select(lightViewProj, light, range), draw);
+    }
+
+    private ShadowCasterSet CollectShadowCasters(IEnumerable<SceneObject> objects, SceneRenderMode renderMode)
+    {
+        ShadowCasterSet casters = _shadowCasterSet ??= new ShadowCasterSet();
+        casters.Clear();
+        foreach (var root in objects)
+            Collect(root, root);
+        return casters;
+
+        void Collect(SceneObject obj, SceneObject root)
+        {
+            if (!obj.GetEffectiveVisibility() || !ShouldRenderInQuality(obj, renderMode))
+                return;
 
             obj.UpdateBevelGeometry();
-
             mat4 sourceModel = obj.GetWorldMatrix();
-            var localBoneDict = boneDict ?? BuildBoneDictionary(obj);
-
-            // Respect the per-object "Cast Shadow" toggle: objects with it
-            // disabled still render normally but are skipped from the
-            // directional (sun) shadow-map pass.
             if (IsObjectVisible(obj) && obj.CastShadow && !obj.IgnoreDepth)
             {
+                bool invertFaces = obj.GetEffectiveInvertFaces();
                 foreach (mat4 model in GetModifiedWorldMatrices(obj, sourceModel))
-                    // Fog volumes never block light: their medium is integrated by the ray march instead.
-                    foreach (var mesh in obj.Visuals.Where(mesh => !mesh.PickOnly &&
-                                 !mesh.DepthTestDisabled && !mesh.DepthWriteDisabled && !mesh.IsFogVolume))
+                    foreach (var mesh in obj.Visuals)
                     {
-                        mesh.CullFrontFaces = obj.GetEffectiveInvertFaces();
-
-                        // Frustum cull against the shadow light frustum.
+                        if (mesh.PickOnly || mesh.DepthTestDisabled || mesh.DepthWriteDisabled || mesh.IsFogVolume)
+                            continue;
                         var (localCenter, localRadius) = mesh.GetShadowBounds();
                         vec3 worldCenter = new vec3((model * new vec4(localCenter, 1f)).xyz);
-                        float scale = GetConservativeTransformScale(model);
-                        float worldRadius = localRadius * scale + mesh.WindBoundsPadding;
-                        if ((light is { } pos && (worldCenter - pos).Length - worldRadius > range) ||
-                            !frustum.TestSphere(worldCenter, worldRadius))
-                            continue;
-
-                        if (mesh.IsSkinned)
-                            UpdateBoneMatrices(mesh, sourceModel, localBoneDict);
-
-                        draw(mesh, model);
+                        float worldRadius = localRadius * GetConservativeTransformScale(model) + mesh.WindBoundsPadding;
+                        casters.Add(new ShadowCaster(root, obj, mesh, sourceModel, model, worldCenter, worldRadius, invertFaces));
                     }
             }
 
-            VisitShadowCasters(obj.Children, frustum, renderMode, draw, localBoneDict, light, range);
+            foreach (var child in obj.Children)
+                Collect(child, root);
         }
     }
+
+    private static void DrawShadowCasters(List<ShadowCaster> visible, mat4 lightViewProj, Shader shadowShader,
+        ShadowCasterSet casterSet) => casterSet.Draw(visible,
+        (mesh, model) => mesh.RenderShadow(shadowShader, lightViewProj, model));
+
+    private static void DrawPointShadowCasters(List<ShadowCaster> visible, mat4 lightViewProj, vec3 lightPos,
+        float farPlane, Shader pointShadowShader, ShadowCasterSet casterSet) => casterSet.Draw(visible,
+        (mesh, model) => mesh.RenderPointShadow(pointShadowShader, lightViewProj, model, lightPos, farPlane));
 
     private void CollectShadowBounds(IEnumerable<SceneObject> objects, ref SceneShadowBounds bounds, SceneRenderMode renderMode,
         bool includeReceivers = false)
@@ -4741,11 +4839,6 @@ public partial class Viewport : UiPanel
         }
     }
 
-    private void RenderPointShadowCasters(IEnumerable<SceneObject> objects, mat4 lightViewProj, vec3 lightPos, float farPlane, Shader pointShadowShader, SceneRenderMode renderMode, Dictionary<string, BoneSceneObject>? boneDict = null) =>
-        VisitShadowCasters(objects, Frustum.FromViewProj(lightViewProj), renderMode,
-            (mesh, model) => mesh.RenderPointShadow(pointShadowShader, lightViewProj, model, lightPos, farPlane),
-            boneDict, lightPos, farPlane);
-
     private List<(LightSceneObject Light, vec3 Position, float Range)> SelectPointShadowCasters(IEnumerable<SceneObject> objects, vec3 cameraPos)
     {
         List<(LightSceneObject Light, vec3 Position, float Range)> lights = [];
@@ -4786,8 +4879,10 @@ public partial class Viewport : UiPanel
         bool transparent = PropertiesPanel?.TransparentShadows == true;
         bool directional = Mesh.MainFillLightCastsShadows || Mesh.SunFillLightCastsShadows || Mesh.MoonFillLightCastsShadows;
         int? directionalSignature = reuse && (directional || fills.ShadowCount > 0) ? ComputeShadowCacheSignature(SceneObjects, false) : null;
+        ShadowCasterSet? shadowCasters = null;
+        ShadowCasterSet GetShadowCasters() => shadowCasters ??= CollectShadowCasters(SceneObjects, SceneRenderMode.Rendered);
         void Visit(mat4 matrix, Action<Mesh, mat4> draw) =>
-            VisitShadowCasters(SceneObjects, Frustum.FromViewProj(matrix), SceneRenderMode.Rendered, draw);
+            GetShadowCasters().Visit(matrix, draw);
         if (directional)
         {
             uint size = (uint)Math.Clamp(PropertiesPanel?.SunShadowBufferSize ?? 2048, 256, 8192);
@@ -4817,8 +4912,7 @@ public partial class Viewport : UiPanel
             renderer.RecordPointShadow(i, size, transparent,
                 sceneSignature is { } signature ? HashCode.Combine(signature, light, position, far) : null,
                 position, far, face => projection * mat4.LookAt(position, position + PointShadowFaceDirections[face], PointShadowFaceUps[face]),
-                (matrix, draw) => VisitShadowCasters(SceneObjects, Frustum.FromViewProj(matrix), SceneRenderMode.Rendered, draw,
-                    light: position, range: far));
+                (matrix, draw) => GetShadowCasters().Visit(matrix, draw, position, far));
         }
     }
 
@@ -4888,12 +4982,14 @@ public partial class Viewport : UiPanel
         Gl.Viewport(0, 0, _previewAllocatedShadowMapSize, _previewAllocatedShadowMapSize);
         Gl.Enable(GLEnum.DepthTest);
         Gl.Disable(GLEnum.CullFace);
+        var casters = CollectShadowCasters(sceneObjects, SceneRenderMode.Rendered);
+        var visibleCasters = casters.Select(lightViewProj);
 
         RenderShadowPassWithOptionalTransparency(_previewShadowFbo, GLEnum.Texture2D,
             transparentShadows ? Mesh.ShadowMapTexture : 0, transparentShadows, () =>
             {
                 using (Mesh.BeginRenderBatch(Gl))
-                    RenderShadowCasters(sceneObjects, lightViewProj, _previewShadowShader!, SceneRenderMode.Rendered);
+                    DrawShadowCasters(visibleCasters, lightViewProj, _previewShadowShader!, casters);
             });
 
         Gl.Enable(GLEnum.CullFace);
@@ -4944,6 +5040,9 @@ public partial class Viewport : UiPanel
         }
         bool refreshShadowMaps = !canReuseShadows || !_hasPreviewPointShadowCache ||
             _previewPointShadowCacheSignature != cacheSignature;
+        ShadowCasterSet? shadowCasters = refreshShadowMaps
+            ? CollectShadowCasters(MainViewport?.SceneObjects ?? [], SceneRenderMode.Rendered)
+            : null;
         for (int lightIndex = 0; lightIndex < lightCount; lightIndex++)
         {
             var (light, position, range) = shadowLights[lightIndex];
@@ -4968,6 +5067,7 @@ public partial class Viewport : UiPanel
             {
                 mat4 view = mat4.LookAt(position, position + PointShadowFaceDirections[face], PointShadowFaceUps[face]);
                 mat4 lightViewProj = projection * view;
+                var visibleCasters = shadowCasters!.Select(lightViewProj, position, farPlane);
 
                 Gl.BindFramebuffer(GLEnum.Framebuffer, _previewPointShadowFbo);
                 Gl.FramebufferTexture2D(
@@ -4984,7 +5084,8 @@ public partial class Viewport : UiPanel
                     transparentShadows ? pointShadowTexture : 0, transparentShadows, () =>
                     {
                         using (Mesh.BeginRenderBatch(Gl))
-                            RenderPointShadowCasters(MainViewport?.SceneObjects ?? [], lightViewProj, position, farPlane, _previewPointShadowShader!, SceneRenderMode.Rendered);
+                            DrawPointShadowCasters(visibleCasters, lightViewProj, position, farPlane,
+                                _previewPointShadowShader!, shadowCasters!);
                     });
             }
         }
