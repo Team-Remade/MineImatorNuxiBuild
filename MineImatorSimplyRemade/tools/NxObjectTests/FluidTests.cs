@@ -62,6 +62,44 @@ internal static partial class Program
                 }
             }
 
+            var collidingFluid = spawn.SpawnFluidObject("nested collider test", new FluidSettings
+            {
+                ParticleCount = 1,
+                Bounds = new vec3(0.5f),
+                ParticleRadius = 0.065f,
+                SmoothingRadius = 0.2f,
+                Pressure = 0f,
+                MeshCollisions = true,
+                Bounce = 0f
+            })!;
+            using var floorMesh = new Mesh(gl);
+            floorMesh.Vertices.AddRange([
+                new vec3(-1f, -0.48f, -1f), new vec3(1f, -0.48f, -1f), new vec3(1f, -0.48f, 1f),
+                new vec3(-1f, -0.48f, -1f), new vec3(1f, -0.48f, 1f), new vec3(-1f, -0.48f, 1f)]);
+            var floor = new SceneObject { PivotOffset = vec3.Zero };
+            floor.Visuals.Add(floorMesh);
+            var fluidParent = new SceneObject { PivotOffset = vec3.Zero };
+            viewport.SceneObjects.Remove(collidingFluid);
+            fluidParent.AddChild(collidingFluid);
+            viewport.SceneObjects.AddRange([floor, fluidParent]);
+            try
+            {
+                var update = typeof(Viewport).GetMethod("UpdateProceduralEffects", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                update.Invoke(viewport, [viewport.SceneObjects, 0.5f]);
+                float aboveFloor = collidingFluid.Particles[0].Position.y;
+                floor.ObjectVisible = false;
+                update.Invoke(viewport, [viewport.SceneObjects, 0.5f]);
+                float withoutFloor = collidingFluid.Particles[0].Position.y;
+                Check(aboveFloor > withoutFloor,
+                    $"Nested live fluid receives visible scene colliders: {aboveFloor} vs {withoutFloor}");
+            }
+            finally
+            {
+                foreach (var mesh in collidingFluid.Visuals) mesh.Dispose();
+                viewport.SceneObjects.Remove(floor);
+                viewport.SceneObjects.Remove(fluidParent);
+            }
+
             byte[] Render()
             {
                 var fluid = viewport.SceneObjects.OfType<FluidSceneObject>().Single();

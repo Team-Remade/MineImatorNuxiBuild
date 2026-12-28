@@ -13,14 +13,18 @@ public partial class Mesh
     internal bool CanCombineGeometryWith(Mesh other) =>
         HasCompatibleCombinationGeometry(other) && InstanceStateEquals(other);
 
-    internal bool CanCombineGeometryWithInDrawOrder(Mesh other) =>
-        HasCompatibleCombinationGeometry(other) && Unlit == other.Unlit && MaterialStateEquals(other);
+    internal bool HasCombinationGeometry =>
+        GeometryBatchingEnabled && HasBatchableGeometry && !UsesScreenSpaceOptics &&
+        GpuBend == null && _vertexFloats == 8 && (Indices?.Length ?? Vertices.Count) % 3 == 0;
+
+    // Both meshes have already passed HasCombinationGeometry.
+    internal bool CanCombineValidatedGeometryWithInDrawOrder(Mesh other) =>
+        HasMatchingCombinationGeometry(other) && Unlit == other.Unlit && MaterialStateEquals(other);
 
     private bool HasCompatibleCombinationGeometry(Mesh other) =>
-        GeometryBatchingEnabled && HasBatchableGeometry && other.HasBatchableGeometry &&
-        !UsesScreenSpaceOptics && !other.UsesScreenSpaceOptics &&
-        GpuBend == null && other.GpuBend == null && _vertexFloats == 8 && other._vertexFloats == 8 &&
-        (Indices?.Length ?? Vertices.Count) % 3 == 0 && (other.Indices?.Length ?? other.Vertices.Count) % 3 == 0 &&
+        HasCombinationGeometry && other.HasCombinationGeometry && HasMatchingCombinationGeometry(other);
+
+    private bool HasMatchingCombinationGeometry(Mesh other) =>
         _gl == other._gl &&
         (TexCoords.Count == Vertices.Count) == (other.TexCoords.Count == other.Vertices.Count);
 

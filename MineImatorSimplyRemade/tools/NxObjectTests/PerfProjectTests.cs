@@ -214,9 +214,11 @@ internal static partial class Program
             // The timeline is registered and marked as playing, like during playback in the editor, so shadow
             // maps are not reused and animated textures advance. NX_PAUSED=1 measures the paused editor instead.
             bool playing = Environment.GetEnvironmentVariable("NX_PAUSED") == null;
+            bool orbit = Environment.GetEnvironmentVariable("NX_ORBIT") != null;
             timelineProperty.SetValue(null, timeline);
             typeof(Timeline).GetField("_isPlaying", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(timeline, playing);
             Console.WriteLine($"Render quality: {(rendered ? "rendered" : "preview")}, timeline {(playing ? "playing" : "paused")}" +
+                $", camera {(orbit ? "orbiting" : "stationary")}" +
                 (nativeBackend is { } selectedBackend ? $", backend {selectedBackend}, {(nativeOnly ? "native offscreen (no UI/present)" : "OpenGL bridge")}" : ", backend OpenGL"));
             var prepareCamera = typeof(Viewport).GetMethod("PrepareCameraScene", BindingFlags.Instance | BindingFlags.NonPublic)!;
             long keyframeTicks = 0;
@@ -228,6 +230,7 @@ internal static partial class Program
             }
             void Render(int frame)
             {
+                if (orbit) camera.Orbit(0.002f, 0f);
                 if (playing || !posePrepared)
                 {
                     playhead.SetValue(timeline, Math.Clamp(playing ? frame : startFrame, 0, maxFrame));
@@ -287,12 +290,15 @@ internal static partial class Program
             {
                 for (int i = 0; i < frames; i++)
                 {
+                    var previousView = orbit ? camera.GetViewMatrix() : default;
                     var frameTimer = Stopwatch.StartNew();
                     profiler.BeginFrame();
                     Render(startFrame + 4 + i);
                     WaitForRender();
                     profiler.EndFrame();
                     times.Add(frameTimer.Elapsed.TotalMilliseconds);
+                    if (orbit && camera.GetViewMatrix() == previousView)
+                        throw new InvalidOperationException("The benchmark camera did not move during an orbit frame.");
                 }
             }
             finally

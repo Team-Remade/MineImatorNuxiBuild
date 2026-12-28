@@ -784,10 +784,18 @@ programs have independent uniform and texture state.
 
 - `--perf-project "path\to\project.nxProj" [frames] [width] [height] [startFrame]` renders
   real frames of a saved project and prints the `FrameProfiler` stage table and counters.
+  Build the harness with `-p:IncludeFullHarnessAssets=true` for a representative
+  run: its default output contains only a few test assets, so Minecraft textures
+  and models may otherwise be missing. This copies the app's `data` into the
+  harness output, without writing into the application build folder. Copied files
+  persist between builds; use a fresh output directory when assets have been
+  removed. Check the loaded version and texture counts in the benchmark log.
   It registers the timeline, marks it as playing and applies each frame's keyframes
   (`Keyframe application` line) before rendering, like playback in the editor. Switches:
   `NX_PAUSED=1` applies the start-frame pose once and holds it while measuring the paused
-  scene; it does not repeatedly apply advancing keyframes. `NX_RENDERED=1` renders the Rendered view
+  scene; it does not repeatedly apply advancing keyframes. `NX_ORBIT=1` rotates the benchmark
+  camera by 0.002 radians per frame, including warmup, to measure moving-view rendering.
+  `NX_RENDERED=1` renders the Rendered view
   (shadows and lighting passes), `NX_NO_INSTANCING=1`, `NX_REORDER=1` and
   `NX_NO_STATE_REUSE=1` turn individual optimizations off for A/B runs. Use a Release
   build. A bare frame counter without keyframe application hides the animation cost.
@@ -829,6 +837,15 @@ Native renderer profiling:
   completed; command-list updates inside a draw loop end Vulkan render passes.
   Dynamic evaluated geometry uploads once per submission and shares its buffers across
   shadow faces, the scene and overlays. Do not overwrite it between those passes.
+- The viewport validates native geometry batches once using the effective per-object
+  fog and texture settings; the draw consumes that validated ordered run. Procedural
+  updates gather a full collider snapshot only when a visible, unbaked fluid needs it;
+  cloth playback traverses the scene without recursive iterator allocations.
+  On the 17,801-mesh project with full assets, a 60-frame paused Vulkan offscreen run
+  at 1406x455 measured 46.1 ms before and 44.2 ms after these changes, with main-thread
+  allocation falling from 3.45 to 3.03 MB/frame. An orbit run measured 45.7 vs 44.9 ms.
+  The still and first orbit captures were byte-identical; these small timings vary and
+  exclude editor presentation.
 - `--veldrid-post-graphics` checks repeated/changing uniform snapshots, reordered texture
   bindings, exact original/optimized pixels, dynamic buffer reuse, animated skinning,
   backward seeks and resource retirement, in addition to the existing renderer parity

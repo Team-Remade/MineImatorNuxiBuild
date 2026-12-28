@@ -1081,9 +1081,7 @@ internal static partial class Program
             int changed = Enumerable.Range(0, 160 * 160).Count(i =>
                 original[i * 4] != deformed[i * 4] || original[i * 4 + 1] != deformed[i * 4 + 1] || original[i * 4 + 2] != deformed[i * 4 + 2]);
             Check(changed > 100, $"Cloth deformation changes visible pixels, got {changed}");
-            var build = typeof(MineImatorSimplyRemade.core.graphics.VeldridSceneRenderer)
-                .GetMethod("BuildVertices", BindingFlags.Static | BindingFlags.NonPublic)!;
-            var veldrid = (MineImatorSimplyRemade.core.graphics.VeldridVertex[])build.Invoke(null, [mesh])!;
+            var veldrid = MineImatorSimplyRemade.core.graphics.VeldridSceneRenderer.BuildVertices(mesh);
             for (int i = 0; i < veldrid.Length; i++)
                 Near(positions[i], veldrid[i].Position, "Veldrid receives identical simulated geometry");
             mesh.SetClothGeometry(null);
@@ -1094,7 +1092,7 @@ internal static partial class Program
             mesh.GpuBend = new() { Angle = new(45, 0, 0), SegmentAxis = 2,
                 AxisStart = -1, BendStart = 0, BendEnd = 2, BendSize = 2, Plane = true };
             byte[] bentPixels = Render();
-            var bentVertices = (MineImatorSimplyRemade.core.graphics.VeldridVertex[])build.Invoke(null, [mesh])!;
+            var bentVertices = MineImatorSimplyRemade.core.graphics.VeldridSceneRenderer.BuildVertices(mesh);
             mesh.SetClothGeometry(bentVertices.Select(v => v.Position).ToArray());
             Check(bentPixels.SequenceEqual(Render()), "OpenGL does not bend captured cloth geometry twice");
             mesh.SetClothGeometry(null);

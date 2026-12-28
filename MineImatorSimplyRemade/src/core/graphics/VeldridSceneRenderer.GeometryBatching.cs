@@ -54,24 +54,19 @@ public sealed partial class VeldridSceneRenderer
 
     internal bool CanCombineScene(Mesh mesh) =>
         _nativeScenePass != null && !UsesMaterialPass(mesh) && !mesh.IsFogVolume &&
-        mesh.CanCombineGeometryWith(mesh);
+        mesh.HasCombinationGeometry;
 
     internal bool CanUseStaticVertexLayout(Mesh mesh) =>
         _nativeStaticScenePass != null && !UsesMaterialPass(mesh) &&
         !mesh.IsFogVolume && mesh.SupportsStaticVertexLayout;
 
-    internal void DrawCombinedScene(Mesh mesh, IReadOnlyList<Mesh> meshes, mat4 model, bool forceUnshaded = false)
+    // The viewport validates every mesh against the effective per-object draw settings before calling.
+    internal void DrawValidatedCombinedScene(Mesh mesh, IReadOnlyList<Mesh> meshes, mat4 model, bool forceUnshaded = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_recording) throw new InvalidOperationException("BeginFrame must be called before DrawCombinedScene.");
+        if (!_recording) throw new InvalidOperationException("BeginFrame must be called before DrawValidatedCombinedScene.");
         if (meshes.Count < 2 || !ReferenceEquals(meshes[0], mesh))
             throw new ArgumentException("A combined draw requires at least two meshes led by the representative mesh.", nameof(meshes));
-
-        for (int i = 0; i < meshes.Count; i++)
-        {
-            if (!CanCombineScene(meshes[i]) || (i > 0 && !mesh.CanCombineGeometryWith(meshes[i])))
-                throw new ArgumentException("The meshes do not share compatible native scene state.", nameof(meshes));
-        }
 
         bool staticGeometry = CanUseStaticVertexLayout(mesh);
         VeldridMesh gpuMesh = GetCombinedDrawGeometry(meshes, staticGeometry);

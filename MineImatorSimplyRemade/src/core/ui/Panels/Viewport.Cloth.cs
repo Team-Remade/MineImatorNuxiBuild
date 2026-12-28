@@ -91,16 +91,41 @@ public partial class Viewport
             int frame = Timeline.Instance?.CurrentFrame ?? 0;
             float fps = Timeline.Instance?.Framerate ?? 30;
             var active = new HashSet<Mesh>();
-            foreach (var obj in EnumerateClothObjects(SceneObjects))
+            UpdateObjects(SceneObjects);
+            foreach (var mesh in _clothMeshes.Where(m => !active.Contains(m)).ToArray())
+            {
+                mesh.SetClothGeometry(null);
+                _clothMeshes.Remove(mesh);
+                _clothUploadedFrames.Remove(mesh);
+            }
+            ClothError = _clothBakeError;
+
+            void UpdateObjects(IReadOnlyList<SceneObject> objects)
+            {
+                for (int i = 0; i < objects.Count; i++)
+                {
+                    var obj = objects[i];
+                    UpdateObject(obj);
+                    UpdateObjects(obj.Children);
+                }
+            }
+
+            void UpdateObject(SceneObject obj)
             {
                 if (obj is MiBoneSceneObject bone) bone.RestoreDeferredClothBend();
-                var modifier = obj.Modifiers.FirstOrDefault(m => m.Type == SceneModifierType.Cloth && m.Enabled);
-                if (modifier?.ClothBake is not { } bake) continue;
+                SceneModifier? modifier = null;
+                foreach (var candidate in obj.Modifiers)
+                    if (candidate.Type == SceneModifierType.Cloth && candidate.Enabled)
+                    {
+                        modifier = candidate;
+                        break;
+                    }
+                if (modifier?.ClothBake is not { } bake) return;
                 if (frame < bake.StartFrame)
                 {
                     if (obj is MiBoneSceneObject beforeBake && !beforeBake.IsClothBakeSampling)
                         beforeBake.RestoreDeferredClothBend(force: true);
-                    continue;
+                    return;
                 }
                 if (bake.Settings != modifier.Cloth || bake.Framerate != fps ||
                     bake.MeshVertexCounts.Length != obj.Visuals.Count ||
@@ -124,13 +149,6 @@ public partial class Viewport
                     _clothMeshes.Add(mesh);
                 }
             }
-            foreach (var mesh in _clothMeshes.Where(m => !active.Contains(m)).ToArray())
-            {
-                mesh.SetClothGeometry(null);
-                _clothMeshes.Remove(mesh);
-                _clothUploadedFrames.Remove(mesh);
-            }
-            ClothError = _clothBakeError;
         }
         catch (InvalidDataException ex)
         {

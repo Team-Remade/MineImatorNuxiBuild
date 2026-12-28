@@ -16,4 +16,10 @@
     <None Include="..\..\data\minecraft\versions\26.4\characters\vanilla\alex\alex.mimodel" Link="data\minecraft\versions\26.4\characters\vanilla\alex\alex.mimodel" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\data\minecraft\versions\26.4\textures\entity\player\slim\alex.png" Link="data\minecraft\versions\26.4\textures\entity\player\slim\alex.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="CopyFullHarnessData" AfterTargets="Build" Condition="'$(IncludeFullHarnessAssets)' == 'true'">
+    <ItemGroup>
+      <FullHarnessData Include="$(MSBuildProjectDirectory)\..\..\data\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(FullHarnessData)" DestinationFolder="$(OutputPath)data\%(RecursiveDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

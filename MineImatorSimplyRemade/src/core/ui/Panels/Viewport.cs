@@ -3995,7 +3995,7 @@ public partial class Viewport : UiPanel
                             break;
 
                         bool compatible = renderer.CanCombineScene(next.mesh) &&
-                            item.mesh.CanCombineGeometryWithInDrawOrder(next.mesh);
+                            item.mesh.CanCombineValidatedGeometryWithInDrawOrder(next.mesh);
                         if (!compatible) break;
                         _combinedMeshes.Add(next.mesh);
                         combinedVertices += next.mesh.Vertices.Count;
@@ -4006,7 +4006,7 @@ public partial class Viewport : UiPanel
                 {
                     try
                     {
-                        renderer.DrawCombinedScene(item.mesh, _combinedMeshes, item.model, forceUnshaded);
+                        renderer.DrawValidatedCombinedScene(item.mesh, _combinedMeshes, item.model, forceUnshaded);
                     }
                     finally
                     {
@@ -7029,15 +7029,28 @@ public partial class Viewport : UiPanel
 
     private void UpdateProceduralEffects(IReadOnlyList<SceneObject> objects, float seconds)
     {
-        var allObjects = EnumerateClothObjects(objects).ToArray();
         float framerate = Timeline.Instance?.Framerate ?? 30f;
-        // Baked fluids replay saved particles and need no live collision geometry.
-        var fluids = allObjects.OfType<FluidSceneObject>()
-            .Where(fluid => fluid.Settings.MeshCollisions && fluid.GetEffectiveVisibility() && !fluid.HasValidBake(framerate)).ToArray();
+        List<FluidSceneObject>? fluids = null;
+        CollectActiveFluids(objects);
         IReadOnlyList<ClothTriangle> colliders = [];
-        if (fluids.Length > 0)
+        if (fluids != null)
+        {
+            var allObjects = EnumerateClothObjects(objects).ToArray();
             colliders = CollectClothColliders(allObjects, fluids.SelectMany(fluid => fluid.Visuals).ToHashSet());
+        }
         Update(objects, seconds, colliders);
+
+        void CollectActiveFluids(IReadOnlyList<SceneObject> nodes)
+        {
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                var obj = nodes[i];
+                if (obj is FluidSceneObject fluid && fluid.Settings.MeshCollisions &&
+                    fluid.GetEffectiveVisibility() && !fluid.HasValidBake(framerate))
+                    (fluids ??= new()).Add(fluid);
+                CollectActiveFluids(obj.Children);
+            }
+        }
 
         void Update(IReadOnlyList<SceneObject> nodes, float time, IReadOnlyList<ClothTriangle> triangles)
         {

@@ -131,11 +131,12 @@ internal static partial class Program
             combinedB.Visuals.Add(triangleB);
             viewport.SceneObjects.Clear();
             viewport.SceneObjects.AddRange([combinedA, combinedB]);
+            triangleB.BlurTexture = true;
             int combinedDraws = renderer.NativeCombinedDrawCalls;
             byte[] separateGeometry = Render(false, 0f, geometryBatching: false);
             byte[] batchedGeometry = Render(false, 0f);
             Check(separateGeometry.SequenceEqual(batchedGeometry),
-                "Order-preserving native geometry batching matches separate translucent indexed and non-indexed draws");
+                "Native batching matches separate translucent draws using the same effective texture settings");
             Equal(combinedDraws + 1, renderer.NativeCombinedDrawCalls,
                 "Compatible same-transform meshes submit as one native geometry draw");
             Equal(2, renderer.NativeCombinedMeshes, "The native geometry draw retains both source meshes");
