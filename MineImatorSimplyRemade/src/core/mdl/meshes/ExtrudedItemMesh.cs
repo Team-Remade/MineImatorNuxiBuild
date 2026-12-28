@@ -4,7 +4,7 @@ using Silk.NET.OpenGL;
 namespace MineImatorSimplyRemade.core.mdl.meshes;
 
 /// <summary>
-/// Generates either a flat textured plane or a per-pixel extruded hull mesh
+/// Generates either a flat textured plane or a pixel-mask extruded hull mesh
 /// from a 16×16 RGBA tile pulled from <c>ItemsAtlas</c> or <c>TerrainAtlas</c>.
 ///
 /// In <b>flat mode</b> (<see cref="Is3D"/> = false) the result is a double-sided
@@ -14,13 +14,17 @@ namespace MineImatorSimplyRemade.core.mdl.meshes;
 /// <see cref="AlphaThreshold"/> is extruded by <see cref="ExtrudeDepth"/> along
 /// the +Z axis, producing a front face, a back face, and side faces along every
 /// opaque/transparent boundary edge.  Pixels below the threshold are skipped
-/// entirely (transparent hull).
+/// entirely (transparent hull). Opaque hulls merge adjacent faces into rectangles
+/// with continuous UVs; partially transparent hulls retain per-pixel faces.
 ///
 /// UV coordinates always map to the full [0,1]×[0,1] range of the supplied
 /// <see cref="TextureId"/> (the pre-sliced tile texture from the atlas).
 /// </summary>
 public class ExtrudedItemMesh : Mesh
 {
+    /// <summary>Allows regression comparisons with the original per-pixel extrusion.</summary>
+    public static bool GreedyMeshingEnabled { get; set; } = true;
+
     // ── Parameters ────────────────────────────────────────────────────────────
 
     /// <summary>When false a plain double-sided plane is produced instead.</summary>
@@ -60,6 +64,20 @@ public class ExtrudedItemMesh : Mesh
     /// Length must equal <c>TileWidth * TileHeight * 4</c>.
     /// </summary>
     private readonly byte[] _pixels;
+    private bool _preservePixelGeometry;
+
+    internal void PreservePixelGeometry()
+    {
+        if (_preservePixelGeometry) return;
+        _preservePixelGeometry = true;
+        Vertices.Clear();
+        Normals.Clear();
+        TexCoords.Clear();
+        Indices = null;
+        HasGreedyExtrusion = false;
+        GenerateVertices();
+        Upload();
+    }
 
     public static vec3 GetDefaultPivotOffset(int tileWidth, int tileHeight)
     {
@@ -82,6 +100,7 @@ public class ExtrudedItemMesh : Mesh
     /// <param name="tileHeight">Actual tile height in pixels. Defaults to <paramref name="tileSize"/>.</param>
     /// <param name="extrudeDepth">Total Z depth of the extrusion in world units.</param>
     /// <param name="alphaThreshold">Minimum alpha (0–255) to treat a pixel as opaque.</param>
+    /// <param name="greedyMeshing">Merge opaque faces unless dense source topology is required.</param>
     public ExtrudedItemMesh(
         GL gl,
         uint tileTextureId,
@@ -91,7 +110,8 @@ public class ExtrudedItemMesh : Mesh
         int? tileWidth = null,
         int? tileHeight = null,
         float extrudeDepth = 1f / 16f,
-        byte alphaThreshold = 128)
+        byte alphaThreshold = 128,
+        bool greedyMeshing = true)
         : base(gl)
     {
         Is3D           = is3D;
@@ -102,6 +122,7 @@ public class ExtrudedItemMesh : Mesh
         AlphaThreshold = alphaThreshold;
         TextureId      = tileTextureId;
         _pixels        = tilePixels;
+        _preservePixelGeometry = !greedyMeshing;
 
         GenerateVertices();
         Upload();
@@ -128,6 +149,7 @@ public class ExtrudedItemMesh : Mesh
         ExtrudeDepth = source.ExtrudeDepth;
         AlphaThreshold = source.AlphaThreshold;
         _pixels = (byte[])source._pixels.Clone();
+        _preservePixelGeometry = source._preservePixelGeometry;
     }
 
     protected override Mesh CreateCloneGeometry(GL gl) => new ExtrudedItemMesh(gl, this);
@@ -136,6 +158,7 @@ public class ExtrudedItemMesh : Mesh
 
     protected sealed override void GenerateVertices()
     {
+        HasGreedyExtrusion = false;
         if (!Is3D)
             BuildFlatPlane();
         else
@@ -196,6 +219,22 @@ public class ExtrudedItemMesh : Mesh
 
     private void BuildExtrudedHull()
     {
+        if (GreedyMeshingEnabled && !_preservePixelGeometry)
+        {
+            var greedyIndices = new List<uint>();
+            float halfWidth = TileWidth / (float)TileSize * .5f;
+            float halfHeight = TileHeight / (float)TileSize * .5f;
+            if (GreedyExtrusion.TryAppend(Vertices, Normals, TexCoords, greedyIndices,
+                _pixels, TileWidth, TileHeight, 0, 0, TileWidth, TileHeight, AlphaThreshold,
+                new(-halfWidth, -halfHeight, 0), new(halfWidth, halfHeight, 0),
+                -ExtrudeDepth / 2f, ExtrudeDepth / 2f, false, false, mat4.Identity))
+            {
+                Indices = greedyIndices.ToArray();
+                HasGreedyExtrusion = true;
+                return;
+            }
+        }
+
         int width = TileWidth;
         int height = TileHeight;
         float s = 1f / TileSize;       // world size of one pixel on the dominant axis

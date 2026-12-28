@@ -5,6 +5,7 @@ using Hexa.NET.ImGui;
 using MineImatorSimplyRemade.core.diagnostics;
 using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.mdl;
+using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemadeNuxi.core.objs;
 using MineImatorSimplyRemadeNuxi.core.objs.sceneObjects;
@@ -67,6 +68,16 @@ public partial class Viewport
         }
     }
 
+    internal static void PreserveClothPixelGeometry(SceneObject obj)
+    {
+        if (!obj.Visuals.Any(m => m.HasGreedyExtrusion)) return;
+        if (obj is MiBoneSceneObject bone)
+            bone.RegenerateMeshes(propagateInheritedBends: false, greedyMeshing: false);
+        else
+            foreach (var item in obj.Visuals.OfType<ExtrudedItemMesh>())
+                item.PreservePixelGeometry();
+    }
+
     public static string? ClothUnsupportedReason(SceneObject obj)
     {
         if (obj is CameraSceneObject or LightSceneObject or PathSceneObject or PathPointSceneObject or
@@ -120,7 +131,9 @@ public partial class Viewport
                         modifier = candidate;
                         break;
                     }
-                if (modifier?.ClothBake is not { } bake) return;
+                if (modifier == null) return;
+                PreserveClothPixelGeometry(obj);
+                if (modifier.ClothBake is not { } bake) return;
                 if (frame < bake.StartFrame)
                 {
                     if (obj is MiBoneSceneObject beforeBake && !beforeBake.IsClothBakeSampling)
@@ -175,6 +188,7 @@ public partial class Viewport
             var clothObjects = objects.Where(o => o.Modifiers.Any(m => m.Type == SceneModifierType.Cloth && m.Enabled)).ToArray();
             if (clothObjects.Length == 0) throw new InvalidDataException("Enable a cloth modifier before baking.");
             ResetClothGeometry();
+            foreach (var obj in clothObjects) PreserveClothPixelGeometry(obj);
             foreach (var bone in clothObjects.OfType<MiBoneSceneObject>()) bone.RestoreDeferredClothBend(force: true);
             int timelineEnd = timeline?.MaxFrames ?? 0;
             var (start, end) = ProjectManager.Instance.Manifest.Settings.ClothBakeRange.Resolve(timelineEnd);

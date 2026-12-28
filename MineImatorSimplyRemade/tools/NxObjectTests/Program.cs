@@ -570,6 +570,19 @@ internal static partial class Program
                 return 1;
             }
         }
+        if (args.Contains("--greedy-extrusion-graphics", StringComparer.Ordinal))
+        {
+            try
+            {
+                GreedyExtrusionGraphics();
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                Console.Error.WriteLine(exception);
+                return 1;
+            }
+        }
         if (args.Contains("--model-uv-graphics", StringComparer.Ordinal))
         {
             try

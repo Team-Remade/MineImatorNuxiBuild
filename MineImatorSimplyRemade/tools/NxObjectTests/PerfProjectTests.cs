@@ -7,6 +7,7 @@ using MineImatorSimplyRemade.core.math;
 using MineImatorSimplyRemade.core.diagnostics;
 using MineImatorSimplyRemade.core.graphics;
 using MineImatorSimplyRemade.core.mdl;
+using MineImatorSimplyRemade.core.mdl.meshes;
 using MineImatorSimplyRemade.core.mdl.mineImator;
 using MineImatorSimplyRemade.core.project;
 using MineImatorSimplyRemade.core.ui;
@@ -128,6 +129,8 @@ internal static partial class Program
         if (Directory.Exists(projectPath))
             projectPath = Path.Combine(projectPath, Path.GetFileName(Path.TrimEndingDirectorySeparator(projectPath)) + ".nxProj");
         projectPath = Path.GetFullPath(projectPath);
+        ExtrudedItemMesh.GreedyMeshingEnabled = Environment.GetEnvironmentVariable("NX_NO_GREEDY_MESHING") == null;
+        Console.WriteLine($"Greedy extrusion: {(ExtrudedItemMesh.GreedyMeshingEnabled ? "on" : "off")}");
         var sw = Stopwatch.StartNew();
         if (!ProjectManager.Instance.LoadProject(projectPath))
             throw new InvalidDataException("ProjectManager could not open the project.");

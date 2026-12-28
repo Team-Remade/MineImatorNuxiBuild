@@ -591,10 +591,11 @@ public class MineImatorLoader
         BendStyle bendStyle = BendStyle.ProjectDefault, vec3? partColorBlend = null,
         float? partColorBlendAmount = null,
         float? partColorAlpha = null,
-        float depth = 0f, int[]? textureSize = null, vec3? partColorMix = null)
+        float depth = 0f, int[]? textureSize = null, vec3? partColorMix = null,
+        bool greedyMeshing = true)
         => CreateShapeMesh(partName, shapeIndex, shape, model, textureId, accumulatedParentScale,
             bendParams, bendStyle, partColorBlend, partColorBlendAmount, partColorAlpha, depth, textureSize,
-            partColorMix);
+            partColorMix, greedyMeshing: greedyMeshing);
 
     private static int[]? ResolveTextureSize(MiPart? part, MiModel model)
     {
@@ -2121,7 +2122,7 @@ public class MineImatorLoader
         float? partColorBlendAmount = null,
         float? partColorAlpha = null,
         float depth = 0f, int[]? textureSize = null, vec3? partColorMix = null,
-        bool referenceGeometry = false)
+        bool referenceGeometry = false, bool greedyMeshing = true)
     {
         if (shape?.From == null || shape.To == null) return null;
 
@@ -2192,7 +2193,7 @@ public class MineImatorLoader
                 else
                     mesh = CreateExtrudedPlaneMesh(from, to, uvU, uvV, sizeX, sizeY, texWidth, texHeight,
                         textureId, shape.TextureMirror, shape.Invert, inflate, shapeRotation, shapeScale,
-                        shapeVertexOffsets);
+                        shapeVertexOffsets, greedyMeshing);
             }
             else if (planeBent)
             {
@@ -2992,7 +2993,8 @@ public class MineImatorLoader
 
     private Mesh CreateExtrudedPlaneMesh(vec3 from, vec3 to, float uvU, float uvV, float sizeX, float sizeY,
         int texWidth, int texHeight, uint textureId, bool textureMirror, bool invert, float inflate = 0f,
-        vec3 shapeRotation = default, vec3 shapeScale = default, vec3[]? shapeVertexOffsets = null)
+        vec3 shapeRotation = default, vec3 shapeScale = default, vec3[]? shapeVertexOffsets = null,
+        bool greedyMeshing = true)
     {
         if (textureId == 0)
             return CreatePlaneMesh(from, to, uvU, uvV, sizeX, sizeY, texWidth, texHeight,
@@ -3036,6 +3038,19 @@ public class MineImatorLoader
         var normals = new List<vec3>();
         var uvs = new List<vec2>();
         var indices = new List<uint>();
+
+        if (ExtrudedItemMesh.GreedyMeshingEnabled && greedyMeshing && shapeVertexOffsets == null && inflate == 0f)
+        {
+            float centerZ = from.z + 0.5f * 0.0625f;
+            if (GreedyExtrusion.TryAppend(vertices, normals, uvs, indices, pixels, imgW, imgH,
+                uvStartX, uvStartY, regionW, regionH, 128, planeFrom, planeTo,
+                centerZ - halfThickness, centerZ + halfThickness, textureMirror, invert, rsm))
+            {
+                var greedyMesh = BuildMesh(vertices, normals, uvs, indices);
+                if (greedyMesh != null) greedyMesh.HasGreedyExtrusion = true;
+                return greedyMesh;
+            }
+        }
 
         for (int py = 0; py < regionH; py++)
         {

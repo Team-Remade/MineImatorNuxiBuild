@@ -4,6 +4,15 @@ Mine Imator Nuxi is a desktop app for animating Minecraft scenes and exporting
 images and videos. Build scenes from bundled characters, blocks, and props, then
 animate them with timeline keyframes, lights, and camera effects.
 
+### 3D plane and item geometry
+
+Opaque, unbent 3D planes and items automatically merge adjacent pixel faces and
+straight silhouette edges to reduce geometry while retaining texture details.
+Bent, vertex-edited, inflated, partially transparent, and cloth geometry keeps
+its per-pixel topology. Merged faces use continuous UVs: nearest-filtered textures
+retain their pixel appearance, while texture blur and material UV transforms
+operate continuously rather than sampling each source pixel at its centre.
+
 ## Windows development setup
 
 ### Install the prerequisites

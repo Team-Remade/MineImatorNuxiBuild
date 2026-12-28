@@ -540,7 +540,7 @@ public class MiBoneSceneObject : BoneSceneObject
     /// Rebuilds all mesh instances for this bone using the current bend angle.
     /// Also triggers regeneration on child bones whose InheritBend is true.
     /// </summary>
-    public void RegenerateMeshes(bool propagateInheritedBends = true)
+    public void RegenerateMeshes(bool propagateInheritedBends = true, bool greedyMeshing = true)
     {
         if (_shapeDataList.Count > 0)
         {
@@ -556,7 +556,8 @@ public class MiBoneSceneObject : BoneSceneObject
                 var mesh = loader.CreateShapeMeshPublic(sd.PartName, sd.ShapeIndex, sd.Shape, sd.Model,
                     sd.TextureId, sd.AccumulatedScale, effectiveBendParams,
                     sd.ModelBendStyle, sd.PartColorBlend, sd.PartColorBlendAmount,
-                    sd.PartColorAlpha, sd.PartDepth, sd.TextureSize, sd.PartColorMix);
+                    sd.PartColorAlpha, sd.PartDepth, sd.TextureSize, sd.PartColorMix,
+                    greedyMeshing && !Modifiers.Any(m => m.Type == SceneModifierType.Cloth));
                 if (mesh == null) continue;
                 mesh.DoubleSided = sd.DoubleSided;
                 AddMesh(mesh);

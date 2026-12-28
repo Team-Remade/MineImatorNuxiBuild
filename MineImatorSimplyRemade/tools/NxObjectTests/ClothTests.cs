@@ -1123,7 +1123,7 @@ internal static partial class Program
                     BindingFlags.Instance | BindingFlags.NonPublic)!;
                 using var mesh = (Mesh)create.Invoke(loader,
                     [vec3.Zero, new vec3(2, 2, 0), 0f, 0f, (float)size, (float)size,
-                        size, size, texture, false, false, 0f, vec3.Zero, vec3.Ones, null])!;
+                        size, size, texture, false, false, 0f, vec3.Zero, vec3.Ones, null, false])!;
                 Check(mesh.Vertices.Count > 8000, "Performance fixture uses the loader's dense per-pixel extruded geometry");
                 var settings = new ClothSettings
                 {

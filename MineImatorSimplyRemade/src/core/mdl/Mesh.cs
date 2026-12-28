@@ -1048,6 +1048,8 @@ public partial class Mesh : IDisposable
         //Upload();
     }
 
+    internal bool HasGreedyExtrusion { get; set; }
+
     /// <summary>
     /// Creates a <see cref="Mesh"/> with caller-supplied geometry.
     /// <paramref name="vertices"/> and <paramref name="normals"/> must be the
@@ -1072,6 +1074,7 @@ public partial class Mesh : IDisposable
     public Mesh Clone()
     {
         var clone = CreateCloneGeometry(_gl);
+        clone.HasGreedyExtrusion = HasGreedyExtrusion;
         BevelSourceGeometry? bevelSource = _bevelSourceGeometry;
 
         clone.Vertices.AddRange(bevelSource?.Vertices ?? Vertices.ToArray());

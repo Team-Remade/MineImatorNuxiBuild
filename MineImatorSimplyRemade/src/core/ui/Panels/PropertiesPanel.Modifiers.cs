@@ -65,6 +65,7 @@ public partial class PropertiesPanel
             {
                 if (string.IsNullOrEmpty(owner.ObjectId)) owner.AssignObjectId();
                 owner.Modifiers.Add(new SceneModifier { Type = SceneModifierType.Cloth });
+                Viewport.PreserveClothPixelGeometry(owner);
                 Timeline?.RefreshFromScene();
                 ProjectManager.Instance.SetDirty(true);
             }

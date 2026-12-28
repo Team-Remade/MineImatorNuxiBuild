@@ -1004,6 +1004,8 @@ public static class ProjectSceneSerializer
         obj.WiggleCollider = entry.WiggleCollider ?? new();
         obj.WiggleCollider.Validate();
         obj.Modifiers = entry.Modifiers?.Select(modifier => modifier.Validated()).ToList() ?? [];
+        if (obj.Modifiers.Any(modifier => modifier.Type == SceneModifierType.Cloth))
+            Viewport.PreserveClothPixelGeometry(obj);
         foreach (var modifier in obj.Modifiers)
         {
             modifier.ClothBake?.Validate();

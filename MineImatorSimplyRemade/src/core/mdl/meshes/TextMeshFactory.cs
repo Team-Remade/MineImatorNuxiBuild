@@ -29,7 +29,7 @@ public static class TextMeshFactory
         uint texture = UploadTexture(_gl, pixels, width, height);
         float extrusionDepth = Math.Clamp(obj.TextMeshExtrusionDepth, 0.001f, 10f);
         var replacement = new ExtrudedItemMesh(_gl, texture, pixels, obj.TextMeshExtruded,
-            (int)RasterHeight, width, height, extrusionDepth, 128)
+            (int)RasterHeight, width, height, extrusionDepth, 128, greedyMeshing: false)
         {
             BlurTexture = obj.TextMeshAntialiasing,
             AlphaMaskTextureId = texture,

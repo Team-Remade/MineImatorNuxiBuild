@@ -717,6 +717,25 @@ separately for OpenGL pixel/orientation and reload checks. Use
 modifying it. Imports are bounded to 512 MiB decompressed data and eight million
 rendered vertices.
 
+### Greedy 3D extrusion
+
+Unbent opaque 3D planes and items share `GreedyExtrusion`: front/back faces merge
+into occupied rectangles, and silhouette edges merge into straight strips.
+UVs follow the source texture continuously; side strips keep the perpendicular
+coordinate at the source pixel centre. Bent, vertex-edited, inflated and
+partially transparent textures keep the old geometry. Cloth restores dense
+geometry before group editing, saved-bake validation and sampling so saved
+vertex indices stay valid.
+
+Run `--greedy-extrusion-graphics` with the NxObjectTests harness for exact surface
+coverage, nearest RGBA samples, winding, alpha holes, cropped rectangular images,
+mirror/invert/shape transforms, unchanged bends/vertex edits, cloth topology
+restoration, and production OpenGL pixel comparisons from front/back/oblique views.
+The graphics check permits at most 0.5% changed pixels, confined to one-pixel
+texture/silhouette edges (or one channel level of rounding).
+`NX_NO_GREEDY_MESHING=1` disables merging in `--perf-project` for A/B comparisons.
+Use identical backend, resolution, frames and `NX_NO_PROFILE=1` for both runs.
+
 ### Scene instancing
 
 Consecutive scene-pass meshes with identical geometry and shading state draw as one
